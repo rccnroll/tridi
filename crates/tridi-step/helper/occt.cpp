@@ -323,7 +323,7 @@ extern "C" int tridi_step_tessellate(const char *path, int coarse, const uint64_
             Part &p = parts[id - 1];
             std::vector<float> v;
             // a part OpenCASCADE throws on is lost, like one it can't mesh;
-            // nothing may cross into Rust
+            // the other parts still come
             try {
 #if OCC_VERSION_HEX >= 0x070900
                 XSAlgo_ShapeProcessor healer(params);
