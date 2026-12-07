@@ -137,11 +137,12 @@ ROADMAP.md (open), not in the commit.
    `git tag vX.Y.Z && git push origin main vX.Y.Z`.
 4. The Release workflow builds both packages and the Python wheel, tries
    the wheel in a clean Debian, and opens a draft release with them and
-   this version's changelog. Edit the notes, publish. To send the wheel to
-   PyPI too, run the PyPI workflow by hand: `gh workflow run pypi.yml -f
-   tag=vX.Y.Z`.
-5. `cargo publish --workspace --locked` publishes `tridi-formats`,
-   `tridi-step`, `tridi` and `tridi-cli`, dependencies first. CI's dry run
-   has already packaged and built them.
+   this version's changelog. Edit the notes, publish.
+5. Publishing starts two workflows that wait for an approval (Actions,
+   the run, Review deployments): PyPI sends the wheel, crates.io publishes
+   `tridi-formats`, `tridi-step`, `tridi` and `tridi-cli`, dependencies
+   first. Both use trusted publishing, no tokens. A version on crates.io
+   can't be deleted, only yanked. If one fails, run it again by hand:
+   `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`).
 6. In `packaging/aur/PKGBUILD`, set `pkgver` and run `updpkgsums` (the
    tag's tarball now exists), commit `build(aur): X.Y.Z`.

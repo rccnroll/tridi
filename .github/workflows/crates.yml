@@ -1,0 +1,39 @@
+name: crates.io
+
+# Publishes tridi-formats, tridi-step, tridi and tridi-cli, dependencies
+# first, through trusted publishing: no token, crates.io trusts this
+# workflow in the crates-io environment. Runs when a release is published
+# and waits for a reviewer's approval there; by hand again, for a tag that
+# didn't make it:
+#   gh workflow run crates.yml -f tag=vX.Y.Z
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  crates:
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name }}
+      - uses: dtolnay/rust-toolchain@stable
+      # cargo publish builds each crate; tridi-step's build.rs needs OpenCASCADE
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libocct-data-exchange-dev libocct-ocaf-dev libocct-modeling-algorithms-dev libocct-modeling-data-dev libocct-foundation-dev
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish --workspace --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

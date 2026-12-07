@@ -4,8 +4,8 @@ name: Release
 # (makepkg, packaging/deb/build.sh with Dolphin's KDE 5 plugin,
 # packaging/rpm/build.sh), and the Python wheel
 # (packaging/wheel/build.sh), in a draft release whose notes are the
-# Conventional Commits since the last tag. Review the notes, then publish;
-# PyPI is a separate, manual step (pypi.yml).
+# Conventional Commits since the last tag. Review the notes, then publish:
+# that starts pypi.yml and crates.yml, which wait for an approval.
 
 on:
   push:
