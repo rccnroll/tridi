@@ -5,6 +5,39 @@ still open is in [ROADMAP.md](../ROADMAP.md); the full list of changes is in
 [CHANGELOG.md](../CHANGELOG.md). Up to 2.2.0 the project was called pcdview,
 and the sections for those releases use that name.
 
+## 3.1.0 (unreleased)
+
+### Every colleague's machine
+
+- tridi has to run where the team works: Arch, mostly Ubuntu 24.04 and
+  Debian, one Fedora, some NixOS; Nautilus, Dolphin and yazi.
+- yazi previews through a plugin that runs `tridi thumb`. yazi reads
+  plugins only from the user's config, which a package can't write, so
+  `tridi theme` installs it and puts its rules first in
+  `prepend_previewers`, editing `yazi.toml` in place (toml_edit) so the
+  user's comments and order stay. `tridi thumb` reads the saved theme where
+  it can (yazi, KDE); only Nautilus's sandbox hides it.
+- Dolphin: KDE Frameworks 6.6 and later read the freedesktop `.thumbnailer`
+  files, so KDE 6 needed nothing new. Kubuntu 24.04 is KDE 5 (Frameworks
+  5.115), which doesn't: the `.deb` carries a small KIO `ThumbnailCreator`
+  plugin (`packaging/kde/`) that runs `tridi thumb`. Dolphin keeps the list
+  of enabled preview plugins in `dolphinrc` once the user has saved its
+  settings, and a plugin installed later stays off: `tridi theme` adds
+  tridi's to that list.
+- The `.deb` now lists its dependencies by hand: cargo-deb's `$auto` scans
+  every library in the package, and through the plugin would have pulled
+  KDE onto every GNOME install.
+- Fedora gets an `.rpm` (cargo-generate-rpm), built like the wheel in
+  manylinux_2_28 with OpenCASCADE linked into the STEP helper, so one
+  package fits every Fedora release whatever OpenCASCADE it ships.
+- NixOS gets a flake: `nix profile install github:rccnroll/tridi`, for one
+  user and without a rebuild, or the package in `systemPackages`. No NixOS
+  module: there is no service or option to configure, and the per-user
+  setup is still `tridi theme`. The thumbnailer's `Exec` points into the
+  Nix store, and `tridi thumb` finds Mesa's EGL under
+  `/run/opengl-driver`, where NixOS keeps it. nixpkgs, crates.io and PyPI
+  come later, together.
+
 ## 3.0.0 (unreleased)
 
 ### Python
