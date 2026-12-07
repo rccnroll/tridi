@@ -1,7 +1,8 @@
 # tridi-cli
 
 A fast viewer for point clouds, meshes and STEP files on Linux, and the
-thumbnails for them in the file manager (Nautilus, Nemo, Caja, Thunar).
+thumbnails for them in the file manager (Nautilus, Dolphin, yazi, Nemo,
+Caja, Thunar).
 One Rust binary does both: a window for looking at the files, and
 `tridi thumb`, which the file manager calls to draw their previews without
 a window or a GPU.
