@@ -1,0 +1,29 @@
+name: PyPI
+
+# Sends a published release's wheel to PyPI, through trusted publishing: no
+# token, PyPI trusts this workflow in the pypi environment. Run by hand
+# (Actions, PyPI, Run workflow, the tag), so a release never needs PyPI:
+#   gh workflow run pypi.yml -f tag=vX.Y.Z
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose wheel goes to PyPI (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pypi:
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" --repo "${{ github.repository }}" --pattern '*.whl' --dir dist
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
