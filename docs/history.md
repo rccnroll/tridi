@@ -5,7 +5,7 @@ still open is in [ROADMAP.md](../ROADMAP.md); the full list of changes is in
 [CHANGELOG.md](../CHANGELOG.md). Up to 2.2.0 the project was called pcdview,
 and the sections for those releases use that name.
 
-## 3.1.0 (unreleased)
+## 3.1.0 (2026-12-07)
 
 ### Every colleague's machine
 
@@ -35,10 +35,13 @@ and the sections for those releases use that name.
   module: there is no service or option to configure, and the per-user
   setup is still `tridi theme`. The thumbnailer's `Exec` points into the
   Nix store, and `tridi thumb` finds Mesa's EGL under
-  `/run/opengl-driver`, where NixOS keeps it. nixpkgs, crates.io and PyPI
-  come later, together.
+  `/run/opengl-driver`, where NixOS keeps it.
+- The wheel is on PyPI (`pip install tridi`, published by `pypi.yml` from
+  a release's wheel through trusted publishing, no token) and the four
+  crates on crates.io (`cargo install tridi-cli`, `cargo add tridi`).
+  nixpkgs and the AUR come later.
 
-## 3.0.0 (unreleased)
+## 3.0.0 (2026-12-07)
 
 ### Python
 
