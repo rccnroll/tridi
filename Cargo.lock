@@ -2409,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "tridi"
-version = "2.11.0"
+version = "3.0.0"
 dependencies = [
  "arboard",
  "glutin",
@@ -2426,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "tridi-cli"
-version = "2.11.0"
+version = "3.0.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2440,14 +2440,14 @@ dependencies = [
 
 [[package]]
 name = "tridi-formats"
-version = "2.11.0"
+version = "3.0.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "tridi-step"
-version = "2.11.0"
+version = "3.0.0"
 dependencies = [
  "cc",
  "libc",
