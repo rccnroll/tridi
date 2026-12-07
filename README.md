@@ -131,8 +131,10 @@ On Debian, Ubuntu, Fedora, Arch and their derivatives it adds tridi's
 signed package repository and installs tridi from it, so tridi updates
 with the rest of the system (`apt upgrade`, `dnf upgrade`, `pacman -Syu`,
 or the desktop's updater). On NixOS it installs the flake. It asks for
-your password through sudo; [the script](packaging/repo/install.sh) is
-short, and does what's below.
+your password through sudo; [the script](packaging/repo/install.sh) does
+what's below. Running it again updates tridi. Its options go after
+`sh -s --`: `--theme dark` (or `light`) sets the theme too, `--uninstall`
+removes tridi and its repository, `--help` lists the rest.
 
 <details>
 <summary>Without the script</summary>

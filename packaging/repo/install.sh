@@ -261,8 +261,10 @@ get_root() {
 as_root() { $sudo "$@"; }
 
 installed_version() {
+  # "tridi 3.2.0"; without awk, which a minimal Nix doesn't have
   if command -v tridi >/dev/null 2>&1; then
-    tridi --version 2>/dev/null | awk '{print $2}'
+    v=$(tridi --version 2>/dev/null) || return 0
+    echo "${v#tridi }"
   fi
 }
 

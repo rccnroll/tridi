@@ -68,7 +68,9 @@ for distro in "$@"; do
       ! grep -q tridi /etc/pacman.conf && ! pacman -Q tridi
       cat /tmp/v" ;;
     nixos/*) script="echo ID=nixos > /etc/os-release
-      $run && $run && \$HOME/.nix-profile/bin/tridi --version > /tmp/v
+      $run
+      $run
+      \$HOME/.nix-profile/bin/tridi --version > /tmp/v
       $run --uninstall
       test ! -e \$HOME/.nix-profile/bin/tridi
       cat /tmp/v" ;;
