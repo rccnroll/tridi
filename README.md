@@ -11,6 +11,8 @@
 <p align="center">
   <a href="https://github.com/rccnroll/tridi/actions/workflows/ci.yml"><img src="https://github.com/rccnroll/tridi/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/rccnroll/tridi/releases/latest"><img src="https://img.shields.io/github/v/release/rccnroll/tridi" alt="Latest release"></a>
+  <a href="https://pypi.org/project/tridi/"><img src="https://img.shields.io/pypi/v/tridi" alt="PyPI"></a>
+  <a href="https://crates.io/crates/tridi"><img src="https://img.shields.io/crates/v/tridi" alt="crates.io"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20x86__64-informational" alt="Linux x86_64">
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
 </p>
@@ -129,7 +131,7 @@ Download the file for your system from [the latest release](https://github.com/r
 | Ubuntu 24.04, Debian 12 | `sudo apt install ./tridi_*.deb` |
 | Fedora | `sudo dnf install ./tridi-*.rpm` |
 | Nix, NixOS | `nix profile install github:rccnroll/tridi` (no download) |
-| Python, any distro | `pip install ./tridi-*.whl` (the viewer only, no thumbnails) |
+| Python, any distro | `pip install tridi` (the viewer only, no thumbnails) |
 
 Then, once per user, pick a theme:
 
@@ -173,7 +175,7 @@ With this repository as the flake input `tridi`:
 <details>
 <summary>With cargo</summary>
 
-    cargo install --locked --git https://github.com/rccnroll/tridi tridi-cli
+    cargo install --locked tridi-cli
 
 builds the `tridi` binary into `~/.cargo/bin`. For STEP it uses the
 system's OpenCASCADE (`opencascade` on Arch and Fedora, `libocct-*-dev` on
@@ -223,8 +225,7 @@ seconds); `TRIDI_DEBUG=1` prints which device is used.
 
 ## From Python
 
-The wheel in [a release](https://github.com/rccnroll/tridi/releases/latest)
-(`pip install ./tridi-*.whl`, Linux x86_64) brings the viewer with it, STEP
+`pip install tridi` (Linux x86_64) brings the viewer with it, STEP
 included: nothing else to install. In place of Open3D's `draw_geometries`:
 
 ```python
@@ -240,10 +241,10 @@ numpy arrays and `(points, colors)` work too; see
 
 ## From Rust
 
-The window is a crate too, for any Rust program on Linux. In `Cargo.toml`:
+The window is a crate too, for any Rust program on Linux:
 
-```toml
-tridi = { git = "https://github.com/rccnroll/tridi" }
+```sh
+cargo add tridi
 ```
 
 then:

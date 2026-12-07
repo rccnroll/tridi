@@ -36,6 +36,5 @@ that shipped it.
 - [ ] More ways to install: AUR (`tridi`, or `tridi-bin` from the
   release; `packaging/aur/PKGBUILD` builds the release tag and is ready,
   but the AUR closed new accounts on 2026-10-08: push it when they reopen),
-  the registries (crates.io for the four crates, PyPI for the wheel the
-  release already builds, nixpkgs), a Flatpak for the other distros (the app id and the metainfo
+  nixpkgs, a Flatpak for the other distros (the app id and the metainfo
   are ready).
