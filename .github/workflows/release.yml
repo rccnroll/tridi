@@ -129,7 +129,7 @@ jobs:
           {
             printf '## Install\n\nArch:\n\n    sudo pacman -U tridi-%s-1-x86_64.pkg.tar.zst\n\n' "$v"
             printf 'Ubuntu 24.04, Debian 12:\n\n    sudo apt install ./tridi_%s-1_amd64.deb\n\n' "$v"
-            printf 'Python (Linux x86_64), the viewer and tridi.show():\n\n    pip install tridi==%s\n\n' "$v"
+            printf 'Python (Linux x86_64), the viewer and tridi.show():\n\n    pip install ./tridi-%s-py3-none-manylinux_2_28_x86_64.whl\n\n' "$v"
             cat changes.md
           } > notes.md
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "tridi $v" --notes-file notes.md dist/*
