@@ -20,7 +20,7 @@ use std::{
 };
 use tridi::{LIGHT, Theme};
 
-use crate::{tell, yazi};
+use crate::{dolphin, tell, yazi};
 
 // }}}
 
@@ -82,7 +82,8 @@ pub fn current() -> &'static Theme {
 /// package's entry, which is the light theme.
 /// Only the tridi the entry would run does it: pip's in a venv (a script
 /// that runs the wheel's binary) or a build being worked on leave it alone.
-/// yazi's previews follow too, set up here when yazi came after `tridi theme`.
+/// yazi's and Dolphin's previews follow too, set up here when yazi came, or
+/// Dolphin's list was saved, after `tridi theme`.
 pub fn refresh() {
     let theme = current();
     let program = program();
@@ -95,7 +96,7 @@ pub fn refresh() {
         return;
     };
     if old == entry(theme, &program) {
-        set_up_yazi(theme);
+        file_managers(theme);
         return;
     }
     if let Err(e) = install(theme) {
@@ -107,12 +108,12 @@ pub fn refresh() {
 }
 
 /// The per-user half of the install, which the package can't do: our copy of
-/// the thumbnailer entry, tridi as the default app for our types, and
-/// yazi's previews if yazi is there.
+/// the thumbnailer entry, tridi as the default app for our types, and the
+/// other file managers' previews.
 fn install(theme: &Theme) -> eyre::Result<()> {
     let ovr = override_file().ok_or_eyre("no $HOME")?;
     write(&ovr, &entry(theme, &program()))?;
-    set_up_yazi(theme);
+    file_managers(theme);
     let types = DESKTOP.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap_or("");
     let ok = Command::new("xdg-mime")
         .args(["default", "io.github.rccnroll.tridi.desktop"])
@@ -140,10 +141,21 @@ fn on_path(name: &str) -> Option<PathBuf> {
     env::split_paths(&path).map(|d| d.join(name)).find(|f| f.is_file())
 }
 
+/// The previews of the file managers that don't read our thumbnailer entry
+/// as it is: yazi's (`yazi.rs`), and Dolphin's list of thumbnailers
+/// (`dolphin.rs`). A failure (a file that isn't what it should be, or a
+/// read-only one from home-manager) is reported and changes nothing else.
+fn file_managers(theme: &Theme) {
+    set_up_yazi(theme);
+    if let Some(rc) = xdg("XDG_CONFIG_HOME", ".config").map(|c| c.join("dolphinrc"))
+        && let Err(e) = dolphin::enable(&rc)
+    {
+        warn!("cannot turn on Dolphin's previews: {e:#}");
+    }
+}
+
 /// yazi's previews of our formats for `theme`, where yazi is installed or
-/// configured: nobody without it gets a yazi.toml. A failure (a yazi.toml
-/// that isn't TOML, or a read-only one from home-manager) is reported and
-/// changes nothing else.
+/// configured: nobody without it gets a yazi.toml.
 fn set_up_yazi(theme: &Theme) {
     let Some(dir) = env::var_os("YAZI_CONFIG_HOME")
         .map(PathBuf::from)

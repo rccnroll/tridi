@@ -1,0 +1,7 @@
+{
+    "CacheThumbnail": true,
+    "KPlugin": {
+        "MimeTypes": ["@mime_types@"],
+        "Name": "3D models and point clouds (tridi)"
+    }
+}

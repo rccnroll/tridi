@@ -58,4 +58,7 @@ assets = [
     ["../../target/assets/tridi.bash", "usr/share/bash-completion/completions/tridi", "644"],
     ["../../target/assets/_tridi", "usr/share/zsh/vendor-completions/", "644"],
     ["../../target/assets/tridi.fish", "usr/share/fish/vendor_completions.d/", "644"],
+    # Dolphin on KDE 5, as packaging/kde/ installs it; only KIO loads it, so
+    # its KDE libraries are there whenever it runs: no dependency for them
+    ["../../target/kde-root/usr/lib/x86_64-linux-gnu/qt5/plugins/kf5/thumbcreator/tridithumbnail.so", "usr/lib/x86_64-linux-gnu/qt5/plugins/kf5/thumbcreator/", "644"],
 ]
