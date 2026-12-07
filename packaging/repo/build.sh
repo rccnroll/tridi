@@ -4,6 +4,7 @@
 #   REPO_GPG_KEY="$(cat signing-subkey.asc)" packaging/repo/build.sh DIST SITE
 # DIST holds the release's .deb, .pkg.tar.zst and .rpm. SITE gets:
 #   tridi.asc        the public key (this directory's), for users to import
+#   install.sh       the one-line install (this directory's)
 #   apt/             a flat APT repository, InRelease signed
 #   arch/            a pacman repository, database and packages signed
 #   rpm/             a dnf repository, repomd.xml and packages signed, and
@@ -21,7 +22,7 @@ docker=${DOCKER:-podman}
 : "${REPO_GPG_KEY:?the signing key, armored}"
 
 "$docker" run --rm -i -e REPO_GPG_KEY -v "$dist:/dist:ro" -v "$site:/site" \
-  -v "$pub:/tridi.asc:ro" -v "$here/tridi.repo:/tridi.repo:ro" -e DEBIAN_FRONTEND=noninteractive docker.io/library/debian:13 sh -eu <<'EOF'
+  -v "$pub:/tridi.asc:ro" -v "$here/tridi.repo:/tridi.repo:ro" -v "$here/install.sh:/install.sh:ro" -e DEBIAN_FRONTEND=noninteractive docker.io/library/debian:13 sh -eu <<'EOF'
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends apt-utils gnupg rpm createrepo-c \
   pacman-package-manager makepkg libarchive-tools zstd >/dev/null
@@ -35,7 +36,7 @@ if ! gpg --batch --list-secret-keys "$fpr" >/dev/null 2>&1; then
 fi
 # gpg picks the signing subkey; the primary key is never here
 sign() { gpg --batch --yes --quiet --local-user "$fpr" "$@"; }
-cp /tridi.asc /site/
+cp /tridi.asc /install.sh /site/
 
 # APT: Packages lists the .debs with their hashes, Release the hashes of
 # Packages, InRelease is Release signed. Release is written outside the
