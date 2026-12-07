@@ -24,9 +24,9 @@ kf5)
     qt=5 ;;
 kf6)
     image=docker.io/library/archlinux:latest
-    setup='pacman -Syu --noconfirm -q >/dev/null
-        pacman -U --noconfirm -q /pkg/'"${pkg##*/}"' >/dev/null
-        pacman -S --noconfirm -q --needed kio kio-extras cmake gcc make extra-cmake-modules >/dev/null'
+    setup='pacman -Syu --noconfirm >/dev/null
+        pacman -U --noconfirm /pkg/'"${pkg##*/}"' >/dev/null
+        pacman -S --noconfirm --needed kio kio-extras cmake gcc make extra-cmake-modules >/dev/null'
     qt=6 ;;
 *)
     echo "usage: run.sh kf5|kf6 PACKAGE" >&2
@@ -49,7 +49,7 @@ podman run --rm -v "$(dirname "$pkg"):/pkg:ro" -v "$here:/test:ro" -v "$repo/tes
     grep -x 'Plugins=imagethumbnail,tridithumbnail,tridi' ~/.config/dolphinrc
     /tmp/preview/preview /out/dark \$files
     for f in /out/light/*.png; do
-        cmp -s \"\$f\" \"/out/dark/\${f##*/}\" && { echo \"\${f##*/}: same light and dark\"; exit 1; }
+        [ \"\$(md5sum < \"\$f\")\" = \"\$(md5sum < \"/out/dark/\${f##*/}\")\" ] && { echo \"\${f##*/}: same light and dark\"; exit 1; }
     done
     echo 'light and dark differ'
 "
