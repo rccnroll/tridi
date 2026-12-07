@@ -79,6 +79,10 @@ way, down this list, and nothing depends on `tridi-cli`:
 - `packaging/` — the PKGBUILD and the `.deb` build (cargo-deb, metadata in
   `crates/tridi-cli/Cargo.toml`) with their install scripts, and the
   licenses of the fonts egui builds into the binary.
+- `packaging/repo/` — the package repositories on GitHub Pages:
+  `build.sh` makes the APT, pacman and dnf ones from a release's packages,
+  signed with the subkey of `tridi.asc` (its primary key is offline);
+  `test.sh` installs from them in clean containers.
 - `python/` — the `tridi` Python package: `show()` in `tridi/__init__.py`
   runs the tridi binary bundled in the wheel (`tridi/_bin/`, filled only by
   the wheel build), writing clouds from memory as binary PCD
@@ -143,6 +147,8 @@ ROADMAP.md (open), not in the commit.
    `tridi-formats`, `tridi-step`, `tridi` and `tridi-cli`, dependencies
    first. Both use trusted publishing, no tokens. A version on crates.io
    can't be deleted, only yanked. If one fails, run it again by hand:
-   `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`).
+   `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`). The Repo
+   workflow, which needs no approval, puts the packages in the APT, pacman
+   and dnf repositories on GitHub Pages.
 6. In `packaging/aur/PKGBUILD`, set `pkgver` and run `updpkgsums` (the
    tag's tarball now exists), commit `build(aur): X.Y.Z`.

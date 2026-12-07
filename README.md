@@ -40,7 +40,7 @@ Open3D's `draw_geometries`.
 ## Quickstart
 
 ```sh
-sudo pacman -U tridi-*.pkg.tar.zst   # from the latest release; .deb, .rpm, Nix: see Install
+sudo apt install tridi               # once tridi's repository is added: see Install
 tridi theme dark                     # once: thumbnails on, in Nautilus, Dolphin and yazi
 tridi scan.pcd part.step             # open files together
 ```
@@ -123,14 +123,46 @@ llvmpipe inside Nautilus's sandbox, which has no GPU.
 
 ## Install
 
-The packages are in [the latest release](https://github.com/rccnroll/tridi/releases/latest); Nix, pip and cargo fetch on their own:
+From tridi's package repository: added once, then tridi updates with the
+rest of the system (`apt upgrade`, `dnf upgrade`, `pacman -Syu`, or the
+desktop's updater).
+
+Debian 12, Ubuntu 24.04:
+
+```sh
+sudo install -d /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/tridi.asc https://rccnroll.github.io/tridi/tridi.asc
+printf 'Types: deb\nURIs: https://rccnroll.github.io/tridi/apt/\nSuites: ./\nSigned-By: /etc/apt/keyrings/tridi.asc\n' | sudo tee /etc/apt/sources.list.d/tridi.sources
+sudo apt update && sudo apt install tridi
+```
+
+Fedora:
+
+```sh
+sudo curl -fsSLo /etc/yum.repos.d/tridi.repo https://rccnroll.github.io/tridi/rpm/tridi.repo
+sudo dnf install tridi
+```
+
+Arch:
+
+```sh
+curl -fsSLo /tmp/tridi.asc https://rccnroll.github.io/tridi/tridi.asc
+sudo pacman-key --add /tmp/tridi.asc
+sudo pacman-key --lsign-key 8678DB8B6DDD99C803179BCFF978939D2E186155
+printf '\n[tridi]\nServer = https://rccnroll.github.io/tridi/arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu tridi
+```
+
+The packages are signed with the key
+`8678 DB8B 6DDD 99C8 0317 9BCF F978 939D 2E18 6155`: dnf shows it on the
+first install, check that it's this one.
+
+Or without the repository, and without updates from it:
 
 | System | Command |
 |---|---|
-| Arch | `sudo pacman -U tridi-*.pkg.tar.zst` |
-| Ubuntu 24.04, Debian 12 | `sudo apt install ./tridi_*.deb` |
-| Fedora | `sudo dnf install ./tridi-*.rpm` |
-| Nix, NixOS | `nix profile install github:rccnroll/tridi` |
+| Arch, Debian/Ubuntu, Fedora | the `.pkg.tar.zst`, `.deb` or `.rpm` from [the latest release](https://github.com/rccnroll/tridi/releases/latest): `sudo pacman -U` / `sudo apt install ./` / `sudo dnf install ./` it |
+| Nix, NixOS | `nix profile install github:rccnroll/tridi` (updates with `nix profile upgrade`) |
 | Python, any distro | `pip install tridi` (the viewer only, no thumbnails) |
 | Rust, any distro | `cargo install --locked tridi-cli` (the binary only, no thumbnails: see "With cargo" below) |
 

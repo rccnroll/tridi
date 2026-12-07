@@ -1,0 +1,43 @@
+name: Repo
+
+# A published release (or a run by hand) rebuilds the APT, pacman and dnf
+# repositories on GitHub Pages from the latest release's packages, signed
+# with the signing subkey in the github-pages environment (REPO_GPG_KEY).
+#   gh workflow run repo.yml
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  repo:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --pattern '*.deb' --pattern '*.pkg.tar.zst' --pattern '*.rpm' --dir dist
+      - env:
+          REPO_GPG_KEY: ${{ secrets.REPO_GPG_KEY }}
+          DOCKER: docker
+        run: packaging/repo/build.sh dist site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
