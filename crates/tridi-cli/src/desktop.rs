@@ -320,6 +320,23 @@ mod tests {
             );
         }
     }
+
+    // the icons' symlinks point at the app icon: renaming it once left
+    // them dangling, and the packages shipped them so
+    #[test]
+    fn share_has_no_dangling_link() {
+        fn walk(dir: &Path) {
+            for e in fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_symlink() {
+                    assert!(p.exists(), "{} points nowhere", p.display());
+                } else if p.is_dir() {
+                    walk(&p);
+                }
+            }
+        }
+        walk(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../share")));
+    }
 }
 
 // }}}
