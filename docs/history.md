@@ -5,6 +5,38 @@ still open is in [ROADMAP.md](../ROADMAP.md); the full list of changes is in
 [CHANGELOG.md](../CHANGELOG.md). Up to 2.2.0 the project was called pcdview,
 and the sections for those releases use that name.
 
+## 3.2.0 (2026-12-07)
+
+### One command, and updates with the system
+
+- Colleagues had to download every release by hand. Now
+  `curl -fsSL https://rccnroll.github.io/tridi/install.sh | sh` adds tridi's
+  package repository and installs from it, so tridi updates with `apt
+  upgrade`, `dnf upgrade` or `pacman -Syu`; NixOS gets the flake. Modelled on
+  Tailscale's, Docker's and OpenCode's installers: steps with a spinner, the
+  package manager's output in a log shown only on failure, `--theme`,
+  `--uninstall`, `--verbose`.
+- Not a binary in `~/.local/bin` (as OpenCode does) nor a Flatpak:
+  Nautilus's thumbnail sandbox doesn't see `$HOME`, and a Flatpak can't put
+  a `.thumbnailer` on the host. tridi has to be a system package.
+- The repositories (APT, pacman, dnf) are static files on GitHub Pages,
+  rebuilt by `repo.yml` from each published release and signed with an
+  Ed25519 key: the primary key, which only certifies, is offline; a
+  signing subkey is the only secret in GitHub, so a leaked subkey is
+  revoked and replaced without users importing a new key.
+- On Arch the script installs tridi alone: a config naming only `[tridi]`
+  refreshes that database, and Arch's are left as they are (`-Syu` just to
+  install tridi upgraded the whole system).
+- The `.deb` links OpenCASCADE in, as the rpm and the wheel do: it depended
+  on Debian 12's and Ubuntu 24.04's 7.6, which Debian 13 and Ubuntu 26.04
+  don't have (they ship 7.8). One `.deb` now fits all of them.
+- The `.deb` and the `.rpm` add the repository themselves, so an install by
+  hand from a release updates too; the `.deb`'s key and source are
+  conffiles in `/etc/apt/`, so `apt remove` doesn't leave a source without
+  its key.
+- PyPI and crates.io are published from the release by `pypi.yml` and
+  `crates.yml`, both through trusted publishing and behind an approval.
+
 ## 3.1.0 (2026-12-07)
 
 ### Every colleague's machine

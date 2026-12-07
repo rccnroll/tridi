@@ -36,5 +36,5 @@ that shipped it.
 - [ ] More ways to install: AUR (`tridi`, or `tridi-bin` from the
   release; `packaging/aur/PKGBUILD` builds the release tag and is ready,
   but the AUR closed new accounts on 2026-10-08: push it when they reopen),
-  nixpkgs, a Flatpak for the other distros (the app id and the metainfo
-  are ready).
+  nixpkgs. Not a Flatpak: it can't give the file manager its thumbnails
+  (docs/history.md, 3.2.0).

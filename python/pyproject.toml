@@ -1,6 +1,6 @@
 [project]
 name = "tridi"
-version = "3.1.0"
+version = "3.2.0"
 description = "Point cloud, mesh and STEP viewer: tridi.show() instead of Open3D's draw_geometries"
 readme = "README.md"
 requires-python = ">=3.9"
