@@ -37,10 +37,13 @@ name = "tridi"
 maintainer = "Rocco Caccioppoli <caccioppolirocco@gmail.com>"
 extended-description = "Point cloud and mesh viewer, with file manager thumbnails."
 section = "graphics"
-# GL/EGL, Wayland and xkbcommon are dlopened at runtime; $auto is what tridi
-# links. OpenCASCADE (and through it libstdc++) is linked by the embedded STEP
-# helper, which $auto can't see: named here, Ubuntu 24.04's t64 or Debian 12's
-depends = "$auto, libc6 (>= 2.34), libgcc-s1, libegl1, libgl1-mesa-dri, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, xdg-utils, libocct-foundation-7.6t64 | libocct-foundation-7.6, libocct-modeling-data-7.6t64 | libocct-modeling-data-7.6, libocct-modeling-algorithms-7.6t64 | libocct-modeling-algorithms-7.6, libocct-ocaf-7.6t64 | libocct-ocaf-7.6, libocct-data-exchange-7.6t64 | libocct-data-exchange-7.6"
+# Written out, not $auto: $auto scans every library in the package, the KDE
+# plugin too, and would pull KDE onto every GNOME machine. tridi links only
+# libc and libgcc_s (built on Debian 12, so glibc 2.36 at most); GL/EGL,
+# Wayland and xkbcommon are dlopened at runtime; OpenCASCADE (and through it
+# libstdc++) is linked by the embedded STEP helper: Ubuntu 24.04's t64 or
+# Debian 12's
+depends = "libc6 (>= 2.36), libgcc-s1, libegl1, libgl1-mesa-dri, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, xdg-utils, libocct-foundation-7.6t64 | libocct-foundation-7.6, libocct-modeling-data-7.6t64 | libocct-modeling-data-7.6, libocct-modeling-algorithms-7.6t64 | libocct-modeling-algorithms-7.6, libocct-ocaf-7.6t64 | libocct-ocaf-7.6, libocct-data-exchange-7.6t64 | libocct-data-exchange-7.6"
 maintainer-scripts = "../../packaging/deb/"
 # cargo-deb special-cases only target/release/ (it finds the workspace's);
 # its "will not be built" warnings for ../../target/assets are expected
