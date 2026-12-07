@@ -137,8 +137,9 @@ ROADMAP.md (open), not in the commit.
    `git tag vX.Y.Z && git push origin main vX.Y.Z`.
 4. The Release workflow builds both packages and the Python wheel, tries
    the wheel in a clean Debian, and opens a draft release with them and
-   this version's changelog. Edit the notes, publish: publishing sends the
-   wheel to PyPI (the PyPI workflow).
+   this version's changelog. Edit the notes, publish. To send the wheel to
+   PyPI too, run the PyPI workflow by hand: `gh workflow run pypi.yml -f
+   tag=vX.Y.Z`.
 5. `cargo publish --workspace --locked` publishes `tridi-formats`,
    `tridi-step`, `tridi` and `tridi-cli`, dependencies first. CI's dry run
    has already packaged and built them.

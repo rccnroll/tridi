@@ -3,8 +3,8 @@ name: Release
 # git tag vX.Y.Z && git push origin vX.Y.Z: both packages, built as by hand
 # (makepkg, packaging/deb/build.sh), and the Python wheel
 # (packaging/wheel/build.sh), in a draft release whose notes are the
-# Conventional Commits since the last tag. Review the notes, then publish:
-# publishing sends the wheel to PyPI (pypi.yml).
+# Conventional Commits since the last tag. Review the notes, then publish;
+# PyPI is a separate, manual step (pypi.yml).
 
 on:
   push:
