@@ -61,8 +61,10 @@ assets = [
     ["../../target/occt-licenses/*", "usr/share/doc/tridi/opencascade/", "644"],
     # tridi's package repository: the key apt checks it with (updated with
     # the package, so a new signing subkey arrives with an update), and the
-    # source itself, a conffile: added by hand, it's the same file
-    ["../../packaging/repo/tridi.asc", "usr/share/keyrings/", "644"],
+    # source itself. Both conffiles, as /etc: added by hand or by
+    # install.sh they're the same files, and `apt remove` keeps the key the
+    # source names
+    ["../../packaging/repo/tridi.asc", "etc/apt/keyrings/", "644"],
     ["../../packaging/deb/tridi.sources", "etc/apt/sources.list.d/", "644"],
     ["../../target/assets/*.1", "usr/share/man/man1/", "644"],
     ["../../target/assets/tridi.bash", "usr/share/bash-completion/completions/tridi", "644"],

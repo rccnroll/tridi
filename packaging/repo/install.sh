@@ -31,14 +31,29 @@ main() {
   [ -n "$family" ] || fail "no tridi package for ${PRETTY_NAME:-this system} yet"
 
   if [ "$family" = nix ]; then
-    say "installing tridi from its flake, for this user"
-    nix --extra-experimental-features "nix-command flakes" profile install github:rccnroll/tridi
+    nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
+    if nix profile list --json | grep -q '"tridi":'; then
+      say "upgrading tridi's flake, for this user"
+      nix profile upgrade tridi
+    else
+      say "installing tridi from its flake, for this user"
+      nix profile install github:rccnroll/tridi
+    fi
     say "done; updates: nix profile upgrade tridi"
     say "for every user instead, in a flake-based configuration.nix:"
     say "  inputs.tridi.url = \"github:rccnroll/tridi\";"
     say "  environment.systemPackages = [ inputs.tridi.packages.x86_64-linux.default ];"
     next_step
     return
+  fi
+
+  # the .deb is built on Debian 12: Ubuntu 22.04 and its derivatives (Mint
+  # 21, Pop!_OS 22.04) are older; turned away before anything is written
+  if [ "$family" = apt ]; then
+    glibc=$(getconf GNU_LIBC_VERSION | awk '{print $2}')
+    if ! echo "$glibc" | awk -F. '{exit !($1 > 2 || ($1 == 2 && $2 >= 36))}'; then
+      fail "the .deb needs glibc 2.36 (Debian 12, Ubuntu 24.04) or later, this system has $glibc"
+    fi
   fi
 
   if [ "$(id -u)" = 0 ]; then
@@ -50,39 +65,46 @@ main() {
     fail "run this as root, or install sudo"
   fi
 
+  # downloads land here first, so a failed one stops the script (set -e)
+  # instead of leaving an empty file in /etc
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
   case $family in
     apt)
       say "adding tridi's repository to apt"
-      curl -fsSL "$repo/tridi.asc" | $sudo tee /usr/share/keyrings/tridi.asc >/dev/null
-      # the same file the .deb installs
-      printf 'Types: deb\nURIs: %s/apt/\nSuites: ./\nSigned-By: /usr/share/keyrings/tridi.asc\n' "$repo" |
-        $sudo tee /etc/apt/sources.list.d/tridi.sources >/dev/null
+      curl -fsSL "$repo/tridi.asc" -o "$tmp/tridi.asc"
+      # the same files the .deb installs, both conffiles
+      printf 'Types: deb\nURIs: %s/apt/\nSuites: ./\nSigned-By: /etc/apt/keyrings/tridi.asc\n' "$repo" > "$tmp/tridi.sources"
+      $sudo install -D -m 644 "$tmp/tridi.asc" /etc/apt/keyrings/tridi.asc
+      $sudo install -m 644 "$tmp/tridi.sources" /etc/apt/sources.list.d/tridi.sources
       $sudo apt-get update -q
-      # the package ships tridi.sources too: keep the one just written
+      # keep the files just written over the package's, if they differ
       $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
         -o Dpkg::Options::=--force-confold tridi
       ;;
     dnf)
       say "adding tridi's repository to dnf"
-      curl -fsSL "$repo/rpm/tridi.repo" |
-        sed "s|https://rccnroll.github.io/tridi|$repo|" |
-        $sudo tee /etc/yum.repos.d/tridi.repo >/dev/null
+      curl -fsSL "$repo/rpm/tridi.repo" -o "$tmp/tridi.repo"
+      sed -i "s|https://rccnroll.github.io/tridi|$repo|" "$tmp/tridi.repo"
+      $sudo install -m 644 "$tmp/tridi.repo" /etc/yum.repos.d/tridi.repo
       $sudo dnf install -y tridi
       ;;
     pacman)
       say "adding tridi's repository to pacman"
-      tmp=$(mktemp -d)
       curl -fsSL "$repo/tridi.asc" -o "$tmp/tridi.asc"
       $sudo pacman-key --add "$tmp/tridi.asc"
       # trusted as much as this script: both come from $repo over https
       fpr=$(gpg --homedir "$tmp" --with-colons --show-keys "$tmp/tridi.asc" | awk -F: '/^fpr/ {print $10; exit}')
       $sudo pacman-key --lsign-key "$fpr"
-      rm -rf "$tmp"
       if ! grep -q '^\[tridi\]' /etc/pacman.conf; then
         printf '\n[tridi]\nServer = %s/arch\n' "$repo" | $sudo tee -a /etc/pacman.conf >/dev/null
       fi
-      # Arch doesn't do partial upgrades: the repository comes with -Syu
-      $sudo pacman -Syu --noconfirm --needed tridi
+      # tridi alone, as `pacman -S` does, without -Syu: a config naming
+      # only [tridi] refreshes tridi's database and leaves Arch's alone
+      # (refreshing those without upgrading would be a partial upgrade)
+      printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n[tridi]\nServer = %s/arch\n' "$repo" > "$tmp/pacman.conf"
+      $sudo pacman -Sy --config "$tmp/pacman.conf" --noconfirm
+      $sudo pacman -S --needed --noconfirm tridi
       ;;
   esac
   say "done; tridi updates with the system from now on"

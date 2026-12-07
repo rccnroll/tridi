@@ -1,4 +1,4 @@
 Types: deb
 URIs: https://rccnroll.github.io/tridi/apt/
 Suites: ./
-Signed-By: /usr/share/keyrings/tridi.asc
+Signed-By: /etc/apt/keyrings/tridi.asc

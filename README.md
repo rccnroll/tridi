@@ -140,8 +140,8 @@ short, and does what's below.
 Debian 12 and 13, Ubuntu 24.04 and later:
 
 ```sh
-sudo curl -fsSLo /usr/share/keyrings/tridi.asc https://rccnroll.github.io/tridi/tridi.asc
-printf 'Types: deb\nURIs: https://rccnroll.github.io/tridi/apt/\nSuites: ./\nSigned-By: /usr/share/keyrings/tridi.asc\n' | sudo tee /etc/apt/sources.list.d/tridi.sources
+sudo curl --create-dirs -fsSLo /etc/apt/keyrings/tridi.asc https://rccnroll.github.io/tridi/tridi.asc
+printf 'Types: deb\nURIs: https://rccnroll.github.io/tridi/apt/\nSuites: ./\nSigned-By: /etc/apt/keyrings/tridi.asc\n' | sudo tee /etc/apt/sources.list.d/tridi.sources
 sudo apt update && sudo apt install tridi
 ```
 
