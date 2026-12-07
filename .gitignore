@@ -4,3 +4,4 @@ packaging/arch/*
 !packaging/arch/tridi.install
 packaging/deb/*.deb
 /packaging/kde/test/out/
+packaging/rpm/*.rpm

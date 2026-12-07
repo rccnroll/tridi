@@ -62,3 +62,41 @@ assets = [
     # its KDE libraries are there whenever it runs: no dependency for them
     ["../../target/kde-root/usr/lib/x86_64-linux-gnu/qt5/plugins/kf5/thumbcreator/tridithumbnail.so", "usr/lib/x86_64-linux-gnu/qt5/plugins/kf5/thumbcreator/", "644"],
 ]
+
+# `packaging/rpm/build.sh`, from the repository root: same files as the
+# .deb, but no KDE plugin (Fedora's KDE 6 reads the .thumbnailer) and
+# OpenCASCADE linked into the STEP helper, as in the wheel, so one rpm fits
+# every Fedora whatever OpenCASCADE it ships
+[package.metadata.generate-rpm]
+name = "tridi"
+summary = "Point cloud and mesh viewer, with file manager thumbnails"
+post_install_script = "packaging/rpm/post_install.sh"
+assets = [
+    { source = "target/release/tridi", dest = "/usr/bin/tridi", mode = "755" },
+    { source = "share/thumbnailers/tridi.thumbnailer", dest = "/usr/share/thumbnailers/", mode = "644" },
+    { source = "share/mime/packages/tridi.xml", dest = "/usr/share/mime/packages/", mode = "644" },
+    { source = "share/applications/io.github.rccnroll.tridi.desktop", dest = "/usr/share/applications/", mode = "644" },
+    { source = "share/metainfo/io.github.rccnroll.tridi.metainfo.xml", dest = "/usr/share/metainfo/", mode = "644" },
+    { source = "share/icons/hicolor/*", dest = "/usr/share/icons/hicolor/", mode = "644" },
+    { source = "share/icons/Papirus/*", dest = "/usr/share/icons/Papirus/", mode = "644" },
+    { source = "LICENSE-MIT", dest = "/usr/share/licenses/tridi/", mode = "644", doc = true },
+    { source = "LICENSE-APACHE", dest = "/usr/share/licenses/tridi/", mode = "644", doc = true },
+    { source = "packaging/licenses/egui-fonts/*", dest = "/usr/share/licenses/tridi/egui-fonts/", mode = "644", doc = true },
+    { source = "target/occt-licenses/*", dest = "/usr/share/licenses/tridi/opencascade/", mode = "644", doc = true },
+    { source = "target/assets/*.1", dest = "/usr/share/man/man1/", mode = "644", doc = true },
+    { source = "target/assets/tridi.bash", dest = "/usr/share/bash-completion/completions/tridi", mode = "644" },
+    { source = "target/assets/_tridi", dest = "/usr/share/zsh/site-functions/", mode = "644" },
+    { source = "target/assets/tridi.fish", dest = "/usr/share/fish/vendor_completions.d/", mode = "644" },
+]
+
+# what tridi dlopens (GL/EGL, Wayland, xkbcommon: the ldd scan can't see
+# those) and the STEP helper's libstdc++; the rest the scan finds
+[package.metadata.generate-rpm.requires]
+"libEGL.so.1()(64bit)" = "*"
+mesa-dri-drivers = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-cursor.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libstdc++.so.6()(64bit)" = "*"
+xdg-utils = "*"
