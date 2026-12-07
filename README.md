@@ -323,8 +323,8 @@ kept in dotfiles; this repository starts at 2.0, the Rust rewrite, which
 dropped STEP until 2.2 brought it back (through OpenCASCADE since 2.8);
 3.0 split it into crates, so the viewer works from other programs, and
 3.1 brought it to Fedora, NixOS, Dolphin and yazi. Up to 2.2.0 it was
-called pcdview (same tags, same history). Why and how is in
-[docs/history.md](docs/history.md).
+called pcdview (same tags, same history). The decisions along the way
+are in [docs/history.md](docs/history.md).
 
 ## License
 

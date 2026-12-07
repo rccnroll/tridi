@@ -94,7 +94,7 @@ way, down this list, and nothing depends on `tridi-cli`:
 - `tests/data/` — tiny fixtures: PCD and GLB written by Open3D, STEP by
   hand.
 - `fuzz/` — cargo-fuzz targets for the readers, and their seeds.
-- `docs/` — `history.md` (how tridi got here, and why) and `media/`, the
+- `docs/` — `history.md` (the decisions, and why) and `media/`, the
   README's screenshots and GIFs.
 - `scripts/` — `samples.py` writes the synthetic files behind the
   screenshots, `record.sh` records the GIFs on niri.
@@ -117,8 +117,9 @@ fuzzed: `cargo install cargo-fuzz`, then from `fuzz/`,
 One line, [Conventional Commits](https://www.conventionalcommits.org),
 no body: `feat(viewer): ...`, `fix(cloud): ...`, `docs(readme): ...`. The
 changelog and the release notes are generated from them, so the line is
-what a user reads. The why goes in docs/history.md (decided) or
-ROADMAP.md (open), not in the commit.
+what a user reads. A decision, with what was turned down and why, goes
+in docs/history.md; what's still open in ROADMAP.md; neither in the
+commit.
 
 ## Releases
 

@@ -1,8 +1,8 @@
 # Roadmap
 
 What's still open, from urgent to low. Work goes top down; a done item
-leaves this file for [docs/history.md](docs/history.md), under the release
-that shipped it.
+leaves this file (the CHANGELOG lists it), and the decisions it took go
+in [docs/history.md](docs/history.md), under the release that shipped it.
 
 ## Medium
 
