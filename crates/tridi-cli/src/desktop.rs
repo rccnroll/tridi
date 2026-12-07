@@ -20,7 +20,7 @@ use std::{
 };
 use tridi::{LIGHT, Theme};
 
-use crate::tell;
+use crate::{tell, yazi};
 
 // }}}
 
@@ -32,9 +32,9 @@ const ENTRY: &str = include_str!("../share/thumbnailers/tridi.thumbnailer");
 /// The package's desktop entry: its `MimeType`= line is what we open.
 const DESKTOP: &str = include_str!("../share/applications/io.github.rccnroll.tridi.desktop");
 
-/// Extensions whose cached thumbnails a theme switch (or an install) throws
-/// away: everything we draw, plus STEP, whose 1.0 thumbnails would otherwise
-/// stay forever now that nothing redraws them.
+/// Our extensions: those whose cached thumbnails a theme switch (or an
+/// install) throws away, and yazi's previews. Everything we draw, STEP
+/// included, whose 1.0 thumbnails would otherwise stay forever.
 const EXTS: [&str; 12] = [
     "pcd", "ply", "xyz", "xyzrgb", "pts", "glb", "gltf", "obj", "stl", "off", "step", "stp",
 ];
@@ -82,6 +82,7 @@ pub fn current() -> &'static Theme {
 /// package's entry, which is the light theme.
 /// Only the tridi the entry would run does it: pip's in a venv (a script
 /// that runs the wheel's binary) or a build being worked on leave it alone.
+/// yazi's previews follow too, set up here when yazi came after `tridi theme`.
 pub fn refresh() {
     let theme = current();
     let program = program();
@@ -89,23 +90,29 @@ pub fn refresh() {
         debug!("not the tridi on PATH ({}): the thumbnailer entry stays", program.display());
         return;
     }
-    if let Some(ovr) = override_file()
-        && fs::read_to_string(&ovr).is_ok_and(|s| s != entry(theme, &program))
-    {
-        if let Err(e) = install(theme) {
-            warn!("cannot update the thumbnailer entry: {e:#}");
-        }
-        if let Some(cache) = xdg("XDG_CACHE_HOME", ".cache") {
-            clear_thumbnails(&cache.join("thumbnails"));
-        }
+    // no copy of the entry: the user never ran `tridi theme`
+    let Some(old) = override_file().and_then(|ovr| fs::read_to_string(ovr).ok()) else {
+        return;
+    };
+    if old == entry(theme, &program) {
+        set_up_yazi(theme);
+        return;
+    }
+    if let Err(e) = install(theme) {
+        warn!("cannot update the thumbnailer entry: {e:#}");
+    }
+    if let Some(cache) = xdg("XDG_CACHE_HOME", ".cache") {
+        clear_thumbnails(&cache.join("thumbnails"));
     }
 }
 
 /// The per-user half of the install, which the package can't do: our copy of
-/// the thumbnailer entry, and tridi as the default app for our types.
+/// the thumbnailer entry, tridi as the default app for our types, and
+/// yazi's previews if yazi is there.
 fn install(theme: &Theme) -> eyre::Result<()> {
     let ovr = override_file().ok_or_eyre("no $HOME")?;
     write(&ovr, &entry(theme, &program()))?;
+    set_up_yazi(theme);
     let types = DESKTOP.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap_or("");
     let ok = Command::new("xdg-mime")
         .args(["default", "io.github.rccnroll.tridi.desktop"])
@@ -122,10 +129,34 @@ fn install(theme: &Theme) -> eyre::Result<()> {
 /// survives upgrades (/usr/bin/tridi, NixOS's /run/current-system/sw/bin/tridi)
 /// where `current_exe` would give a versioned one under /nix/store.
 fn program() -> PathBuf {
-    env::var_os("PATH")
-        .and_then(|p| env::split_paths(&p).map(|d| d.join("tridi")).find(|f| f.is_file()))
+    on_path("tridi")
         .or_else(|| env::current_exe().ok())
         .unwrap_or_else(|| PathBuf::from("/usr/bin/tridi"))
+}
+
+/// The first `name` on `PATH`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    env::split_paths(&path).map(|d| d.join(name)).find(|f| f.is_file())
+}
+
+/// yazi's previews of our formats for `theme`, where yazi is installed or
+/// configured: nobody without it gets a yazi.toml. A failure (a yazi.toml
+/// that isn't TOML, or a read-only one from home-manager) is reported and
+/// changes nothing else.
+fn set_up_yazi(theme: &Theme) {
+    let Some(dir) = env::var_os("YAZI_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(xdg("XDG_CONFIG_HOME", ".config")?.join("yazi")))
+    else {
+        return;
+    };
+    if !dir.is_dir() && on_path("yazi").is_none() {
+        return;
+    }
+    if let Err(e) = yazi::install(&dir, theme, &EXTS) {
+        warn!("cannot set up yazi's previews: {e:#}");
+    }
 }
 
 /// Whether `program` (from `PATH`) is the running `exe`, links resolved.
@@ -216,7 +247,7 @@ fn override_file() -> Option<PathBuf> {
 }
 
 /// Writes `text` to `path`, making its directory first.
-fn write(path: &Path, text: &str) -> eyre::Result<()> {
+pub fn write(path: &Path, text: &str) -> eyre::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).wrap_err_with(|| format!("cannot create {}", dir.display()))?;
     }

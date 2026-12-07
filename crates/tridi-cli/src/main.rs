@@ -36,6 +36,7 @@
 
 mod desktop;
 mod thumb;
+mod yazi;
 
 // }}}
 

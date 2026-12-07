@@ -25,6 +25,7 @@ clap_complete.workspace = true
 eyre.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+toml_edit.workspace = true
 
 [lints]
 workspace = true

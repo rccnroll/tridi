@@ -26,6 +26,8 @@ clap = { version = "4.6.7", features = ["derive"] }
 clap_mangen = "0.3.3"
 clap_complete = "4.6.11"
 thiserror = "2"
+# yazi.toml edited in place, the user's comments and order kept (tridi-cli's yazi.rs)
+toml_edit = "0.25"
 eyre = "0.6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }

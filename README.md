@@ -91,6 +91,13 @@ thumbnails, which point clouds easily pass:
 | Caja (MATE) | yes | `gsettings set org.mate.caja.preferences thumbnail-limit 104857600` (bytes; default 10 MB) |
 | Thunar (Xfce) | yes, through tumbler | no limit by default (`MaxFileSize` under `[DesktopThumbnailer]` in `tumbler.rc`) |
 | Dolphin (KDE) | no | KDE doesn't read `.thumbnailer` files; it wants its own plugin |
+| yazi | yes, after `tridi theme` | no limit |
+
+yazi reads plugins only from the user's config: `tridi theme` writes
+tridi's previewer to `~/.config/yazi/plugins/tridi.yazi/` and puts its
+rules first in `[plugin] prepend_previewers` of `~/.config/yazi/yazi.toml`,
+keeping the rest of the file as it is. A yazi installed after `tridi
+theme` is set up the next time tridi opens a window.
 
 With tumbler 4.18 (Debian 12, Ubuntu 24.04) Thunar sometimes misses a
 thumbnail the first time a folder opens, and draws it the next; 4.20
