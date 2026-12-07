@@ -9,8 +9,8 @@ and the sections for those releases use that name.
 
 ### Python
 
-- `pip install tridi` (Linux x86_64), then `tridi.show(pcd, "part.step")`
-  in place of Open3D's `draw_geometries`: files, Open3D clouds, numpy
+- `pip install` the release's wheel (Linux x86_64; PyPI comes later),
+  then `tridi.show(pcd, "part.step")` in place of Open3D's `draw_geometries`: files, Open3D clouds, numpy
   arrays. The wheel carries the tridi binary, with OpenCASCADE linked into
   its STEP helper, so nothing else is installed. The window is always a
   separate process: never OpenGL in Python, a crash there never takes

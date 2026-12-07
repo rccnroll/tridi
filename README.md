@@ -66,7 +66,7 @@ on install and upgrade.
 
 ## Install with cargo
 
-    cargo install tridi-cli
+    cargo install --locked --git https://github.com/rccnroll/tridi tridi-cli
 
 builds the `tridi` binary into `~/.cargo/bin`. For STEP it uses the
 system's OpenCASCADE (`opencascade` on Arch and Fedora, `libocct-*-dev` on
@@ -125,8 +125,9 @@ prints which device is used.
 
 ## From Python
 
-`pip install tridi` (Linux x86_64) brings the viewer with it, STEP included:
-nothing else to install. In place of Open3D's `draw_geometries`:
+The wheel in [a release](https://github.com/rccnroll/tridi/releases/latest)
+(`pip install ./tridi-*.whl`, Linux x86_64) brings the viewer with it, STEP
+included: nothing else to install. In place of Open3D's `draw_geometries`:
 
     import open3d as o3d, tridi
     pcd = o3d.io.read_point_cloud("scan.pcd")
@@ -138,7 +139,11 @@ numpy arrays and `(points, colors)` work too; see
 ## As a library
 
 The window is a crate too, for any Rust program on Linux, Open3D's
-`draw_geometries` style:
+`draw_geometries` style. In `Cargo.toml`:
+
+    tridi = { git = "https://github.com/rccnroll/tridi" }
+
+then:
 
     tridi::show(["scan.pcd", "part.step"])?;
 
