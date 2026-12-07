@@ -42,8 +42,9 @@ section = "graphics"
 # libc and libgcc_s (built on Debian 12, so glibc 2.36 at most); GL/EGL,
 # Wayland and xkbcommon are dlopened at runtime; the STEP helper has
 # OpenCASCADE linked in, as in the rpm and the wheel, and needs libstdc++
-# only, so one .deb fits Debian 12 and 13, Ubuntu 24.04 and later
-depends = "libc6 (>= 2.36), libgcc-s1, libstdc++6, libegl1, libgl1-mesa-dri, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, xdg-utils"
+# only, so one .deb fits Debian 12 and 13, Ubuntu 24.04 and later;
+# ca-certificates for tridi.sources, an https repository
+depends = "libc6 (>= 2.36), libgcc-s1, libstdc++6, ca-certificates, libegl1, libgl1-mesa-dri, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, xdg-utils"
 maintainer-scripts = "../../packaging/deb/"
 # cargo-deb special-cases only target/release/ (it finds the workspace's);
 # its "will not be built" warnings for ../../target/assets are expected
