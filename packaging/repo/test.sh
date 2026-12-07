@@ -1,21 +1,27 @@
 #!/bin/sh
 # Installs tridi from a SITE built by build.sh, in clean containers, with
-# the README's lines and a local server in place of GitHub Pages:
+# the README's lines and a local server in place of GitHub Pages; or from
+# Pages itself, when SITE is its URL:
 #   packaging/repo/test.sh SITE [DISTRO ...]
+#   packaging/repo/test.sh https://rccnroll.github.io/tridi
 # DISTRO: debian:12 ubuntu:24.04 fedora:latest archlinux:base
 # (all by default). Fails on any apt warning, so an unsigned or
 # wrongly signed repository doesn't pass.
 set -eu
-site=$(cd "$1" && pwd)
+site=$1
 shift
 [ $# -gt 0 ] || set -- debian:12 ubuntu:24.04 fedora:latest archlinux:base
 pages=https://rccnroll.github.io/tridi
-url=http://127.0.0.1:8417
-fpr=$(gpg --with-colons --show-keys "$site/tridi.asc" | awk -F: '/^fpr/ {print $10; exit}')
-python3 -m http.server -b 127.0.0.1 -d "$site" 8417 >/dev/null 2>&1 &
-server=$!
-trap 'kill $server' EXIT
-sleep 1
+case $site in
+  https://*) url=$site ;;
+  *)
+    url=http://127.0.0.1:8417
+    python3 -m http.server -b 127.0.0.1 -d "$site" 8417 >/dev/null 2>&1 &
+    server=$!
+    trap 'kill $server' EXIT
+    sleep 1 ;;
+esac
+fpr=$(curl -fsSL "$url/tridi.asc" | gpg --with-colons --show-keys | awk -F: '/^fpr/ {print $10; exit}')
 
 for distro in "$@"; do
   case $distro in
