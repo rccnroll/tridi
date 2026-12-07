@@ -123,15 +123,16 @@ llvmpipe inside Nautilus's sandbox, which has no GPU.
 
 ## Install
 
-Download the file for your system from [the latest release](https://github.com/rccnroll/tridi/releases/latest), then:
+The packages are in [the latest release](https://github.com/rccnroll/tridi/releases/latest); Nix, pip and cargo fetch on their own:
 
 | System | Command |
 |---|---|
 | Arch | `sudo pacman -U tridi-*.pkg.tar.zst` |
 | Ubuntu 24.04, Debian 12 | `sudo apt install ./tridi_*.deb` |
 | Fedora | `sudo dnf install ./tridi-*.rpm` |
-| Nix, NixOS | `nix profile install github:rccnroll/tridi` (no download) |
+| Nix, NixOS | `nix profile install github:rccnroll/tridi` |
 | Python, any distro | `pip install tridi` (the viewer only, no thumbnails) |
+| Rust, any distro | `cargo install --locked tridi-cli` (the binary only, no thumbnails: see "With cargo" below) |
 
 Then, once per user, pick a theme:
 
@@ -177,7 +178,8 @@ With this repository as the flake input `tridi`:
 
     cargo install --locked tridi-cli
 
-builds the `tridi` binary into `~/.cargo/bin`. For STEP it uses the
+builds the `tridi` binary into `~/.cargo/bin` (`cargo install tridi`
+doesn't: the crate `tridi` is the library). For STEP it uses the
 system's OpenCASCADE (`opencascade` on Arch and Fedora, `libocct-*-dev` on
 Debian/Ubuntu), or else compiles one in: about 10 minutes, with `cmake`
 and a C++ compiler. cargo installs the binary only: no MIME types,
