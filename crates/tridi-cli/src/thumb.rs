@@ -15,9 +15,17 @@ use tridi::Theme;
 pub fn thumb(inp: &str, out: &str, size: u32, theme: &Theme) -> eyre::Result<()> {
     let t0 = Instant::now();
     // Nautilus's sandbox clears the environment: without this glvnd would
-    // also load NVIDIA's EGL, even for a user who limited it to Mesa
-    let mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
-    if env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none() && Path::new(mesa).exists() {
+    // also load NVIDIA's EGL, even for a user who limited it to Mesa.
+    // NixOS keeps Mesa's entry under /run/opengl-driver
+    let mesa = [
+        "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+        "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json",
+    ]
+    .into_iter()
+    .find(|m| Path::new(m).exists());
+    if env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none()
+        && let Some(mesa) = mesa
+    {
         // SAFETY: single-threaded, and before EGL is loaded
         unsafe { env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", mesa) };
     }

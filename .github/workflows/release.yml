@@ -1,7 +1,8 @@
 name: Release
 
-# git tag vX.Y.Z && git push origin vX.Y.Z: both packages, built as by hand
-# (makepkg, packaging/deb/build.sh), and the Python wheel
+# git tag vX.Y.Z && git push origin vX.Y.Z: the packages, built as by hand
+# (makepkg, packaging/deb/build.sh with Dolphin's KDE 5 plugin,
+# packaging/rpm/build.sh), and the Python wheel
 # (packaging/wheel/build.sh), in a draft release whose notes are the
 # Conventional Commits since the last tag. Review the notes, then publish;
 # PyPI is a separate, manual step (pypi.yml).
@@ -57,6 +58,20 @@ jobs:
           name: deb
           path: packaging/deb/*.deb
 
+  # OpenCASCADE built in, as in the wheel: ~10 minutes more, uncached
+  rpm:
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/rpm/build.sh
+      # installed with dnf in a clean Fedora, thumbnails drawn
+      - run: packaging/rpm/test.sh packaging/rpm/tridi-*.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rpm
+          path: packaging/rpm/*.rpm
+
   wheel:
     needs: version
     runs-on: ubuntu-24.04
@@ -105,7 +120,7 @@ jobs:
           test -s /tmp/s.png && test -s /tmp/p.png && test -s /tmp/m.png
 
   release:
-    needs: [arch, deb, wheel-test]
+    needs: [arch, deb, rpm, wheel-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -129,6 +144,8 @@ jobs:
           {
             printf '## Install\n\nArch:\n\n    sudo pacman -U tridi-%s-1-x86_64.pkg.tar.zst\n\n' "$v"
             printf 'Ubuntu 24.04, Debian 12:\n\n    sudo apt install ./tridi_%s-1_amd64.deb\n\n' "$v"
+            printf 'Fedora:\n\n    sudo dnf install ./tridi-%s-1.x86_64.rpm\n\n' "$v"
+            printf 'Nix, NixOS:\n\n    nix profile install github:rccnroll/tridi/%s\n\n' "$GITHUB_REF_NAME"
             printf 'Python (Linux x86_64), the viewer and tridi.show():\n\n    pip install ./tridi-%s-py3-none-manylinux_2_28_x86_64.whl\n\n' "$v"
             cat changes.md
           } > notes.md

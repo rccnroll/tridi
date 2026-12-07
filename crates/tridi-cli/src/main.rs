@@ -35,7 +35,9 @@
 // ======================================== Sub-modules ======================================== {{{
 
 mod desktop;
+mod dolphin;
 mod thumb;
+mod yazi;
 
 // }}}
 
@@ -54,7 +56,7 @@ use std::{
     process::ExitCode,
 };
 use tracing_subscriber::EnvFilter;
-use tridi::{LIGHT, Theme};
+use tridi::Theme;
 
 // }}}
 
@@ -153,8 +155,9 @@ fn main() -> ExitCode {
     let t = cli.theme.as_deref().and_then(Theme::by_name);
     let r = match cli.cmd {
         Some(Cmd::Generate { dir }) => generate(&dir),
-        // thumbnails can't read the saved theme (sandbox): light unless told
-        Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size, t.unwrap_or(&LIGHT)),
+        // the saved theme where it can be read (KDE's plugin, yazi); Nautilus's
+        // sandbox hides it, so its entry says `--theme dark`, and light is the rest
+        Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size, t.unwrap_or_else(desktop::current)),
         Some(Cmd::Theme { name }) => desktop::command(name.as_deref(), &mut out),
         Some(Cmd::ClearThumbnails { dirs }) => {
             let home = env::var_os("HOME").map(|h| Path::new(&h).join(".cache/thumbnails"));

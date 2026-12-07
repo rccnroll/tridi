@@ -64,6 +64,23 @@ time it opens.
 The package itself clears every user's cached thumbnails of these formats
 on install and upgrade.
 
+## Install (Fedora)
+
+From [a release](https://github.com/rccnroll/tridi/releases/latest): download `tridi-*.rpm` and `sudo dnf install ./tridi-*.rpm`.
+From the repo (builds the committed HEAD in a container, podman):
+
+    packaging/rpm/build.sh
+
+Then `tridi theme dark` once per user, as above.
+
+## Install (Nix, NixOS)
+
+    nix profile install github:rccnroll/tridi
+
+for one user, with no rebuild; or, with this repository as the flake input
+`tridi`, `environment.systemPackages = [ tridi.packages.x86_64-linux.default ];`.
+Then `tridi theme dark` once per user, as above.
+
 ## Install with cargo
 
     cargo install --locked --git https://github.com/rccnroll/tridi tridi-cli
@@ -75,8 +92,8 @@ and a C++ compiler. cargo installs the binary only:
 no MIME types, `.desktop` entry, man pages or shell completions. Without
 the MIME types the file manager doesn't know `.pcd`, `.xyz` and the
 others, and Nautilus's thumbnail sandbox doesn't see `$HOME`, so it can't
-run `~/.cargo/bin/tridi`. For thumbnails and the desktop entry, use the
-Arch or Debian package.
+run `~/.cargo/bin/tridi`. For thumbnails and the desktop entry, use a
+package.
 
 ## File managers
 
@@ -90,7 +107,20 @@ thumbnails, which point clouds easily pass:
 | Nemo (Cinnamon) | yes | `gsettings set org.nemo.preferences thumbnail-limit 104857600` (bytes; default 1 MB) |
 | Caja (MATE) | yes | `gsettings set org.mate.caja.preferences thumbnail-limit 104857600` (bytes; default 10 MB) |
 | Thunar (Xfce) | yes, through tumbler | no limit by default (`MaxFileSize` under `[DesktopThumbnailer]` in `tumbler.rc`) |
-| Dolphin (KDE) | no | KDE doesn't read `.thumbnailer` files; it wants its own plugin |
+| Dolphin (KDE) | yes, after `tridi theme` | Configure Dolphin, Interface, Previews: "Skip previews for local files above" |
+| yazi | yes, after `tridi theme` | no limit |
+
+yazi reads plugins only from the user's config: `tridi theme` writes
+tridi's previewer to `~/.config/yazi/plugins/tridi.yazi/` and puts its
+rules first in `[plugin] prepend_previewers` of `~/.config/yazi/yazi.toml`,
+keeping the rest of the file as it is. A yazi installed after `tridi
+theme` is set up the next time tridi opens a window.
+
+Dolphin reads the `.thumbnailer` file from KDE Frameworks 6.6 on; for KDE 5
+(Kubuntu 24.04) the `.deb` installs a KIO plugin that does the same. Once
+Dolphin's settings have been saved, it previews only with the plugins in
+its list: `tridi theme` adds tridi to it in `~/.config/dolphinrc`. Restart
+Dolphin afterwards.
 
 With tumbler 4.18 (Debian 12, Ubuntu 24.04) Thunar sometimes misses a
 thumbnail the first time a folder opens, and draws it the next; 4.20
@@ -169,7 +199,8 @@ a release is cut are in
 1.0 was Python + Open3D launched by `uv`, with an f3d-drawn thumbnailer,
 kept in dotfiles; this repository starts at 2.0, the Rust rewrite, which
 dropped STEP until 2.2 brought it back (through OpenCASCADE since 2.8);
-3.0 split it into crates, so the viewer works from other programs. Up to
+3.0 split it into crates, so the viewer works from other programs, and
+3.1 brought it to Fedora, NixOS, Dolphin and yazi. Up to
 2.2.0 it was called pcdview (same tags, same history).
 Why and how is in [docs/history.md](docs/history.md).
 
