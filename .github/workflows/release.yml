@@ -144,7 +144,7 @@ jobs:
         run: |
           v=${GITHUB_REF_NAME#v}
           {
-            printf '## Install\n\nWith updates: add tridi'"'"'s package repository once, see [Install](https://github.com/rccnroll/tridi#install). Or this release by hand:\n\nArch:\n\n    sudo pacman -U tridi-%s-1-x86_64.pkg.tar.zst\n\n' "$v"
+            printf '## Install\n\nWith updates from tridi'"'"'s package repository (Debian, Ubuntu, Fedora, Arch), or the flake on NixOS:\n\n    curl -fsSL https://rccnroll.github.io/tridi/install.sh | sh\n\nOr this release by hand:\n\nArch:\n\n    sudo pacman -U tridi-%s-1-x86_64.pkg.tar.zst\n\n' "$v"
             printf 'Ubuntu 24.04, Debian 12:\n\n    sudo apt install ./tridi_%s-1_amd64.deb\n\n' "$v"
             printf 'Fedora:\n\n    sudo dnf install ./tridi-%s-1.x86_64.rpm\n\n' "$v"
             printf 'Nix, NixOS:\n\n    nix profile install github:rccnroll/tridi/%s\n\n' "$GITHUB_REF_NAME"

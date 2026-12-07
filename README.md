@@ -40,7 +40,7 @@ Open3D's `draw_geometries`.
 ## Quickstart
 
 ```sh
-sudo apt install tridi               # once tridi's repository is added: see Install
+curl -fsSL https://rccnroll.github.io/tridi/install.sh | sh
 tridi theme dark                     # once: thumbnails on, in Nautilus, Dolphin and yazi
 tridi scan.pcd part.step             # open files together
 ```
@@ -123,16 +123,25 @@ llvmpipe inside Nautilus's sandbox, which has no GPU.
 
 ## Install
 
-From tridi's package repository: added once, then tridi updates with the
-rest of the system (`apt upgrade`, `dnf upgrade`, `pacman -Syu`, or the
-desktop's updater).
+```sh
+curl -fsSL https://rccnroll.github.io/tridi/install.sh | sh
+```
 
-Debian 12, Ubuntu 24.04:
+On Debian, Ubuntu, Fedora, Arch and their derivatives it adds tridi's
+signed package repository and installs tridi from it, so tridi updates
+with the rest of the system (`apt upgrade`, `dnf upgrade`, `pacman -Syu`,
+or the desktop's updater). On NixOS it installs the flake. It asks for
+your password through sudo; [the script](packaging/repo/install.sh) is
+short, and does what's below.
+
+<details>
+<summary>Without the script</summary>
+
+Debian 12 and 13, Ubuntu 24.04 and later:
 
 ```sh
-sudo install -d /etc/apt/keyrings
-sudo curl -fsSLo /etc/apt/keyrings/tridi.asc https://rccnroll.github.io/tridi/tridi.asc
-printf 'Types: deb\nURIs: https://rccnroll.github.io/tridi/apt/\nSuites: ./\nSigned-By: /etc/apt/keyrings/tridi.asc\n' | sudo tee /etc/apt/sources.list.d/tridi.sources
+sudo curl -fsSLo /usr/share/keyrings/tridi.asc https://rccnroll.github.io/tridi/tridi.asc
+printf 'Types: deb\nURIs: https://rccnroll.github.io/tridi/apt/\nSuites: ./\nSigned-By: /usr/share/keyrings/tridi.asc\n' | sudo tee /etc/apt/sources.list.d/tridi.sources
 sudo apt update && sudo apt install tridi
 ```
 
@@ -154,15 +163,17 @@ sudo pacman -Syu tridi
 ```
 
 The packages are signed with the key
-`8678 DB8B 6DDD 99C8 0317 9BCF F978 939D 2E18 6155`: dnf shows it on the
-first install, check that it's this one.
+`8678 DB8B 6DDD 99C8 0317 9BCF F978 939D 2E18 6155`. The `.deb` and the
+`.rpm` in [the latest release](https://github.com/rccnroll/tridi/releases/latest)
+add the repository themselves: installed by hand once, tridi then
+updates with the system too.
+</details>
 
-Or without the repository, and without updates from it:
+Other ways:
 
-| System | Command |
+| | Command |
 |---|---|
-| Arch, Debian/Ubuntu, Fedora | the `.pkg.tar.zst`, `.deb` or `.rpm` from [the latest release](https://github.com/rccnroll/tridi/releases/latest): `sudo pacman -U` / `sudo apt install ./` / `sudo dnf install ./` it |
-| Nix, NixOS | `nix profile install github:rccnroll/tridi` (updates with `nix profile upgrade`) |
+| Nix, NixOS | `nix profile install github:rccnroll/tridi`, or the flake in the system's configuration (below) |
 | Python, any distro | `pip install tridi` (the viewer only, no thumbnails) |
 | Rust, any distro | `cargo install --locked tridi-cli` (the binary only, no thumbnails: see "With cargo" below) |
 

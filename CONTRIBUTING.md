@@ -82,7 +82,8 @@ way, down this list, and nothing depends on `tridi-cli`:
 - `packaging/repo/` — the package repositories on GitHub Pages:
   `build.sh` makes the APT, pacman and dnf ones from a release's packages,
   signed with the subkey of `tridi.asc` (its primary key is offline);
-  `test.sh` installs from them in clean containers.
+  `install.sh` is the README's one-line install, served next to them;
+  `test.sh` runs it in clean containers, one per distro.
 - `python/` — the `tridi` Python package: `show()` in `tridi/__init__.py`
   runs the tridi binary bundled in the wheel (`tridi/_bin/`, filled only by
   the wheel build), writing clouds from memory as binary PCD
