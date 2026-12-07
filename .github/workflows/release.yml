@@ -48,6 +48,7 @@ jobs:
           name: arch
           path: packaging/arch/*.pkg.tar.zst
 
+  # OpenCASCADE built in, as in the rpm: ~10 minutes more, uncached
   deb:
     needs: version
     runs-on: ubuntu-24.04

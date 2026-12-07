@@ -6,7 +6,8 @@
 #   tridi.asc        the public key (this directory's), for users to import
 #   apt/             a flat APT repository, InRelease signed
 #   arch/            a pacman repository, database and packages signed
-#   rpm/             a dnf repository, repomd.xml and packages signed, and tridi.repo
+#   rpm/             a dnf repository, repomd.xml and packages signed, and
+#                    tridi.repo (this directory's) for /etc/yum.repos.d/
 # Only the latest release: an update is all they're for. Runs in a Debian 13
 # container (podman, or $DOCKER), the one place the key is imported.
 # REPO_PUBLIC_KEY replaces tridi.asc, for a try with a throwaway key.
@@ -20,7 +21,7 @@ docker=${DOCKER:-podman}
 : "${REPO_GPG_KEY:?the signing key, armored}"
 
 "$docker" run --rm -i -e REPO_GPG_KEY -v "$dist:/dist:ro" -v "$site:/site" \
-  -v "$pub:/tridi.asc:ro" -e DEBIAN_FRONTEND=noninteractive docker.io/library/debian:13 sh -eu <<'EOF'
+  -v "$pub:/tridi.asc:ro" -v "$here/tridi.repo:/tridi.repo:ro" -e DEBIAN_FRONTEND=noninteractive docker.io/library/debian:13 sh -eu <<'EOF'
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends apt-utils gnupg rpm createrepo-c \
   pacman-package-manager makepkg libarchive-tools zstd >/dev/null
@@ -69,15 +70,8 @@ cd /site/rpm
 rpmsign --addsign --define "_gpg_name $fpr" ./*.rpm >/dev/null 2>&1
 createrepo_c --quiet .
 sign --armor --detach-sign -o repodata/repomd.xml.asc repodata/repomd.xml
-cat > tridi.repo <<'REPO'
-[tridi]
-name=tridi
-baseurl=https://rccnroll.github.io/tridi/rpm
-enabled=1
-gpgcheck=1
-repo_gpgcheck=1
-gpgkey=https://rccnroll.github.io/tridi/tridi.asc
-REPO
+# the same file the rpm installs in /etc/yum.repos.d/
+cp /tridi.repo .
 
 cd /site
 find . -type f | sort

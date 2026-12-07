@@ -40,10 +40,10 @@ section = "graphics"
 # Written out, not $auto: $auto scans every library in the package, the KDE
 # plugin too, and would pull KDE onto every GNOME machine. tridi links only
 # libc and libgcc_s (built on Debian 12, so glibc 2.36 at most); GL/EGL,
-# Wayland and xkbcommon are dlopened at runtime; OpenCASCADE (and through it
-# libstdc++) is linked by the embedded STEP helper: Ubuntu 24.04's t64 or
-# Debian 12's
-depends = "libc6 (>= 2.36), libgcc-s1, libegl1, libgl1-mesa-dri, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, xdg-utils, libocct-foundation-7.6t64 | libocct-foundation-7.6, libocct-modeling-data-7.6t64 | libocct-modeling-data-7.6, libocct-modeling-algorithms-7.6t64 | libocct-modeling-algorithms-7.6, libocct-ocaf-7.6t64 | libocct-ocaf-7.6, libocct-data-exchange-7.6t64 | libocct-data-exchange-7.6"
+# Wayland and xkbcommon are dlopened at runtime; the STEP helper has
+# OpenCASCADE linked in, as in the rpm and the wheel, and needs libstdc++
+# only, so one .deb fits Debian 12 and 13, Ubuntu 24.04 and later
+depends = "libc6 (>= 2.36), libgcc-s1, libstdc++6, libegl1, libgl1-mesa-dri, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, xdg-utils"
 maintainer-scripts = "../../packaging/deb/"
 # cargo-deb special-cases only target/release/ (it finds the workspace's);
 # its "will not be built" warnings for ../../target/assets are expected
@@ -57,6 +57,12 @@ assets = [
     ["../../LICENSE-MIT", "usr/share/doc/tridi/", "644"],
     ["../../LICENSE-APACHE", "usr/share/doc/tridi/", "644"],
     ["../../packaging/licenses/egui-fonts/*", "usr/share/doc/tridi/egui-fonts/", "644"],
+    ["../../target/occt-licenses/*", "usr/share/doc/tridi/opencascade/", "644"],
+    # tridi's package repository: the key apt checks it with (updated with
+    # the package, so a new signing subkey arrives with an update), and the
+    # source itself, a conffile: added by hand, it's the same file
+    ["../../packaging/repo/tridi.asc", "usr/share/keyrings/", "644"],
+    ["../../packaging/deb/tridi.sources", "etc/apt/sources.list.d/", "644"],
     ["../../target/assets/*.1", "usr/share/man/man1/", "644"],
     ["../../target/assets/tridi.bash", "usr/share/bash-completion/completions/tridi", "644"],
     ["../../target/assets/_tridi", "usr/share/zsh/vendor-completions/", "644"],
@@ -90,6 +96,8 @@ assets = [
     { source = "target/assets/tridi.bash", dest = "/usr/share/bash-completion/completions/tridi", mode = "644" },
     { source = "target/assets/_tridi", dest = "/usr/share/zsh/site-functions/", mode = "644" },
     { source = "target/assets/tridi.fish", dest = "/usr/share/fish/vendor_completions.d/", mode = "644" },
+    # tridi's package repository, the file the README has dnf fetch
+    { source = "packaging/repo/tridi.repo", dest = "/etc/yum.repos.d/tridi.repo", mode = "644", config = "noreplace" },
 ]
 
 # what tridi dlopens (GL/EGL, Wayland, xkbcommon: the ldd scan can't see

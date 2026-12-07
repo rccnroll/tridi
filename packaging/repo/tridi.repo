@@ -1,0 +1,7 @@
+[tridi]
+name=tridi
+baseurl=https://rccnroll.github.io/tridi/rpm
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://rccnroll.github.io/tridi/tridi.asc
