@@ -157,8 +157,7 @@ sudo dnf install tridi
 Arch:
 
 ```sh
-curl -fsSLo /tmp/tridi.asc https://rccnroll.github.io/tridi/tridi.asc
-sudo pacman-key --add /tmp/tridi.asc
+curl -fsSL https://rccnroll.github.io/tridi/tridi.asc | sudo pacman-key --add -
 sudo pacman-key --lsign-key 8678DB8B6DDD99C803179BCFF978939D2E186155
 printf '\n[tridi]\nServer = https://rccnroll.github.io/tridi/arch\n' | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu tridi

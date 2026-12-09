@@ -5,15 +5,17 @@
 #   packaging/repo/test.sh SITE [DISTRO ...]
 #   packaging/repo/test.sh https://rccnroll.github.io/tridi
 # DISTRO: debian:12 debian:13 ubuntu:24.04 ubuntu:26.04 fedora:latest
-# archlinux:base nixos/nix tty alpine:latest ubuntu:22.04 (all by default).
+# archlinux:base silverblue doas nixos/nix tty alpine:latest ubuntu:22.04
+# (all by default).
 # Each installs, checks, then --uninstall and checks nothing's left; Arch
 # and NixOS install twice, Arch as CachyOS and without a system upgrade;
+# silverblue is Fedora Atomic; doas runs Arch through doas in a terminal;
 # tty runs on Debian 12 in a terminal, with --theme; alpine and
 # ubuntu:22.04 must be turned away. A failing distro prints its output.
 set -eu
 site=$1
 shift
-[ $# -gt 0 ] || set -- debian:12 debian:13 ubuntu:24.04 ubuntu:26.04 fedora:latest archlinux:base nixos/nix tty alpine:latest ubuntu:22.04
+[ $# -gt 0 ] || set -- debian:12 debian:13 ubuntu:24.04 ubuntu:26.04 fedora:latest archlinux:base silverblue doas nixos/nix tty alpine:latest ubuntu:22.04
 case $site in
   https://*) url=$site ;;
   *)
@@ -67,6 +69,23 @@ for distro in "$@"; do
       $run --uninstall
       ! grep -q tridi /etc/pacman.conf && ! pacman -Q tridi
       cat /tmp/v" ;;
+    # Fedora Atomic; in a container rpm-ostree installs at once, no reboot
+    silverblue) image=quay.io/fedora/fedora-silverblue:latest
+      script="touch /run/ostree-booted
+      $run > /tmp/o && grep -q 'added to the system image' /tmp/o
+      $run > /tmp/o && grep -q 'is installed' /tmp/o
+      tridi --version > /tmp/v
+      $run --uninstall
+      ! ls /etc/yum.repos.d/tridi.repo* /etc/pki/rpm-gpg/tridi.asc 2>/dev/null && ! rpm -q tridi
+      cat /tmp/v" ;;
+    # through doas (nopass, so it doesn't ask): the spinner shows
+    doas) image=docker.io/library/archlinux:base
+      script="pacman-key --init >/dev/null 2>&1 && pacman-key --populate >/dev/null 2>&1
+      pacman -Sy --noconfirm --needed opendoas >/dev/null 2>&1
+      useradd -m u && echo 'permit nopass u' > /etc/doas.conf
+      su u -c \"LANG=C.UTF-8 TERM=xterm-256color script -qec '$run' /dev/null\" > /tmp/o
+      grep -q '⠋' /tmp/o && grep -q '▀█▀' /tmp/o
+      tridi --version" ;;
     nixos/*) script="echo ID=nixos > /etc/os-release
       $run
       $run

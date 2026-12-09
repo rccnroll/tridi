@@ -49,6 +49,10 @@ main() {
     return
   fi
   get_root
+  if [ "$family" = ostree ]; then
+    ostree_main
+    return
+  fi
   if [ -n "$uninstall" ]; then
     "${family}_uninstall"
     done_line "tridi, its repository and its key removed"
@@ -88,7 +92,7 @@ Options:
   --uninstall          remove tridi, its repository and its key
   --help, -h           this help
 
-Debian 12+, Ubuntu 24.04+, Fedora, Arch and their derivatives, NixOS.
+Debian 12+, Ubuntu 24.04+, Fedora (also Atomic), Arch and their derivatives, NixOS.
 Other ways to install: $readme
 EOF
 }
@@ -160,7 +164,8 @@ step() {
     [ "$(cat "$tmp/rc")" = 0 ] || fail "$label failed"
     return
   fi
-  if [ -z "$tty" ] || [ "$sudo" = doas ]; then
+  # doas has no -v: the spinner only when it won't ask again (persist, nopass)
+  if [ -z "$tty" ] || { [ "$sudo" = doas ] && ! doas -n true 2>/dev/null; }; then
     info "$label"
     "$@" >> "$log" 2>&1 || fail "$label failed"
     return
@@ -211,9 +216,6 @@ detect() {
   case ${ID:-} in
     steamos) fail "SteamOS's system is read-only: there's no package to install there" ;;
   esac
-  if [ -e /run/ostree-booted ]; then
-    fail "$distro is image-based (rpm-ostree): put $repo/rpm/tridi.repo in /etc/yum.repos.d/, then rpm-ostree install tridi and reboot"
-  fi
   for id in ${ID:-} ${ID_LIKE:-}; do
     case $id in
       debian | ubuntu) family=apt ;;
@@ -223,6 +225,12 @@ detect() {
     esac
     [ -z "$family" ] || break
   done
+  # Fedora Atomic (Silverblue, Kinoite, Bazzite...): the .rpm is layered on
+  # the system image
+  if [ -e /run/ostree-booted ]; then
+    [ "$family" = dnf ] || fail "$distro is image-based (ostree), and tridi only has a package for Fedora's"
+    family=ostree
+  fi
   if [ -z "$family" ]; then
     printf '  %b%s%b No tridi package for %s yet.\n' "$red" "$cross" "$reset" "$distro" >&2
     printf '    To ask for one, open an issue at %s with:\n' "$issues" >&2
@@ -253,6 +261,8 @@ get_root() {
     sudo -v || fail "sudo didn't give root"
   elif command -v doas >/dev/null; then
     sudo=doas
+    info "doas needs your password, to install or remove system packages"
+    doas true || fail "doas didn't give root"
   else
     fail "this needs root: run it as root, or set up sudo or doas"
   fi
@@ -319,10 +329,12 @@ apt_uninstall() {
 
 # ============================================= dnf ==============================================
 
+# dnf_repo [KEY]: the same file the .rpm installs (packaging/repo/tridi.repo),
+# with the key at KEY, by default on $repo
 dnf_repo() {
   updates="dnf upgrade"
-  fetch "$repo/rpm/tridi.repo" "$tmp/tridi.repo" >> "$log" 2>&1 || fail "cannot reach $repo"
-  sed -i "s|https://rccnroll.github.io/tridi|$repo|" "$tmp/tridi.repo"
+  printf '[tridi]\nname=tridi\nbaseurl=%s/rpm\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=%s\n' \
+    "$repo" "${1:-$repo/tridi.asc}" > "$tmp/tridi.repo"
   as_root install -m 644 "$tmp/tridi.repo" /etc/yum.repos.d/tridi.repo
 }
 
@@ -334,10 +346,41 @@ dnf_uninstall() {
   if rpm -q tridi >/dev/null 2>&1; then
     step "Removing tridi" as_root dnf remove -y tridi
   fi
-  as_root rm -f /etc/yum.repos.d/tridi.repo
+  as_root rm -f /etc/yum.repos.d/tridi.repo /etc/yum.repos.d/tridi.repo.rpmnew /etc/yum.repos.d/tridi.repo.rpmsave
   for key in $(rpm -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE} %{SUMMARY}\n' | awk '/tridi packages/ {print $1}'); do
     as_root rpm -e "$key"
   done
+}
+
+# ===================================== rpm-ostree (Fedora Atomic) ===============================
+
+# tridi is layered on the system image: it is there after a reboot, and
+# updates with the system (rpm-ostree upgrade, or the automatic updates)
+ostree_main() {
+  if [ -n "$uninstall" ]; then
+    step "Removing tridi from the system image" as_root rpm-ostree uninstall -y --idempotent tridi
+    as_root rm -f /etc/yum.repos.d/tridi.repo /etc/yum.repos.d/tridi.repo.rpmnew \
+      /etc/yum.repos.d/tridi.repo.rpmsave /etc/pki/rpm-gpg/tridi.asc
+    done_line "tridi and its repository removed" "gone after a reboot"
+    printf '\n'
+    return
+  fi
+  old=$(installed_version)
+  step "Downloading tridi's key" fetch "$repo/tridi.asc" "$tmp/tridi.asc"
+  # rpm-ostree doesn't download a key to check the repository's signature
+  as_root install -D -m 644 "$tmp/tridi.asc" /etc/pki/rpm-gpg/tridi.asc
+  dnf_repo file:///etc/pki/rpm-gpg/tridi.asc
+  updates="rpm-ostree upgrade"
+  done_line "Repository added" "${repo#https://}"
+  step "Adding tridi to the system image" as_root rpm-ostree install -y --idempotent tridi
+  if [ -n "$old" ]; then
+    done_line "tridi $old is installed" "updates come with $updates"
+    set_theme
+  else
+    done_line "tridi added to the system image" "reboot to start it"
+    [ -z "$theme" ] || info "after the reboot: tridi theme $theme"
+  fi
+  outro
 }
 
 # ============================================ pacman ============================================
