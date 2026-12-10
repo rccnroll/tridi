@@ -30,7 +30,7 @@ use super::{
     Shown, ViewError, ViewResult, Viewer,
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate},
-    overlay::{Look, PanelView, draw_marks, overlay, picks_panel, row},
+    overlay::{Click, Look, PanelView, click, draw_marks, overlay, picker, picks_panel, row},
     window::{Gl, scale, viewport, with_event_loop},
 };
 use crate::{
@@ -104,6 +104,10 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         clipboard: None,
         copied: None,
         rows: vec![],
+        swatches: vec![],
+        picker: None,
+        picker_rect: None,
+        gui_events: vec![],
         moved: false,
         cursor: None,
         button: None,
@@ -176,6 +180,14 @@ struct App {
     copied: Option<(Instant, String)>,
     /// the legend's rows on screen, logical pixels, and their file: a click toggles it
     rows: Vec<(egui::Rect, usize)>,
+    /// the legend's swatches on screen, logical pixels, and their file: a click opens its picker
+    swatches: Vec<(egui::Rect, usize)>,
+    /// the file whose color picker is open: the mouse goes to egui, not to the view
+    picker: Option<usize>,
+    /// where the picker was last drawn, logical pixels: a click outside closes it
+    picker_rect: Option<egui::Rect>,
+    /// the mouse's events for egui while the picker is open, until the next frame
+    gui_events: Vec<Event>,
     /// the user moved the view: a file read later no longer reframes it
     moved: bool,
     /// last cursor position, logical pixels
@@ -301,7 +313,7 @@ impl App {
         let Some(gl) = self.gl.as_mut() else { return false };
         #[expect(clippy::wildcard_enum_match_arm, reason = "the keys we use; every other one does nothing")]
         let c = match key {
-            Key::Named(NamedKey::Escape) => "q".to_owned(),
+            Key::Named(NamedKey::Escape) => "escape".to_owned(),
             Key::Named(NamedKey::Delete) => "delete".to_owned(),
             Key::Character(c) => c.to_lowercase(),
             _ => return false,
@@ -313,7 +325,8 @@ impl App {
             }
             "+" | "=" => self.resize(POINT_STEP),
             "-" => self.resize(1.0 / POINT_STEP),
-            "q" => event_loop.exit(),
+            "escape" if close_picker(&mut self.picker) => {}
+            "q" | "escape" => event_loop.exit(),
             // H is Open3D's help key, ? everyone else's
             "h" | "?" => self.help = !self.help,
             "p" => self.panel = !self.panel,
@@ -542,6 +555,103 @@ impl App {
             .collect()
     }
 
+    /// File `i`'s tint, its own or its base one, once it's shown.
+    fn tint(&self, i: usize) -> Option<[f32; 3]> {
+        let State::Shown { tint, .. } = &self.files.get(i)?.state else {
+            return None;
+        };
+        Some(self.overrides.get(i)?.tint.unwrap_or(*tint))
+    }
+
+    /// A color picked for file `i`: its tint, and its points (or mesh) in tint mode.
+    fn picked(&mut self, i: usize, tint: [f32; 3]) {
+        if let Some(o) = self.overrides.get_mut(i) {
+            o.tint = Some(tint);
+            o.color = Some(ColorMode::Tint);
+        }
+    }
+
+    /// The pointer for where the cursor is: a hand on a legend or pick row.
+    fn icon(&self) -> CursorIcon {
+        if row(&self.rows, self.cursor)
+            .or_else(|| row(&self.panel_rows, self.cursor))
+            .is_some()
+        {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::Default
+        }
+    }
+
+    /// The mouse while the picker is open: egui's, as three-d's events for
+    /// the next frame, not the view's nor the legend's; a press outside the
+    /// picker closes it and does nothing else. True if the event was the
+    /// picker's (false for any other event, or with the picker closed).
+    fn picker_mouse(&mut self, event: &WindowEvent) -> bool {
+        let Some(gl) = self.gl.as_ref().filter(|_| self.picker.is_some()) else {
+            return false;
+        };
+        let dpr = scale(&gl.window);
+        let height = gl.window.inner_size().cast::<f32>().height;
+        let modifiers = self.mods;
+        #[expect(clippy::wildcard_enum_match_arm, reason = "the mouse's events; the others go on as usual")]
+        let e = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let p = position.to_logical::<f32>(f64::from(dpr));
+                // the pointer kept right for when the picker closes
+                let was = self.icon();
+                self.cursor = Some((p.x, p.y));
+                if let Some(gl) = self.gl.as_ref().filter(|_| self.icon() != was) {
+                    gl.window.set_cursor(self.icon());
+                }
+                Some(Event::MouseMotion {
+                    button: None,
+                    delta: (0.0, 0.0),
+                    position: gui_point((p.x, p.y), dpr, height),
+                    modifiers,
+                    handled: false,
+                })
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = *state == ElementState::Pressed;
+                let inside = (self.picker_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y)));
+                if pressed && !inside {
+                    self.picker = None;
+                    self.request_redraw();
+                    return true;
+                }
+                let at = self.cursor.map(|c| gui_point(c, dpr, height));
+                mouse_button(*button).zip(at).map(|(button, position)| {
+                    if pressed {
+                        Event::MousePress {
+                            button,
+                            position,
+                            modifiers,
+                            handled: false,
+                        }
+                    } else {
+                        Event::MouseRelease {
+                            button,
+                            position,
+                            modifiers,
+                            handled: false,
+                        }
+                    }
+                })
+            }
+            WindowEvent::MouseWheel { delta, .. } => self.cursor.map(|c| Event::MouseWheel {
+                delta: (0.0, wheel(*delta, dpr)),
+                position: gui_point(c, dpr, height),
+                modifiers,
+                handled: false,
+            }),
+            _ => return false,
+        };
+        self.gui_events.extend(e);
+        self.request_redraw();
+        true
+    }
+
     fn request_redraw(&self) {
         if let Some(gl) = &self.gl {
             gl.window.request_redraw();
@@ -559,6 +669,7 @@ impl App {
         }
         let status = self.copied.as_ref().map(|(_, s)| s.as_str());
         let looks = self.looks();
+        let tint = self.picker.and_then(|i| self.tint(i));
         let Some(dpr) = self.gl.as_ref().map(|gl| scale(&gl.window)) else {
             return;
         };
@@ -573,9 +684,15 @@ impl App {
         let (visible, legend, help) = (gl.scene.visible(), self.legend, self.help);
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
         let (hover, over) = (row(&self.rows, self.cursor), row(&self.panel_rows, self.cursor));
-        let (rows, panel_rows) = (&mut self.rows, &mut self.panel_rows);
-        gl.gui.update(&mut [], ms, vp, dpr, |ui| {
-            *rows = overlay(ui, &self.files, visible, &looks, hover, legend, help);
+        let (rows, swatches, panel_rows) = (&mut self.rows, &mut self.swatches, &mut self.panel_rows);
+        let mut events = mem::take(&mut self.gui_events);
+        let (open, mut color) = (self.picker, tint);
+        let mut shown = None;
+        gl.gui.update(&mut events, ms, vp, dpr, |ui| {
+            (*rows, *swatches) = overlay(ui, &self.files, visible, &looks, hover, legend, help);
+            if let (Some(i), Some(c)) = (open, color.as_mut()) {
+                shown = picker(ui, rows, i, c);
+            }
             *panel_rows = picks_panel(ui, &lines, over, status);
             draw_marks(ui, &marks, over);
         });
@@ -592,6 +709,14 @@ impl App {
                 source,
             });
             event_loop.exit();
+        }
+        // no row for the picker's file (the legend hidden): it closes
+        self.picker = self.picker.filter(|_| shown.is_some());
+        self.picker_rect = shown.map(|(r, _)| r);
+        if let (Some(i), Some((_, true)), Some(c)) = (self.picker, shown, color) {
+            // the scene was drawn before the picker: again, with the new color
+            self.picked(i, c);
+            self.request_redraw();
         }
     }
 }
@@ -625,6 +750,9 @@ impl ApplicationHandler<Loaded> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+        if self.picker_mouse(&event) {
+            return;
+        }
         let Some(gl) = self.gl.as_mut() else { return };
         let dpr = scale(&gl.window);
         let mut events = vec![];
@@ -648,12 +776,14 @@ impl ApplicationHandler<Loaded> for App {
                     self.panel_click(b, n);
                     return self.request_redraw();
                 }
-                // on a legend row, left turns its file off or on, right brings it
-                // back to the all-files settings; neither moves the view
-                if let Some(i) = row(&self.rows, self.cursor).filter(|_| pressed) {
-                    match b {
-                        Some(MouseButton::Left) => self.toggle(i),
-                        Some(MouseButton::Right) => reset(&mut self.overrides, i),
+                // on a legend row, left turns its file off or on, or on its
+                // swatch opens its color picker; right brings it back to the
+                // all-files settings; none moves the view
+                if let Some(c) = click(&self.rows, &self.swatches, self.cursor).filter(|_| pressed) {
+                    match (b, c) {
+                        (Some(MouseButton::Left), Click::Swatch(i)) => self.picker = Some(i),
+                        (Some(MouseButton::Left), Click::Row(i)) => self.toggle(i),
+                        (Some(MouseButton::Right), Click::Swatch(i) | Click::Row(i)) => reset(&mut self.overrides, i),
                         _ => {}
                     }
                     self.button = None;
@@ -849,6 +979,21 @@ fn shift_click(
     (shift && b == Some(down) && pick::is_click(from, to)).then_some((down, to))
 }
 
+/// Esc: closes the color picker if it's open (true); else it quits.
+fn close_picker(picker: &mut Option<usize>) -> bool {
+    picker.take().is_some()
+}
+
+/// A point in logical pixels from the top, as the cursor is, where three-d's
+/// egui reads it: physical pixels from the bottom of a window `height`
+/// physical pixels high.
+fn gui_point((x, y): (f32, f32), dpr: f32, height: f32) -> PhysicalPoint {
+    PhysicalPoint {
+        x: x * dpr,
+        y: height - y * dpr,
+    }
+}
+
 /// A wheel turn in three-d's wheel units, up positive.
 fn wheel(delta: MouseScrollDelta, dpr: f32) -> f32 {
     match delta {
@@ -904,6 +1049,22 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 mod tests {
     use super::*;
     use crate::{LIGHT, Shade, display::POINT_SIZE};
+
+    #[test]
+    fn esc_closes_the_picker_before_it_quits() {
+        let mut picker = Some(1);
+        assert!(close_picker(&mut picker), "the first Esc closes the picker");
+        assert_eq!(picker, None);
+        assert!(!close_picker(&mut picker), "the next one quits");
+    }
+
+    // egui reads three-d's points from the bottom, in physical pixels
+    #[test]
+    fn gui_points_land_on_the_cursor() {
+        let (dpr, height) = (2.0, 600.0);
+        let p = gui_point((30.0, 40.0), dpr, height);
+        assert_eq!((p.x / dpr, (height - p.y) / dpr), (30.0, 40.0));
+    }
 
     #[test]
     fn shift_click_not_drag() {

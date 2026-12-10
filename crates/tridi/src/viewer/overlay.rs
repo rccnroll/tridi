@@ -3,7 +3,10 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::egui;
+use three_d::egui::{
+    self,
+    color_picker::{Alpha, color_picker_color32},
+};
 
 use super::{
     KEYS,
@@ -20,9 +23,18 @@ const OFF_ALPHA: f32 = 0.35;
 
 const PANEL_ALPHA: f32 = 0.75;
 
+/// How much a swatch's click area outgrows it on each side, logical pixels.
+const SWATCH_SLACK: f32 = 2.0;
+
+/// The color picker's gap from the legend's rows, past the legend's frame.
+const PICKER_GAP: f32 = 20.0;
+
 // }}}
 
 // ========================================== Overlay ========================================== {{{
+
+/// Places on screen, logical pixels, and the file or pick each is of.
+pub(crate) type Hits = Vec<(egui::Rect, usize)>;
 
 /// What a file's legend row says of how it's drawn, beyond its name.
 pub(crate) struct Look {
@@ -48,13 +60,14 @@ pub(crate) fn mode_label(m: &ColorMode) -> &str {
     }
 }
 
-/// What's drawn over the scene; egui gets no input, the window hit-tests the
-/// legend's rows itself. Top left, with `legend`: each file with its tint,
-/// its size, and from `looks` (one per file) its points' size if not the
-/// others' and its color mode if not auto; the ones turned off,
-/// still loading or failed dimmed, the one under the cursor (`hover`) in
-/// bold. Top right, with `help`, the keys; else a hint bottom left that H
-/// shows them. Returns the legend's rows and their file, empty without it.
+/// What's drawn over the scene; egui gets no input but the color picker's,
+/// the window hit-tests the legend's rows and swatches itself. Top left,
+/// with `legend`: each file with its tint, its size, and from `looks` (one
+/// per file) its points' size if not the others' and its color mode if not
+/// auto; the ones turned off, still loading or failed dimmed, the one under
+/// the cursor (`hover`) in bold. Top right, with `help`, the keys; else a hint bottom left that H
+/// shows them. Returns the legend's rows and their file, and the swatches of
+/// the files shown and their file: both empty without it.
 pub(crate) fn overlay(
     ui: &egui::Ui,
     files: &[File],
@@ -63,7 +76,7 @@ pub(crate) fn overlay(
     hover: Option<usize>,
     legend: bool,
     help: bool,
-) -> Vec<(egui::Rect, usize)> {
+) -> (Hits, Hits) {
     let panel = |id: &str, at: egui::Align2, off: [f32; 2], add: &mut dyn FnMut(&mut egui::Ui)| {
         egui::Area::new(egui::Id::new(id))
             .anchor(at, off)
@@ -103,9 +116,9 @@ pub(crate) fn overlay(
             .interactable(false)
             .show(ui.ctx(), |ui| ui.weak(if loading { "loading…   H  keys" } else { "H  keys" }));
     }
-    let mut rows = vec![];
+    let (mut rows, mut swatches) = (vec![], vec![]);
     if !legend {
-        return rows;
+        return (rows, swatches);
     }
     panel("legend", egui::Align2::LEFT_TOP, [12.0, 12.0], &mut |ui| {
         egui::Grid::new("files").min_col_width(0.0).spacing([10.0, 4.0]).show(ui, |ui| {
@@ -152,6 +165,10 @@ pub(crate) fn overlay(
                     ui.painter()
                         .rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, fg), egui::StrokeKind::Inside);
                 }
+                if matches!(f.state, State::Shown { .. }) {
+                    // a little bigger than drawn, to be easy to hit
+                    swatches.push((r.expand(SWATCH_SLACK), i));
+                }
                 let name = text(f.name.clone());
                 ui.label(if hover == Some(i) { name.strong().underline() } else { name });
                 let last = ui.label(text(count));
@@ -161,7 +178,48 @@ pub(crate) fn overlay(
             }
         });
     });
-    rows
+    (rows, swatches)
+}
+
+/// The color picker of file `i`'s tint, `color` as on screen (sRGB, as the
+/// swatch draws it): egui's, without alpha, right of the legend at the
+/// height of the file's row. Returns where it is, so a click outside closes
+/// it, and whether the color changed; None if the file has no row (the
+/// legend hidden).
+pub(crate) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, usize)], i: usize, color: &mut [f32; 3]) -> Option<(egui::Rect, bool)> {
+    let (row, _) = rows.iter().find(|(_, f)| *f == i)?;
+    // past the legend's widest row and its frame
+    let right = rows.iter().map(|(r, _)| r.max.x).fold(row.max.x, f32::max);
+    let [r8, g8, b8] = color.map(byte);
+    let mut c = egui::Color32::from_rgb(r8, g8, b8);
+    let shown = egui::Area::new(egui::Id::new("picker"))
+        .fixed_pos(egui::pos2(right + PICKER_GAP, row.min.y))
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style())
+                .show(ui, |ui| color_picker_color32(ui, &mut c, Alpha::Opaque))
+                .inner
+        });
+    if shown.inner {
+        *color = [c.r(), c.g(), c.b()].map(unbyte);
+    }
+    Some((shown.response.rect, shown.inner))
+}
+
+/// What a click on the legend lands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Click {
+    /// file i's swatch: its color picker
+    Swatch(usize),
+    /// the rest of file i's row: it turns off or on
+    Row(usize),
+}
+
+/// What a click at `cursor` lands on in the legend: a swatch first, then a row.
+pub(crate) fn click(rows: &[(egui::Rect, usize)], swatches: &[(egui::Rect, usize)], cursor: Option<(f32, f32)>) -> Option<Click> {
+    row(swatches, cursor)
+        .map(Click::Swatch)
+        .or_else(|| row(rows, cursor).map(Click::Row))
 }
 
 /// What the picks panel shows: its rows in view (place in the picks, the
@@ -278,6 +336,11 @@ fn byte(v: f32) -> u8 {
     b
 }
 
+/// A byte as a 0..1 channel: `byte`'s inverse.
+fn unbyte(b: u8) -> f32 {
+    f32::from(b) / 255.0
+}
+
 // }}}
 
 // =========================================== Tests =========================================== {{{
@@ -299,6 +362,28 @@ mod tests {
         let labels: Vec<&str> = modes.iter().map(mode_label).collect();
         assert_eq!(labels, ["RGB", "tint", "normals", "X ramp", "Y ramp", "Z ramp"]);
         assert_eq!(mode_label(&ColorMode::Field("intensity".into())), "intensity");
+    }
+
+    #[test]
+    fn swatch_click_is_not_a_toggle() {
+        let rect = |x0, y0, x1, y1| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+        let rows = [(rect(10.0, 10.0, 200.0, 26.0), 0), (rect(10.0, 26.0, 200.0, 42.0), 1)];
+        let swatches = [(rect(10.0, 12.0, 24.0, 24.0), 0), (rect(10.0, 28.0, 24.0, 40.0), 1)];
+        assert_eq!(click(&rows, &swatches, Some((15.0, 30.0))), Some(Click::Swatch(1)));
+        assert_eq!(click(&rows, &swatches, Some((100.0, 30.0))), Some(Click::Row(1)));
+        assert_eq!(click(&rows, &swatches, Some((100.0, 18.0))), Some(Click::Row(0)));
+        assert_eq!(click(&rows, &swatches, Some((300.0, 18.0))), None);
+        assert_eq!(click(&rows, &swatches, None), None);
+    }
+
+    // a color picked shows on the cloud as in the picker: the byte it picked
+    // is the byte the swatch and the shader write
+    #[test]
+    fn picked_bytes_come_back() {
+        for b in 0..=u8::MAX {
+            assert_eq!(byte(unbyte(b)), b);
+        }
+        assert_eq!(unbyte(255), 1.0);
     }
 }
 
