@@ -16,7 +16,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use three_d::{ClearState, Event, Modifiers, MouseButton, PhysicalPoint, RenderTarget, Vec3, egui};
+use three_d::{ClearState, Event, Modifiers, MouseButton, PhysicalPoint, RenderTarget, SquareMatrix, Vec3, egui};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, StartCause, WindowEvent},
@@ -34,7 +34,7 @@ use super::{
     },
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate},
-    normals::{self, FileNormals, Line, NormalLines},
+    normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Click, Look, PanelView, click, draw_marks, draw_normals, note, overlay, picker, picks_panel, row},
     window::{Gl, scale, viewport, with_event_loop},
 };
@@ -53,6 +53,9 @@ use crate::{
 /// A mesh's vertices and their normals; a cloud's normals alone, its
 /// points being in `App::clouds`.
 type VertexNormals = (Vec<[f32; 3]>, Vec<[f32; 3]>);
+
+/// The theme's palette color normals facing away from the eye are drawn in: its orange.
+const WARNING: usize = 4;
 
 /// How long the note of a copy or a paste stays.
 const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -703,28 +706,19 @@ impl App {
         Some(self.overrides.get(i)?.tint.unwrap_or(*tint))
     }
 
-    /// N's lines this frame: those of the shown files with normals on.
-    fn normal_lines(&mut self) -> Vec<Line> {
+    /// The files N draws the normals of: shown, with normals on and some to draw.
+    fn normals_on(&self) -> Vec<usize> {
         let Some(gl) = self.gl.as_ref() else { return vec![] };
         let caps = caps(&self.files);
         let visible = gl.scene.visible();
-        let files: Vec<FileNormals> = (0..self.files.len())
-            .filter_map(|i| {
-                let shown = visible.get(layer(&self.files, i)?).is_some_and(|v| *v);
-                let on = settings(&self.display, self.overrides.get(i)?, caps.get(i).copied().flatten()?, [0.0; 3]).normals;
-                let (vertices, normals) = self.normals.get(i).filter(|(_, n)| shown && on && !n.is_empty())?;
-                // a cloud's points are kept for picking; a mesh's with its normals
-                let points = self.clouds.get(i).and_then(Option::as_ref).map_or(vertices, |c| &c.points);
-                Some((i, points.as_slice(), normals.as_slice()))
+        (0..self.files.len())
+            .filter(|&i| {
+                let shown = layer(&self.files, i).is_some_and(|l| visible.get(l).is_some_and(|v| *v));
+                let on = (self.overrides.get(i).zip(caps.get(i).copied().flatten()))
+                    .is_some_and(|(o, c)| settings(&self.display, o, c, [0.0; 3]).normals);
+                shown && on && self.normals.get(i).is_some_and(|(_, n)| !n.is_empty())
             })
-            .collect();
-        if files.is_empty() {
-            return vec![];
-        }
-        let mvp = gl.cam.projection() * gl.cam.view();
-        let size = logical_size(&gl.window);
-        let key = normals::key(mvp, size, files.iter().map(|(i, p, _)| (*i, p.len())));
-        self.normal_lines.lines(key, &files, mvp, gl.cam.position(), size).to_vec()
+            .collect()
     }
 
     /// A color picked for file `i`: its tint, and its points (or mesh) in tint mode.
@@ -845,12 +839,13 @@ impl App {
     /// Draws the scene and the panels, and shows the frame.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         let marks = self.marks();
-        let normal_lines = self.normal_lines();
+        let normals_on = self.normals_on();
         // a line says its file: its tint, the one its swatch shows in tint mode
         let line_colors: Vec<[f32; 3]> = (0..self.files.len())
             .map(|i| self.tint(i).unwrap_or_else(|| self.theme.tint(i)))
             .collect();
-        let [.., away, _] = self.theme.palette;
+        // the palette has six colors: always there
+        let away = self.theme.palette.get(WARNING).copied().unwrap_or_default();
         let lines = self.panel_view();
         // "copied" stays a while, then a timer redraws without it
         self.copied = self.copied.take().filter(|(t, _)| t.elapsed() < COPIED_FOR);
@@ -877,6 +872,15 @@ impl App {
             let (px, d) = depth_at(&screen, vp, px)?;
             unproject(&gl.cam, px, d)
         });
+        // N's lines, now that the scene's depth hides what it covers; a
+        // moving view's are a stride of the points: the next frame, all
+        let files: Vec<FileNormals> = (normals_on.iter())
+            .filter_map(|&i| file_normals(i, &self.clouds, &self.normals))
+            .collect();
+        let normal_lines = normal_lines(&mut self.normal_lines, &files, gl, &screen, self.ortho);
+        if !files.is_empty() && !self.normal_lines.complete() {
+            gl.window.request_redraw();
+        }
         let (visible, legend, help) = (gl.scene.visible(), self.legend, self.help);
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
         let (hover, over) = (row(&self.rows, self.cursor), row(&self.panel_rows, self.cursor));
@@ -1295,6 +1299,41 @@ fn mouse_button(b: WinitButton) -> Option<MouseButton> {
         WinitButton::Middle => Some(MouseButton::Middle),
         _ => None,
     }
+}
+
+/// File `i`'s normals for N: its points (a cloud's, kept for picking; a
+/// mesh's vertices) and their normals.
+fn file_normals<'a>(i: usize, clouds: &'a [Option<Cloud>], normals: &'a [VertexNormals]) -> Option<FileNormals<'a>> {
+    let (vertices, normals) = normals.get(i)?;
+    let points = clouds.get(i).and_then(Option::as_ref).map_or(vertices, |c| &c.points);
+    Some((i, points.as_slice(), normals.as_slice()))
+}
+
+/// N's lines of `files` as `gl`'s camera sees them, the depth buffer read
+/// from `screen` (the scene drawn) only when they're recomputed.
+fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], gl: &Gl, screen: &RenderTarget, ortho: bool) -> Vec<Line> {
+    if files.is_empty() {
+        return vec![];
+    }
+    let mvp = gl.cam.projection() * gl.cam.view();
+    let size = logical_size(&gl.window);
+    let key = normals::key(mvp, size, files.iter().map(|(i, p, _)| (*i, p.len())));
+    let sight = Sight {
+        mvp,
+        eye: gl.cam.position(),
+        along: ortho.then(|| gl.cam.view_direction()),
+        size,
+    };
+    let depth = || {
+        let vp = viewport(&gl.window);
+        Some(DepthBuffer {
+            values: screen.read_depth(),
+            width: usize::try_from(vp.width).ok()?,
+            height: usize::try_from(vp.height).ok()?,
+            unproject: gl.cam.projection().invert()?,
+        })
+    };
+    cache.lines(key, files, &sight, depth).to_vec()
 }
 
 /// The scene's layer of the i-th file, once shown: files come in as they're read.

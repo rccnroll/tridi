@@ -30,7 +30,8 @@ const SWATCH_SLACK: f32 = 2.0;
 /// The color picker's gap from the legend's rows, past the legend's frame.
 const PICKER_GAP: f32 = 20.0;
 
-/// N's lines see-through, so the cloud shows between and under them.
+/// N's lines see-through, so the cloud shows between and under them; the
+/// ones facing away are opaque.
 const NORMAL_ALPHA: f32 = 0.6;
 
 /// A normal line shorter than this (logical px, it points at the eye or
@@ -338,24 +339,26 @@ pub(crate) fn draw_marks(ui: &egui::Ui, marks: &[(usize, (f32, f32))], over: Opt
 }
 
 /// N's lines, over the scene and under the picks' markers and the panels,
-/// 1 px and see-through: each in its file's color (`colors`, by file), or
-/// in `away` when its normal faces away from the eye.
+/// 1 px: each in its file's color (`colors`, by file), see-through so the
+/// cloud shows, or opaque in `away` when its normal faces away from the eye,
+/// so a flipped patch stands out. A line too short to see (a normal along
+/// the line of sight) is a dot, 2 px, 3 px if it faces away.
 pub(crate) fn draw_normals(ui: &egui::Ui, lines: &[Line], colors: &[[f32; 3]], away: [f32; 3]) {
     if lines.is_empty() {
         return;
     }
     let painter = scene_painter(ui);
-    let see_through = |[r, g, b]: [f32; 3]| egui::Color32::from_rgba_unmultiplied(byte(r), byte(g), byte(b), byte(NORMAL_ALPHA));
-    let away = see_through(away);
+    let rgba = |[r, g, b]: [f32; 3], a: f32| egui::Color32::from_rgba_unmultiplied(byte(r), byte(g), byte(b), byte(a));
+    let warning = rgba(away, 1.0);
     for l in lines {
-        let color = if l.away {
-            away
+        let (color, dot) = if l.away {
+            (warning, 1.5_f32)
         } else {
-            colors.get(l.file).map_or(away, |c| see_through(*c))
+            (colors.get(l.file).map_or(warning, |c| rgba(*c, NORMAL_ALPHA)), 1.0_f32)
         };
         let (from, to) = (egui::pos2(l.from.0, l.from.1), egui::pos2(l.to.0, l.to.1));
         if from.distance(to) < NORMAL_DOT {
-            painter.circle_filled(from, 1.0_f32, color);
+            painter.circle_filled(from, dot, color);
         } else {
             painter.line_segment([from, to], egui::Stroke::new(1.0_f32, color));
         }
