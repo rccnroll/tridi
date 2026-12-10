@@ -1418,7 +1418,7 @@ fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], gl: &Gl, screen:
     }
     let mvp = gl.cam.projection() * gl.cam.view();
     let size = logical_size(&gl.window);
-    let key = normals::key(mvp, size, files.iter().map(|(i, p, _)| (*i, p.len())));
+    let key = normals::key(mvp, size, gl.scene.visible(), files.iter().map(|(i, p, _)| (*i, p.len())));
     let sight = Sight {
         mvp,
         eye: gl.cam.position(),

@@ -80,7 +80,7 @@ pub(crate) struct NormalLines {
 impl NormalLines {
     /// The lines to draw: per CELL (20 logical px) the point nearest the eye among the files with normals on,
     /// its normal as a LENGTH (15 logical px) line on screen; away when the normal points away from the eye.
-    /// Recomputed only when `key` (camera matrix, window size, which files are on) changes.
+    /// Recomputed only when `key` (camera matrix, window size, layers shown, which files are on) changes.
     ///
     /// The length is that of a normal across the line of sight: one tilted
     /// toward or away from the eye is foreshortened, as it is in 3D, so a
@@ -129,14 +129,16 @@ impl NormalLines {
 }
 
 /// What the lines depend on, hashed: the camera matrix, the window's size,
-/// and each file with normals on (its place, its points so far: a STEP
-/// file's next solid adds some).
-pub(crate) fn key(mvp: Mat4, size: (f32, f32), files: impl Iterator<Item = (usize, usize)>) -> u64 {
+/// which of the scene's layers are `visible` (any of them, normals or not,
+/// may cover the points: the depth buffer changes), and each file with
+/// normals on (its place, its points so far: a STEP file's next solid adds some).
+pub(crate) fn key(mvp: Mat4, size: (f32, f32), visible: &[bool], files: impl Iterator<Item = (usize, usize)>) -> u64 {
     let mut h = DefaultHasher::new();
     let m: &[f32; 16] = mvp.as_ref();
     for v in m.iter().chain([&size.0, &size.1]) {
         v.to_bits().hash(&mut h);
     }
+    visible.hash(&mut h);
     for f in files {
         f.hash(&mut h);
     }
@@ -409,6 +411,24 @@ mod tests {
         n.lines(1, &[(0, &pts, &up)], &sight(mvp, eye, (400.0, 300.0)), || None);
         assert_eq!(n.computed(), 1);
         n.lines(2, &[(0, &pts, &up)], &sight(mvp, eye, (400.0, 300.0)), || None);
+        assert_eq!(n.computed(), 2);
+    }
+
+    // hiding or showing a file, with normals or not, changes what covers the
+    // points: the same camera and files with normals on, a new key
+    #[test]
+    fn key_changes_with_any_layer_shown_or_hidden() {
+        let (mvp, eye, _) = cam(10.0, (400, 300));
+        let files = || [(0, 1)].into_iter();
+        let (both, cad_hidden) = (
+            key(mvp, (400.0, 300.0), &[true, true], files()),
+            key(mvp, (400.0, 300.0), &[true, false], files()),
+        );
+        assert_ne!(both, cad_hidden);
+        let (pts, up) = ([[0.0; 3]], [[0.0, 1.0, 0.0]]);
+        let mut n = NormalLines::default();
+        n.lines(both, &[(0, &pts, &up)], &sight(mvp, eye, (400.0, 300.0)), || None);
+        n.lines(cad_hidden, &[(0, &pts, &up)], &sight(mvp, eye, (400.0, 300.0)), || None);
         assert_eq!(n.computed(), 2);
     }
 
