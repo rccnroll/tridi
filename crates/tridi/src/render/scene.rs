@@ -309,7 +309,12 @@ impl Scene {
                 Layer::Points(Points {
                     pos: VertexBuffer::new_with_data(ctx, &p),
                     color: vec3s(input.colors),
-                    normal: vec3s(input.normals),
+                    // a normal PCL couldn't estimate comes as NaN: up as the zero
+                    // normal, mid-grey in the normals mode, not the shader's NaN
+                    normal: vec3s(input.normals.map(|v| {
+                        let finite = |n: &[f32; 3]| n.iter().all(|c| c.is_finite());
+                        v.into_iter().map(|n| if finite(&n) { n } else { [0.0; 3] }).collect()
+                    })),
                     fields: fields.collect(),
                     axes,
                     n,

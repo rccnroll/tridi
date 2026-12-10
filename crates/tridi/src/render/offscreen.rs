@@ -221,6 +221,35 @@ mod tests {
             assert!(red > 150 && green < 30 && blue < 30, "({col}, {row}): {red} {green} {blue}");
         }
     }
+
+    // a NaN or infinite normal (PCL's, where it couldn't estimate one) shows
+    // as the zero normal, mid-grey, not as whatever the shader makes of NaN
+    #[test]
+    fn non_finite_normal_is_the_zero_normal() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let points: Vec<[f32; 3]> = (0..100_u16)
+            .flat_map(|row| (0..100_u16).map(move |col| [f32::from(col) / 100.0 - 0.5, f32::from(row) / 100.0 - 0.5, 0.0]))
+            .collect();
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let draw = |normals: Vec<[f32; 3]>| {
+            let input = Input::Points(PointsIn {
+                points: points.clone(),
+                colors: None,
+                normals: Some(normals),
+                fields: vec![],
+            });
+            let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2]).unwrap();
+            let style = Style {
+                shade: Shade::Normals,
+                ..Style::default()
+            };
+            offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style])
+        };
+        let odd = draw((0..points.len()).map(|k| [odd[k % 3], 0.0, odd[(k + 1) % 3]]).collect());
+        let zero = draw(vec![[0.0; 3]; points.len()]);
+        assert!(odd == zero, "non-finite normals drawn unlike the zero normal");
+    }
 }
 
 // }}}
