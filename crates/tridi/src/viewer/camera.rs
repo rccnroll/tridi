@@ -336,12 +336,19 @@ mod tests {
         let before = shown_height(&c) * 10.0;
         set_ortho(&mut c, true, FOV);
         let want = 2.0 * 10.0 * (FOV.to_radians() / 2.0).tan();
-        assert!((shown_height(&c) - want).abs() < 1e-3, "ortho height {} not {want}", shown_height(&c));
+        assert!(
+            (shown_height(&c) - want).abs() < 1e-3,
+            "ortho height {} not {want}",
+            shown_height(&c)
+        );
         assert!((before - want).abs() < 1e-3, "perspective showed {before} at the target");
         assert!((view_height(&c) - want).abs() < 1e-3, "view_height {}", view_height(&c));
         assert!(close(c.target(), Vec3::zero()), "target moved");
         set_ortho(&mut c, false, FOV);
-        assert!(matches!(c.projection_type(), ProjectionType::Perspective { .. }), "back to perspective");
+        assert!(
+            matches!(c.projection_type(), ProjectionType::Perspective { .. }),
+            "back to perspective"
+        );
     }
 
     #[test]
@@ -364,7 +371,11 @@ mod tests {
     fn fov_bounded() {
         assert!((step_fov(88.0, 5.0) - 90.0).abs() < f32::EPSILON, "{}", step_fov(88.0, 5.0));
         assert!((step_fov(12.0, -5.0) - 10.0).abs() < f32::EPSILON, "{}", step_fov(12.0, -5.0));
-        assert!((step_fov(45.0, FOV_STEP) - 50.0).abs() < f32::EPSILON, "{}", step_fov(45.0, FOV_STEP));
+        assert!(
+            (step_fov(45.0, FOV_STEP) - 50.0).abs() < f32::EPSILON,
+            "{}",
+            step_fov(45.0, FOV_STEP)
+        );
     }
 
     #[test]
@@ -403,7 +414,11 @@ mod tests {
         let mut c = cam();
         let h = view_height(&c);
         pan_step(&mut c, 1.0, 0.0);
-        assert!((c.target().magnitude() - h * PAN_STEP).abs() < 1e-4, "moved {}", c.target().magnitude());
+        assert!(
+            (c.target().magnitude() - h * PAN_STEP).abs() < 1e-4,
+            "moved {}",
+            c.target().magnitude()
+        );
         assert!(c.target().x < 0.0, "as a drag right, the view goes left");
         // a camera whose up isn't square to the view (iso, Z up): still a
         // tenth, sideways and up
@@ -413,7 +428,11 @@ mod tests {
             let h = view_height(&c);
             pan_step(&mut c, dx, dy);
             let moved = c.target().magnitude();
-            assert!((moved - h * PAN_STEP).abs() < 1e-4, "({dx}, {dy}) moved {moved}, not {}", h * PAN_STEP);
+            assert!(
+                (moved - h * PAN_STEP).abs() < 1e-4,
+                "({dx}, {dy}) moved {moved}, not {}",
+                h * PAN_STEP
+            );
         }
     }
     #[test]
@@ -497,7 +516,11 @@ mod tests {
     fn nearest_depth_in_the_box() {
         // 3 x 2, rows from the bottom; 1.0 is the background
         let d = [1.0, 0.4, 1.0, 0.7, 1.0, 1.0];
-        assert_eq!(nearest_valid(&d, 3, (1, 1)), Some(((1, 0), 0.4)), "the closest pixel, not the nearest depth");
+        assert_eq!(
+            nearest_valid(&d, 3, (1, 1)),
+            Some(((1, 0), 0.4)),
+            "the closest pixel, not the nearest depth"
+        );
         assert_eq!(nearest_valid(&d, 3, (0, 1)), Some(((0, 1), 0.7)));
         assert_eq!(nearest_valid(&[1.0; 6], 3, (1, 1)), None);
     }
@@ -507,13 +530,21 @@ mod tests {
         let mut c = cam();
         let p = vec3(1.0, -2.0, 0.5);
         orbit_around(&mut c, p);
-        assert!(close(c.position(), vec3(0.0, -10.0, 0.0)) && close(c.target(), p), "{:?}", c.position());
+        assert!(
+            close(c.position(), vec3(0.0, -10.0, 0.0)) && close(c.target(), p),
+            "{:?}",
+            c.position()
+        );
         // in ortho the distance is the zoom: kept, the eye on the new line of sight
         let mut c = cam();
         set_ortho(&mut c, true, FOV);
         let h = view_height(&c);
         orbit_around(&mut c, p);
-        assert!(close(c.target(), p) && (view_height(&c) - h).abs() < 1e-3, "height {} from {h}", view_height(&c));
+        assert!(
+            close(c.target(), p) && (view_height(&c) - h).abs() < 1e-3,
+            "height {} from {h}",
+            view_height(&c)
+        );
     }
     // the depth a double click reads, on llvmpipe: a sparse grid of points
     // on z = 0, the view's center on its middle; the point read back lies on

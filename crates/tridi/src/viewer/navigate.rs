@@ -97,12 +97,26 @@ mod tests {
         let vp = Viewport::new_at_origo(800, 600);
         let mut cam = Camera::new_perspective(vp, vec3(0.0, -10.0, 0.0), Vec3::zero(), Vec3::unit_z(), degrees(FOV), 0.1, 100.0);
         // pan: target and camera move together, the distance stays
-        navigate(&mut cam, &mut [motion(MouseButton::Right, (100.0, 0.0))], 1.0, 1.0, 50.0, Vec3::unit_z());
+        navigate(
+            &mut cam,
+            &mut [motion(MouseButton::Right, (100.0, 0.0))],
+            1.0,
+            1.0,
+            50.0,
+            Vec3::unit_z(),
+        );
         assert!(cam.target().x < -0.5, "right drag moves the view: target {:?}", cam.target());
         assert!((cam.position().distance(cam.target()) - 10.0).abs() < 1e-3);
         // orbit: around the (new) target, same distance
         let t = cam.target();
-        navigate(&mut cam, &mut [motion(MouseButton::Left, (50.0, 20.0))], 1.0, 1.0, 50.0, Vec3::unit_z());
+        navigate(
+            &mut cam,
+            &mut [motion(MouseButton::Left, (50.0, 20.0))],
+            1.0,
+            1.0,
+            50.0,
+            Vec3::unit_z(),
+        );
         assert!((cam.target() - t).magnitude() < 1e-4 && (cam.position().distance(t) - 10.0).abs() < 1e-3);
         // zoom: never closer than min
         for _ in 0..50 {
