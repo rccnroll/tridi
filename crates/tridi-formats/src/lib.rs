@@ -80,19 +80,41 @@ impl Cloud {
     }
 }
 
+/// A numeric per-point column of a PCD or PLY file besides the coordinates
+/// and the color (intensity, curvature, normals, ...), one value per point.
+/// A value the file can't give (a bad word, a short row) is NaN.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScalarField {
+    pub name: String,
+    pub values: Vec<f32>,
+}
+
 /// Reads `path`, picking the reader from its extension (any case).
 pub fn load_cloud(path: &Path) -> FormatResult<Cloud> {
+    load_cloud_with_fields(path).map(|(c, _)| c)
+}
+
+/// Like [`load_cloud`], with the scalar fields of the file.
+pub fn load_cloud_with_fields(path: &Path) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    parse_cloud(&fs::read(path).map_err(FormatError::Io)?, &ext)
+    parse_cloud_with_fields(&fs::read(path).map_err(FormatError::Io)?, &ext)
 }
 
 /// A cloud from a file's bytes, `ext` lowercase. What the fuzz targets call.
 pub fn parse_cloud(raw: &[u8], ext: &str) -> FormatResult<Cloud> {
-    let mut c = match ext {
+    parse_cloud_with_fields(raw, ext).map(|(c, _)| c)
+}
+
+/// Like [`parse_cloud`], with the scalar fields of the file (PCD and PLY
+/// only: the other formats have none). Each field has one value per point
+/// kept, in the same order.
+pub fn parse_cloud_with_fields(raw: &[u8], ext: &str) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+    let (mut c, mut fields) = match ext {
         "pcd" => pcd::read(raw)?,
         "ply" => ply::read(raw)?,
-        "off" => off::read(raw)?,
-        "xyz" | "xyzrgb" | "pts" => text::read(raw, ext),
+        "off" => (off::read(raw)?, vec![]),
+        "xyz" | "xyzrgb" | "pts" => (text::read(raw, ext), vec![]),
         _ => return Err(FormatError::Unsupported { ext: ext.to_owned() }),
     };
     // NaNs: PCL organized clouds mark missing points that way (a mesh keeps
@@ -100,17 +122,36 @@ pub fn parse_cloud(raw: &[u8], ext: &str) -> FormatResult<Cloud> {
     let keep: Vec<bool> = c.points.iter().map(|p| p.iter().all(|v| v.is_finite())).collect();
     if c.faces.is_none() && keep.contains(&false) {
         c.index = Some(keep.iter().enumerate().filter(|(_, kept)| **kept).map(|(i, _)| i).collect());
-        let mut k = keep.iter();
-        c.points.retain(|_| k.next().is_some_and(|&kept| kept));
+        retain_kept(&mut c.points, &keep);
         if let Some(cols) = &mut c.colors {
-            let mut k = keep.iter();
-            cols.retain(|_| k.next().is_some_and(|&kept| kept));
+            retain_kept(cols, &keep);
+        }
+        for f in &mut fields {
+            retain_kept(&mut f.values, &keep);
         }
     }
     if c.points.is_empty() {
         return Err(FormatError::Empty);
     }
-    Ok(c)
+    Ok((c, fields))
+}
+
+/// The columns `fields` as named scalar fields, one per `values`.
+pub(crate) fn named_fields(fields: &[&Field], values: Vec<Vec<f32>>) -> Vec<ScalarField> {
+    fields
+        .iter()
+        .zip(values)
+        .map(|(f, values)| ScalarField {
+            name: f.name.clone(),
+            values,
+        })
+        .collect()
+}
+
+/// Keeps the items whose flag in `keep` is set.
+fn retain_kept<T>(v: &mut Vec<T>, keep: &[bool]) {
+    let mut k = keep.iter();
+    v.retain(|_| k.next().is_some_and(|&kept| kept));
 }
 
 // }}}
@@ -307,6 +348,90 @@ mod tests {
     use super::*;
     use crate::test_support::tmp;
     use std::env;
+
+    #[test]
+    fn pcd_fields_besides_xyz_and_color() {
+        let s = "FIELDS x y z rgb intensity curvature\nSIZE 4 4 4 4 4 4\nTYPE F F F U F F\nCOUNT 1 1 1 1 1 1\nPOINTS 2\nDATA ascii\n0 0 0 0 7 0.5\n1 1 1 0 9 0.25\n";
+        let (c, f) = parse_cloud_with_fields(s.as_bytes(), "pcd").unwrap();
+        assert_eq!(c.points.len(), 2);
+        assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["intensity", "curvature"]);
+        assert_eq!(f[0].values, [7.0, 9.0]);
+    }
+
+    #[test]
+    fn pcd_multi_count_field_skipped() {
+        // FPFH-style histograms (COUNT > 1) are not a per-point scalar
+        let s = "FIELDS x y z h\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 3\nPOINTS 1\nDATA ascii\n0 0 0 1 2 3\n";
+        assert_eq!(parse_cloud_with_fields(s.as_bytes(), "pcd").unwrap().1, vec![]);
+    }
+
+    #[test]
+    fn ply_fields_and_normals_as_fields() {
+        let s = "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty float quality\nend_header\n0 0 0 0 0 1 255 0 0 0.5\n";
+        let (_, f) = parse_cloud_with_fields(s.as_bytes(), "ply").unwrap();
+        assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["nx", "ny", "nz", "quality"]);
+        assert_eq!(f[2].values, [1.0]);
+    }
+
+    #[test]
+    fn field_nan_rows_dropped_with_points() {
+        let s = "FIELDS x y z intensity\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS 3\nDATA ascii\n0 0 0 1\nnan 0 0 2\n1 1 1 3\n";
+        let (c, f) = parse_cloud_with_fields(s.as_bytes(), "pcd").unwrap();
+        assert_eq!((c.points.len(), f[0].values.clone()), (2, vec![1.0, 3.0]));
+    }
+
+    #[test]
+    fn pcd_binary_mixed_size_fields() {
+        // a U1 and an F4 field after the coordinates, one of the points NaN
+        let mut b = b"FIELDS x y z label intensity\nSIZE 4 4 4 1 4\nTYPE F F F U F\nPOINTS 3\nDATA binary\n".to_vec();
+        for (p, label, i) in [([0.0_f32; 3], 3_u8, 0.5_f32), ([f32::NAN; 3], 4, 1.5), ([1.0; 3], 200, 2.5)] {
+            for v in p {
+                b.extend(v.to_le_bytes());
+            }
+            b.push(label);
+            b.extend(i.to_le_bytes());
+        }
+        let (c, f) = parse_cloud_with_fields(&b, "pcd").unwrap();
+        assert_eq!(c.points.len(), 2);
+        assert_eq!(f[0].name, "label");
+        assert_eq!(f[0].values, [3.0, 200.0]);
+        assert_eq!(f[1].values, [0.5, 2.5]);
+    }
+
+    #[test]
+    fn ply_binary_little_endian_fields() {
+        let mut b = b"ply\nformat binary_little_endian 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\nproperty int label\nproperty double quality\nend_header\n".to_vec();
+        for (label, q) in [(-5_i32, 0.25_f64), (7, 4.0)] {
+            for v in [1.0_f32, 2.0, 3.0] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend([9_u8; 4]);
+            b.extend(label.to_le_bytes());
+            b.extend(q.to_le_bytes());
+        }
+        let (c, f) = parse_cloud_with_fields(&b, "ply").unwrap();
+        assert!(c.colors.is_some());
+        assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["label", "quality"]);
+        assert_eq!(f[0].values, [-5.0, 7.0]);
+        assert_eq!(f[1].values, [0.25, 4.0]);
+    }
+
+    #[test]
+    fn scalar_fields_are_capped() {
+        // a short ascii row is a point of all-NaN fields, so a header can
+        // multiply the file's size by its field count: the count is capped
+        let n = 100;
+        let names: Vec<String> = (0..n).map(|i| format!("f{i}")).collect();
+        let sizes = vec!["4"; n + 3].join(" ");
+        let s = format!(
+            "FIELDS x y z {}\nSIZE {sizes}\nTYPE {}\nPOINTS 1\nDATA ascii\n{}\n",
+            names.join(" "),
+            vec!["F"; n + 3].join(" "),
+            vec!["1"; n + 3].join(" ")
+        );
+        let (_, f) = parse_cloud_with_fields(s.as_bytes(), "pcd").unwrap();
+        assert_eq!(f.len(), 64);
+    }
 
     #[test]
     fn errors_say_what_failed() {

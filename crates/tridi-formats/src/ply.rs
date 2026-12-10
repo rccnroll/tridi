@@ -3,18 +3,18 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::{Cloud, Field, FormatError, FormatResult, Scalar, key, narrow, split_header};
+use crate::{Cloud, Field, FormatError, FormatResult, Scalar, ScalarField, key, named_fields, narrow, split_header};
 
 // }}}
 
 // ============================================ PLY ============================================ {{{
 
-pub(crate) fn read(raw: &[u8]) -> FormatResult<Cloud> {
+pub(crate) fn read(raw: &[u8]) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     parse(raw).map_err(|reason| FormatError::Invalid { format: "PLY", reason })
 }
 
 /// The reader proper; the error is the reason the file is invalid.
-fn parse(raw: &[u8]) -> Result<Cloud, String> {
+fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
     if !raw.starts_with(b"ply") {
         return Err("not a PLY file".into());
     }
@@ -48,6 +48,7 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
         (Some(r), Some(g), Some(b)) => Some([r, g, b]),
         _ => None,
     };
+    let scalar_fields = scalar_columns(&fields);
     // uchar colors are 0..255, float ones 0..1
     let unit = |f: &Field, v: f64| if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 };
 
@@ -55,10 +56,16 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
     let cap = n.min(body.len());
     let mut points = Vec::with_capacity(cap);
     let mut colors = rgb.map(|_| Vec::with_capacity(cap));
+    // a vertex line needs every property (ascii) or its bytes (binary), so
+    // the fields can't outgrow the file
+    let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::with_capacity(cap)).collect();
     let mut push = |v: &dyn Fn(&Field) -> f64| {
         points.push([narrow(v(fx)), narrow(v(fy)), narrow(v(fz))]);
         if let (Some([r, g, b]), Some(cols)) = (rgb, &mut colors) {
             cols.push([unit(r, v(r)), unit(g, v(g)), unit(b, v(b))]);
+        }
+        for (f, vals) in scalar_fields.iter().zip(&mut scalars) {
+            vals.push(narrow(v(f)));
         }
     };
     // faces: an optional `element face M` right after vertex, whose only
@@ -111,12 +118,13 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
             binary_faces(body.get(len..).unwrap_or_default(), list, m, big, &mut add_face)?;
         }
     }
-    Ok(Cloud {
+    let cloud = Cloud {
         points,
         colors,
         faces,
         index: None,
-    })
+    };
+    Ok((cloud, named_fields(&scalar_fields, scalars)))
 }
 
 // }}}
@@ -144,6 +152,28 @@ fn vertex_fields(props: &[&Vec<String>]) -> Result<(Vec<Field>, usize, usize), S
         col += 1;
     }
     Ok((fields, off, col))
+}
+
+/// The vertex properties read as scalars: every one that isn't a
+/// coordinate or a color channel (normals, quality, ...).
+fn scalar_columns(fields: &[Field]) -> Vec<&Field> {
+    const NOT_SCALAR: [&str; 14] = [
+        "x",
+        "y",
+        "z",
+        "red",
+        "green",
+        "blue",
+        "r",
+        "g",
+        "b",
+        "diffuse_red",
+        "diffuse_green",
+        "diffuse_blue",
+        "alpha",
+        "a",
+    ];
+    fields.iter().filter(|f| !NOT_SCALAR.contains(&f.name.as_str())).collect()
 }
 
 /// The face element's index list, `(count type, index type)`: None without

@@ -2,18 +2,23 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::{Cloud, Field, FormatError, FormatResult, Scalar, key, narrow, split_header, unpack_rgb};
+use crate::{Cloud, Field, FormatError, FormatResult, Scalar, ScalarField, key, named_fields, narrow, split_header, unpack_rgb};
 
 // }}}
 
 // ============================================ PCD ============================================ {{{
 
-pub(crate) fn read(raw: &[u8]) -> FormatResult<Cloud> {
+/// Most scalar fields read from one file. A short ascii row gives a NaN to
+/// every field, so without a cap a header could multiply the file's size by
+/// its number of fields.
+const MAX_SCALARS: usize = 64;
+
+pub(crate) fn read(raw: &[u8]) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     parse(raw).map_err(|reason| FormatError::Invalid { format: "PCD", reason })
 }
 
 /// The reader proper; the error is the reason the file is invalid.
-fn parse(raw: &[u8]) -> Result<Cloud, String> {
+fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
     let (head, body) = split_header(raw, "DATA")?;
     let get = |k: &str| head.iter().find(|l| key(l) == k).and_then(|l| l.get(1..));
     let names = get("FIELDS").ok_or("PCD without FIELDS")?;
@@ -36,6 +41,7 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
         return Err("PCD without x y z fields".into());
     };
     let frgb = field("rgb").or_else(|| field("rgba"));
+    let scalar_fields = scalar_columns(&fields);
     let mode = get("DATA").and_then(|v| v.first()).map_or("", String::as_str);
 
     // every point takes at least a byte: a header can't make us allocate
@@ -43,6 +49,7 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
     let cap = n.min(body.len());
     let mut points = Vec::with_capacity(cap);
     let mut colors = frgb.map(|_| Vec::with_capacity(cap));
+    let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::with_capacity(cap)).collect();
     match mode {
         "ascii" => {
             let text = String::from_utf8_lossy(body);
@@ -53,6 +60,9 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
                 let t = if t.len() < columns { vec![] } else { t };
                 let v = |f: &Field| t.get(f.col).and_then(|s| s.parse::<f32>().ok()).unwrap_or(f32::NAN);
                 points.push([v(fx), v(fy), v(fz)]);
+                for (f, vals) in scalar_fields.iter().zip(&mut scalars) {
+                    vals.push(v(f));
+                }
                 if let (Some(f), Some(cols)) = (frgb, &mut colors) {
                     let word = t.get(f.col).copied().unwrap_or("");
                     let bits = if f.kind.is_float() {
@@ -69,23 +79,7 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
         }
         "binary" | "binary_compressed" => {
             let total = n.checked_mul(stride).ok_or("POINTS too large")?;
-            let data = if mode == "binary" {
-                body.get(..total).ok_or("truncated file")?.to_vec()
-            } else {
-                let word = |i: usize| -> Option<usize> {
-                    let b = body.get(i..i.checked_add(4)?)?;
-                    usize::try_from(u32::from_le_bytes(b.try_into().ok()?)).ok()
-                };
-                let (packed, unpacked) = (word(0).ok_or("truncated file")?, word(4).ok_or("truncated file")?);
-                if unpacked != total {
-                    return Err("binary_compressed size doesn't match POINTS".into());
-                }
-                let packed = 8_usize
-                    .checked_add(packed)
-                    .and_then(|end| body.get(8..end))
-                    .ok_or("truncated file")?;
-                lzf(packed, total)?
-            };
+            let data = binary_data(mode == "binary", body, total)?;
             // binary is one point after the other; binary_compressed is one
             // field after the other (all x, then all y, ...). Both stay
             // inside `data`: n * stride bytes, checked above
@@ -100,6 +94,9 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
             for i in 0..n {
                 let v = |f: &Field| f.kind.read(at(i, f), false).map_or(f32::NAN, narrow);
                 points.push([v(fx), v(fy), v(fz)]);
+                for (f, vals) in scalar_fields.iter().zip(&mut scalars) {
+                    vals.push(v(f));
+                }
                 if let (Some(f), Some(cols)) = (frgb, &mut colors) {
                     let b = at(i, f);
                     // a 4-byte rgb is the packed bits, whatever its TYPE says
@@ -114,17 +111,28 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
         }
         _ => return Err(format!("unsupported DATA {mode}")),
     }
-    Ok(Cloud {
+    let cloud = Cloud {
         points,
         colors,
         faces: None,
         index: None,
-    })
+    };
+    Ok((cloud, named_fields(&scalar_fields, scalars)))
 }
 
 // }}}
 
 // ========================================== Helpers ========================================== {{{
+
+/// The fields read as scalars: every one of a single value that isn't a
+/// coordinate, the color or padding (a histogram has several values).
+fn scalar_columns(fields: &[Field]) -> Vec<&Field> {
+    fields
+        .iter()
+        .filter(|f| f.count == 1 && !matches!(f.name.as_str(), "x" | "y" | "z" | "rgb" | "rgba" | "_"))
+        .take(MAX_SCALARS)
+        .collect()
+}
 
 /// The FIELDS, SIZE, TYPE and COUNT lines as fields, with the bytes per
 /// point (binary) and the columns per line (ascii).
@@ -150,6 +158,26 @@ fn header_fields(names: &[String], sizes: &[String], types: &[String], counts: &
         col = col.checked_add(count).ok_or("bad COUNT")?;
     }
     Ok((fields, off, col))
+}
+
+/// The `total` bytes of points: the body as is, or unpacked from LZF.
+fn binary_data(plain: bool, body: &[u8], total: usize) -> Result<Vec<u8>, String> {
+    if plain {
+        return Ok(body.get(..total).ok_or("truncated file")?.to_vec());
+    }
+    let word = |i: usize| -> Option<usize> {
+        let b = body.get(i..i.checked_add(4)?)?;
+        usize::try_from(u32::from_le_bytes(b.try_into().ok()?)).ok()
+    };
+    let (packed, unpacked) = (word(0).ok_or("truncated file")?, word(4).ok_or("truncated file")?);
+    if unpacked != total {
+        return Err("binary_compressed size doesn't match POINTS".into());
+    }
+    let packed = 8_usize
+        .checked_add(packed)
+        .and_then(|end| body.get(8..end))
+        .ok_or("truncated file")?;
+    lzf(packed, total)
 }
 
 /// LZF, as PCL uses it for `binary_compressed`.
