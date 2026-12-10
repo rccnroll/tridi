@@ -169,6 +169,12 @@ impl Default for Style {
 
 // =========================================== Scene =========================================== {{{
 
+/// The default camera's side, from the scene's center: three-quarter from
+/// the front-right, above, for a scene whose up axis is `up`.
+pub(crate) fn iso_dir(up: Vec3) -> Vec3 {
+    if up.y > 0.5 { vec3(1.0, 0.8, 1.0) } else { vec3(1.0, -1.0, 0.8) }.normalize()
+}
+
 /// What goes on screen: one layer per opened file, plus the axis triad.
 pub struct Scene {
     ctx: Context,
@@ -329,15 +335,17 @@ impl Scene {
     /// Three-quarter view from the front-right, above, as close as it can be
     /// with all eight bbox corners on screen (and a small margin).
     pub fn camera(&self, vp: Viewport) -> Camera {
-        let dir = if self.up.y > 0.5 {
-            vec3(1.0, 0.8, 1.0)
-        } else {
-            vec3(1.0, -1.0, 0.8)
-        }
-        .normalize();
-        let right = self.up.cross(dir).normalize();
+        self.camera_along(vp, iso_dir(self.up), self.up, FOV)
+    }
+
+    /// The camera on the side `dir` points to from the scene's center (a
+    /// unit vector), `cam_up` up and `fov` degrees of field of view, as
+    /// close as it can be with all eight bbox corners on screen (and a small
+    /// margin).
+    pub fn camera_along(&self, vp: Viewport, dir: Vec3, cam_up: Vec3, fov: f32) -> Camera {
+        let right = cam_up.cross(dir).normalize();
         let up = dir.cross(right);
-        let ty = (FOV.to_radians() / 2.0).tan() / 1.08;
+        let ty = (fov.to_radians() / 2.0).tan() / 1.08;
         let tx = ty * px_f32(vp.width) / px_f32(vp.height.max(1));
         let (lo, hi, radius) = (self.bb.min(), self.bb.max(), self.radius());
         let center = (lo + hi) * 0.5;
@@ -353,8 +361,8 @@ impl Scene {
             vp,
             center + dir * d,
             center,
-            self.up,
-            degrees(FOV),
+            cam_up,
+            degrees(fov),
             radius * 0.01,
             d + radius * 20.0,
         )

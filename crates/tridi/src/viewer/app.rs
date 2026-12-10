@@ -28,13 +28,14 @@ use winit::{
 
 use super::{
     Shown, ViewError, ViewResult, Viewer,
+    camera::{FOV_STEP, View, orbit_step, pan_step, set_ortho, step_fov, view_dir},
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate},
     overlay::{Click, Look, PanelView, click, draw_marks, overlay, picker, picks_panel, row},
     window::{Gl, scale, viewport, with_event_loop},
 };
 use crate::{
-    Cloud, Input, LoadError, LoadResult, Style, Theme,
+    Cloud, FOV, Input, LoadError, LoadResult, Style, Theme,
     display::{Caps, ColorMode, Display, Overrides, POINT_MAX, POINT_MIN, POINT_STEP, modes, next, settings, shade, union_modes},
     is_gltf,
     pick::{self, Pick},
@@ -109,6 +110,9 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         picker_rect: None,
         gui_events: vec![],
         moved: false,
+        view: View::Iso,
+        fov: FOV,
+        ortho: false,
         cursor: None,
         button: None,
         mods: Modifiers::default(),
@@ -166,7 +170,7 @@ struct App {
     overrides: Vec<Overrides>,
     /// I: the legend, on from the start with several files
     legend: bool,
-    /// H or ?: the keys
+    /// ?: the keys
     help: bool,
     /// P: the picks panel, opened by the first pick
     panel: bool,
@@ -190,6 +194,13 @@ struct App {
     gui_events: Vec<Event>,
     /// the user moved the view: a file read later no longer reframes it
     moved: bool,
+    /// 1 3 7 9: the view a file read later reframes, R back to iso
+    view: View,
+    /// Shift + wheel, [ ]: the field of view, degrees; in orthographic the
+    /// height it shows at the target
+    fov: f32,
+    /// O: orthographic
+    ortho: bool,
     /// last cursor position, logical pixels
     cursor: Option<(f32, f32)>,
     button: Option<MouseButton>,
@@ -303,7 +314,7 @@ impl App {
             (_, input) => gl.scene.add(input)?,
         };
         if !self.moved {
-            gl.cam = gl.scene.camera(viewport(&gl.window));
+            self.frame();
         }
         Ok(layer)
     }
@@ -318,17 +329,39 @@ impl App {
             Key::Character(c) => c.to_lowercase(),
             _ => return false,
         };
+        let shift = self.mods.shift;
         match c.as_str() {
-            "r" => {
-                gl.cam = gl.scene.camera(viewport(&gl.window));
-                self.moved = false;
+            // R is the reset, 9 the iso view: the same, the default camera
+            "r" | "9" => self.view(View::Iso),
+            "1" => self.view(View::Front),
+            "3" => self.view(View::Right),
+            "7" => self.view(View::Top),
+            "o" => {
+                self.ortho = !self.ortho;
+                set_ortho(&mut gl.cam, self.ortho, self.fov);
             }
+            // vim's left, down, up, right: as a drag that way, with Shift a pan
+            "h" | "j" | "k" | "l" => {
+                let (dx, dy) = match c.as_str() {
+                    "h" => (-1.0, 0.0),
+                    "j" => (0.0, 1.0),
+                    "k" => (0.0, -1.0),
+                    _ => (1.0, 0.0),
+                };
+                if shift {
+                    pan_step(&mut gl.cam, dx, dy);
+                } else {
+                    orbit_step(&mut gl.cam, self.up, dx, dy);
+                }
+                self.moved = true;
+            }
+            "[" => self.zoom_fov(-FOV_STEP),
+            "]" => self.zoom_fov(FOV_STEP),
             "+" | "=" => self.resize(POINT_STEP),
             "-" => self.resize(1.0 / POINT_STEP),
             "escape" if close_picker(&mut self.picker) => {}
             "q" | "escape" => event_loop.exit(),
-            // H is Open3D's help key, ? everyone else's
-            "h" | "?" => self.help = !self.help,
+            "?" => self.help = !self.help,
             "p" => self.panel = !self.panel,
             "delete" => {
                 while !self.picks.is_empty() {
@@ -359,13 +392,35 @@ impl App {
                     self.toggle(i);
                 }
             }
-            d => {
-                if let Some(i) = d.parse::<usize>().ok().filter(|n| (1..=9).contains(n)).map(|n| n - 1) {
-                    self.toggle(i);
-                }
-            }
+            _ => return false,
         }
         true
+    }
+
+    /// Frames the scene from the view `v`, ortho and field of view as they
+    /// are; files read later are framed the same way.
+    fn view(&mut self, v: View) {
+        self.view = v;
+        self.moved = false;
+        self.frame();
+    }
+
+    /// The camera on the current view, framing every shown file.
+    fn frame(&mut self) {
+        let Some(gl) = self.gl.as_mut() else { return };
+        let (dir, cam_up) = view_dir(self.view, self.up);
+        gl.cam = gl.scene.camera_along(viewport(&gl.window), dir, cam_up, self.fov);
+        if self.ortho {
+            set_ortho(&mut gl.cam, true, self.fov);
+        }
+    }
+
+    /// The field of view `by` degrees wider, within bounds, the view kept.
+    fn zoom_fov(&mut self, by: f32) {
+        self.fov = step_fov(self.fov, by);
+        if let Some(gl) = self.gl.as_mut() {
+            set_ortho(&mut gl.cam, self.ortho, self.fov);
+        }
     }
 
     /// Turns the i-th file off or on, if it's shown.
@@ -836,6 +891,11 @@ impl ApplicationHandler<Loaded> for App {
                     self.resize(POINT_STEP.powf(y / WHEEL_NOTCH));
                     return self.request_redraw();
                 }
+                // Shift + wheel: the field of view, up narrows it as a zoom in
+                if self.mods.shift {
+                    self.zoom_fov(-FOV_STEP * wheel_either(delta, dpr) / WHEEL_NOTCH);
+                    return self.request_redraw();
+                }
                 events.push(Event::MouseWheel {
                     delta: (0.0, y),
                     position: PhysicalPoint { x: 0.0, y: 0.0 },
@@ -854,7 +914,7 @@ impl ApplicationHandler<Loaded> for App {
         }
         self.moved |= !events.is_empty();
         let r = gl.scene.radius();
-        navigate(&mut gl.cam, &mut events, dpr, r * ZOOM_MIN, r * ZOOM_MAX);
+        navigate(&mut gl.cam, &mut events, dpr, r * ZOOM_MIN, r * ZOOM_MAX, self.up);
         gl.window.request_redraw();
     }
 }
@@ -996,9 +1056,23 @@ fn gui_point((x, y): (f32, f32), dpr: f32, height: f32) -> PhysicalPoint {
 
 /// A wheel turn in three-d's wheel units, up positive.
 fn wheel(delta: MouseScrollDelta, dpr: f32) -> f32 {
+    wheel_xy(delta, dpr).1
+}
+
+/// The wheel's larger axis, in the same units: with Shift held macOS and
+/// some mice send the vertical wheel as horizontal.
+fn wheel_either(delta: MouseScrollDelta, dpr: f32) -> f32 {
+    let (x, y) = wheel_xy(delta, dpr);
+    if x.abs() > y.abs() { x } else { y }
+}
+
+fn wheel_xy(delta: MouseScrollDelta, dpr: f32) -> (f32, f32) {
     match delta {
-        MouseScrollDelta::LineDelta(_, y) => y * WHEEL_NOTCH,
-        MouseScrollDelta::PixelDelta(d) => d.to_logical::<f32>(f64::from(dpr)).y * WHEEL_PIXEL,
+        MouseScrollDelta::LineDelta(x, y) => (x * WHEEL_NOTCH, y * WHEEL_NOTCH),
+        MouseScrollDelta::PixelDelta(d) => {
+            let d = d.to_logical::<f32>(f64::from(dpr));
+            (d.x * WHEEL_PIXEL, d.y * WHEEL_PIXEL)
+        }
     }
 }
 

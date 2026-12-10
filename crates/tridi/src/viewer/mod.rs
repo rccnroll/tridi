@@ -5,6 +5,7 @@
 // ======================================== Sub-modules ======================================== {{{
 
 mod app;
+mod camera;
 mod load;
 mod navigate;
 mod overlay;
