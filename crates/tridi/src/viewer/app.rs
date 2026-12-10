@@ -767,7 +767,8 @@ fn file_styles(all: &Display, overrides: &[Overrides], caps: &[Option<&Caps>], t
 /// shows (auto when the mode it's given is one it lacks); without a target,
 /// all files' next mode among any file's, overrides kept. A step that
 /// changes no file's colors (RGB right after auto, when auto is RGB) is
-/// skipped, so every press shows. A file not shown yet has no modes:
+/// skipped, so every press shows; auto never is, so C always comes back to
+/// the startup look. A file not shown yet has no modes:
 /// nothing changes.
 fn cycle(all: &mut Display, overrides: &mut [Overrides], caps: &[Option<&Caps>], target: Option<usize>) {
     // the colors every shown file gets: what a step must change
@@ -781,7 +782,7 @@ fn cycle(all: &mut Display, overrides: &mut [Overrides], caps: &[Option<&Caps>],
         let among = union_modes(caps.iter().flatten().copied());
         for _ in 0..among.len() {
             all.color = next(&all.color, &among);
-            if colors(all, overrides) != before {
+            if all.color == ColorMode::Auto || colors(all, overrides) != before {
                 break;
             }
         }
@@ -797,7 +798,7 @@ fn cycle(all: &mut Display, overrides: &mut [Overrides], caps: &[Option<&Caps>],
         if let Some(o) = overrides.get_mut(i) {
             o.color = Some(m.clone());
         }
-        if colors(all, overrides) != before {
+        if m == ColorMode::Auto || colors(all, overrides) != before {
             break;
         }
     }
@@ -1020,6 +1021,32 @@ mod tests {
         // a file still loading has no modes: C on it does nothing
         cycle(&mut all, &mut o, &[None], Some(0));
         assert_eq!(o[0].color, Some(ColorMode::Auto));
+    }
+
+    // a file whose auto is its last mode (the Z ramp): C still stops on auto
+    #[test]
+    fn c_always_comes_back_to_auto() {
+        let z = Caps {
+            auto: ColorMode::Axis(2),
+            ..tinted(&[])
+        };
+        let caps = [Some(&z)];
+        let presses = modes(&z).len();
+        let (mut all, mut o) = (Display::default(), vec![Overrides::default()]);
+        let seen: Vec<ColorMode> = iter::repeat_with(|| {
+            cycle(&mut all, &mut o, &caps, None);
+            all.color.clone()
+        })
+        .take(presses)
+        .collect();
+        assert!(seen.contains(&ColorMode::Auto), "all files: {seen:?}");
+        let seen: Vec<ColorMode> = iter::repeat_with(|| {
+            cycle(&mut all, &mut o, &caps, Some(0));
+            o[0].color.clone().unwrap()
+        })
+        .take(presses)
+        .collect();
+        assert!(seen.contains(&ColorMode::Auto), "one file: {seen:?}");
     }
 
     #[test]
