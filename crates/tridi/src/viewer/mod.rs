@@ -34,30 +34,45 @@ use crate::{Cloud, LIGHT, LoadError, RenderError, Theme};
 /// The Wayland `app_id` the dock groups the window by, matching tridi's .desktop.
 pub const APP_ID: &str = "io.github.rccnroll.tridi";
 
-/// The keys, as `tridi --help` lists them and H shows them in the window.
+/// The keys, as `tridi --help` lists them and ? or F1 shows them in the window.
 pub const KEYS: &str = "\
 Window:
   View
     left drag             orbit
     right or middle drag  pan (or shift + left drag)
     wheel                 zoom
+    shift + wheel, [ ]    field of view
+    double click          orbit there (background: reset)
+    1 3 7 9               front, right, top, iso view
+    H J K L               orbit a step (shift: pan)
+    O                     orthographic or perspective
     R                     reset the view
-    + and -               point size
+    Ctrl+C, Ctrl+V        copy the view, paste one
+    X, G                  axis triad, ground grid
+  Display
+    + - or alt + wheel    point size
+    C                     next color mode, back to auto
+    W S B                 meshes: wireframe, flat, back faces
+    N                     normals (facing away: orange)
+    on a legend row       these keys act on its file alone
   Files
-    1-9 or legend row     turn the N-th file off and on (any file by click)
-    A                     turn every file off, or all back on
+    click legend row      turn that file off and on
+    click its swatch      pick that file's color
     wheel on legend row   that file's point size
-    right click legend    that file's point size back to the others'
-    I                     show or hide the legend (on with several files)
+    right click legend    that file back to all files' settings
+    A                     every file off, or all back on
+    I                     show or hide the legend
   Picks
     shift + click         pick a point (printed on stdout)
     shift + right click   take the last pick off
     P                     show or hide the picks
-    click on pick row     copy that pick (Ctrl+C: all of them)
+    click on pick row     copy that pick (Ctrl+C on the panel: all)
     right click pick row  take that pick off
     Delete                take every pick off
   Other
-    H or ?                show or hide these keys
+    F12                   screenshot, a PNG (path on stdout)
+    F11 or alt + Enter    full screen
+    ? or F1               show or hide these keys
     Q or Esc              quit";
 
 // }}}
@@ -348,9 +363,14 @@ mod tests {
     #[test]
     fn keys_are_the_window_section() {
         assert!(
-            KEYS.starts_with("Window:") && KEYS.ends_with("quit") && KEYS.contains("H or ?"),
+            KEYS.starts_with("Window:") && KEYS.ends_with("quit") && KEYS.contains("? or F1"),
             "{KEYS}"
         );
+        for k in ["1 3 7 9", "O ", "H J K L", "C ", "N ", "F12", "F11", "Ctrl+V"] {
+            assert!(KEYS.contains(k), "{k}");
+        }
+        // the files are the legend's: the number keys are views
+        assert!(!KEYS.contains("1-9"), "{KEYS}");
         // in groups, a key under its own: picking keys under Picks
         let picks = KEYS.find("\n  Picks").unwrap();
         let files = KEYS.find("\n  Files").unwrap();

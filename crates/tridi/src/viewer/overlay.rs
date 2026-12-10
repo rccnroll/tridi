@@ -74,7 +74,7 @@ pub(crate) fn mode_label(m: &ColorMode) -> &str {
 /// with `legend`: each file with its tint, its size, and from `looks` (one
 /// per file) its points' size if not the others' and its color mode if not
 /// auto; the ones turned off, still loading or failed dimmed, the one under
-/// the cursor (`hover`) in bold. Top right, with `help`, the keys; else a hint bottom left that H
+/// the cursor (`hover`) in bold. Top right, with `help`, the keys; else a hint bottom left that ?
 /// shows them. Returns the legend's rows and their file, and the swatches of
 /// the files shown and their file: both empty without it.
 pub(crate) fn overlay(
@@ -98,22 +98,13 @@ pub(crate) fn overlay(
     };
     if help {
         panel("help", egui::Align2::RIGHT_TOP, [-12.0, 12.0], &mut |ui| {
-            // the help's lines: a group's name alone, then its keys, two
-            // spaces or more between a key and what it does
-            egui::Grid::new("keys").spacing([16.0, 4.0]).show(ui, |ui| {
-                for (i, l) in KEYS.lines().skip(1).map(str::trim).enumerate() {
-                    if let Some((k, d)) = l.split_once("  ") {
-                        ui.strong(k);
-                        ui.label(d.trim());
-                    } else {
-                        let top = if i == 0 { 0.0 } else { 8.0 };
-                        ui.vertical(|ui| {
-                            ui.add_space(top);
-                            ui.label(egui::RichText::new(l).small().weak());
-                        });
-                    }
-                    ui.end_row();
-                }
+            // the groups side by side in two columns, so the help fits a small window
+            let lines: Vec<&str> = KEYS.lines().skip(1).map(str::trim).collect();
+            let (left, right) = lines.split_at_checked(help_split(&lines)).unwrap_or((&lines, &[]));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                keys_grid(ui, "keys left", left);
+                ui.add_space(24.0);
+                keys_grid(ui, "keys right", right);
             });
         });
     } else {
@@ -123,7 +114,7 @@ pub(crate) fn overlay(
         egui::Area::new(egui::Id::new("hint"))
             .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -12.0])
             .interactable(false)
-            .show(ui.ctx(), |ui| ui.weak(if loading { "loading…   H  keys" } else { "H  keys" }));
+            .show(ui.ctx(), |ui| ui.weak(if loading { "loading…   ?  keys" } else { "?  keys" }));
     }
     let (mut rows, mut swatches) = (vec![], vec![]);
     if !legend {
@@ -188,6 +179,37 @@ pub(crate) fn overlay(
         });
     });
     (rows, swatches)
+}
+
+/// Where the help's lines split in two columns: at the group's name that
+/// leaves the taller column the shortest.
+fn help_split(lines: &[&str]) -> usize {
+    let n = lines.len();
+    (lines.iter().enumerate())
+        .filter(|(_, l)| !l.contains("  "))
+        .map(|(i, _)| i)
+        .min_by_key(|&i| i.max(n - i))
+        .unwrap_or(n)
+}
+
+/// A column of the help: a group's name alone, then its keys, two spaces
+/// or more between a key and what it does.
+fn keys_grid(ui: &mut egui::Ui, id: &str, lines: &[&str]) {
+    egui::Grid::new(id).spacing([16.0, 4.0]).show(ui, |ui| {
+        for (i, l) in lines.iter().enumerate() {
+            if let Some((k, d)) = l.split_once("  ") {
+                ui.strong(k);
+                ui.label(d.trim());
+            } else {
+                let top = if i == 0 { 0.0 } else { 8.0 };
+                ui.vertical(|ui| {
+                    ui.add_space(top);
+                    ui.label(egui::RichText::new(*l).small().weak());
+                });
+            }
+            ui.end_row();
+        }
+    });
 }
 
 /// The color picker of file `i`'s tint, `color` as on screen (sRGB, as the
@@ -402,6 +424,16 @@ fn unbyte(b: u8) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the help in two columns, split at a group's name, neither much taller
+    #[test]
+    fn help_splits_at_a_group() {
+        let lines: Vec<&str> = KEYS.lines().skip(1).map(str::trim).collect();
+        let at = help_split(&lines);
+        assert_eq!(lines.get(at), Some(&"Files"), "{lines:?}");
+        assert_eq!(help_split(&["A", "a  1", "a  2", "B", "b  1", "b  2"]), 3);
+        assert_eq!(help_split(&["A", "a  1"]), 0, "one group: all in the right column");
+    }
 
     #[test]
     fn mode_labels() {

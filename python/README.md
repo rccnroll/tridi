@@ -22,8 +22,8 @@ tridi.show(pcd, "part.step")               # instead of draw_geometries([pcd])
 - a `(points, colors)` tuple; colors `(N, 3)`, floats in [0, 1] or uint8
 
 It returns when the window is closed. Each item gets its own color and a row
-in the legend; shift + click picks a point and prints it on stdout. `H` in
-the window, or `tridi --help`, lists the keys. A bad array raises
+in the legend; shift + click picks a point and prints it on stdout. `?` or
+`F1` in the window, or `tridi --help`, lists the keys. A bad array raises
 `ValueError` before any window opens; a window that can't open (no display,
 no file readable) raises `tridi.TridiError` with what tridi said.
 

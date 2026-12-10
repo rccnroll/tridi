@@ -16,6 +16,7 @@ categories = ["graphics", "visualization"]
 arboard.workspace = true
 glutin.workspace = true
 glutin-winit.workspace = true
+image.workspace = true
 libc.workspace = true
 three-d.workspace = true
 three-d-asset.workspace = true

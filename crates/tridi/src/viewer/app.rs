@@ -6,10 +6,13 @@
 use glutin::prelude::*;
 use glutin_winit::GlWindow;
 use std::{
+    env,
     error::Error,
     fmt,
     io::Write,
     iter, mem,
+    path::{Path, PathBuf},
+    ptr,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -23,7 +26,7 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{Key, NamedKey},
     platform::run_on_demand::EventLoopExtRunOnDemand,
-    window::{CursorIcon, Window, WindowId},
+    window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
 use super::{
@@ -57,7 +60,7 @@ type VertexNormals = (Vec<[f32; 3]>, Vec<[f32; 3]>);
 /// The theme's palette color normals facing away from the eye are drawn in: its orange.
 const WARNING: usize = 4;
 
-/// How long the note of a copy or a paste stays.
+/// How long the note of a copy, a paste or a screenshot stays.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// The picks panel's rows at most: the wheel scrolls the rest.
@@ -115,6 +118,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         failed: vec![],
         display: Display::default(),
         help: false,
+        shot: false,
         panel: false,
         panel_rows: vec![],
         panel_top: None,
@@ -203,8 +207,10 @@ struct App {
     overrides: Vec<Overrides>,
     /// I: the legend, on from the start with several files
     legend: bool,
-    /// ?: the keys
+    /// ? or F1: the keys
     help: bool,
+    /// F12: the next frame saves the scene to a PNG
+    shot: bool,
     /// P: the picks panel, opened by the first pick
     panel: bool,
     /// the picks panel's rows on screen, logical pixels, and their pick: a click copies it
@@ -366,13 +372,7 @@ impl App {
     /// A key pressed; true if the scene has to be drawn again.
     fn key(&mut self, event_loop: &ActiveEventLoop, key: &Key) -> bool {
         let Some(gl) = self.gl.as_mut() else { return false };
-        #[expect(clippy::wildcard_enum_match_arm, reason = "the keys we use; every other one does nothing")]
-        let c = match key {
-            Key::Named(NamedKey::Escape) => "escape".to_owned(),
-            Key::Named(NamedKey::Delete) => "delete".to_owned(),
-            Key::Character(c) => c.to_lowercase(),
-            _ => return false,
-        };
+        let Some(c) = key_name(key) else { return false };
         let shift = self.mods.shift;
         match c.as_str() {
             // R is the reset, 9 the iso view: the same, the default camera
@@ -405,7 +405,10 @@ impl App {
             "-" => self.resize(1.0 / POINT_STEP),
             "escape" if close_picker(&mut self.picker) => {}
             "q" | "escape" => event_loop.exit(),
-            "?" => self.help = !self.help,
+            "?" | "f1" => self.help = !self.help,
+            "f11" => toggle_fullscreen(&gl.window),
+            "enter" if self.mods.alt => toggle_fullscreen(&gl.window),
+            "f12" => self.shot = true,
             "p" => self.panel = !self.panel,
             "delete" => {
                 while !self.picks.is_empty() {
@@ -617,6 +620,29 @@ impl App {
             }
             None => self.copied = Some((Instant::now(), "not a view".to_owned())),
         }
+    }
+
+    /// F12's picture, `width` by `height` pixels top row first, saved as a
+    /// PNG where `screenshot_path` says; its path on stdout, and a note.
+    fn save_shot(&mut self, pixels: &[[u8; 4]], width: u32, height: u32) {
+        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let pictures = env::var_os("XDG_PICTURES_DIR").or_else(|| env::var_os("HOME")).map(PathBuf::from);
+        let path = screenshot_path(&cwd, pictures.as_deref(), local_now());
+        // the window is opaque: no alpha
+        let rgb: Vec<u8> = pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+        let saved = image::save_buffer_with_format(&path, &rgb, width, height, image::ExtendedColorType::Rgb8, image::ImageFormat::Png);
+        let note = match saved {
+            Ok(()) => {
+                tell(&mut *self.out, format_args!("screenshot: {}", path.display()));
+                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                format!("saved {name}")
+            }
+            Err(e) => {
+                warn!("cannot save {}: {e}", path.display());
+                "cannot save the screenshot".to_owned()
+            }
+        };
+        self.copied = Some((Instant::now(), note));
     }
 
     /// The clipboard, made the first time: on X11 what's copied goes with it.
@@ -866,6 +892,9 @@ impl App {
         let [r, g, b] = self.theme.bg;
         screen.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
         gl.scene.render(&screen, &gl.cam, &styles);
+        // F12: the scene alone, the panels not drawn yet; three-d's
+        // read_color gives the top row first
+        let shot = mem::take(&mut self.shot).then(|| (screen.read_color::<[u8; 4]>(), vp.width, vp.height));
         // a double click's point, from the depth the scene left (the panels
         // come next); Some(None) on the background
         let center = (self.orbit_at.take()).map(|px| {
@@ -921,6 +950,10 @@ impl App {
         if let (Some(i), Some((_, true)), Some(c)) = (self.picker, shown, color) {
             // the scene was drawn before the picker: again, with the new color
             self.picked(i, c);
+            self.request_redraw();
+        }
+        if let Some((pixels, width, height)) = shot {
+            self.save_shot(&pixels, width, height);
             self.request_redraw();
         }
         // a double click: around its point from now on, or on the
@@ -1253,6 +1286,64 @@ fn left_click(
     (left && pick::is_click(from, to)).then_some(to)
 }
 
+/// A key as `App::key` matches it: a character in lower case, a named key
+/// we use by its name; None for any other.
+fn key_name(key: &Key) -> Option<String> {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "the keys we use; every other one does nothing")]
+    let name = match key {
+        Key::Character(c) => return Some(c.to_lowercase()),
+        Key::Named(NamedKey::Escape) => "escape",
+        Key::Named(NamedKey::Delete) => "delete",
+        Key::Named(NamedKey::Enter) => "enter",
+        Key::Named(NamedKey::F1) => "f1",
+        Key::Named(NamedKey::F11) => "f11",
+        Key::Named(NamedKey::F12) => "f12",
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+/// F11, Alt+Enter: borderless full screen on the window's monitor, or back.
+fn toggle_fullscreen(w: &Window) {
+    w.set_fullscreen(w.fullscreen().is_none().then_some(Fullscreen::Borderless(None)));
+}
+
+/// Where F12 saves: `tridi-YYYYMMDD-HHMMSS.png` at `now` (local time: year,
+/// month, day, hours, minutes, seconds), in `cwd`; in `pictures` when `cwd`
+/// is `/` (a launcher's), where nobody looks and nobody may write.
+pub(crate) fn screenshot_path(cwd: &Path, pictures: Option<&Path>, now: (i32, u32, u32, u32, u32, u32)) -> PathBuf {
+    let (year, month, day, hour, min, sec) = now;
+    let dir = match pictures {
+        Some(pictures) if cwd == Path::new("/") => pictures,
+        _ => cwd,
+    };
+    dir.join(format!("tridi-{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}.png"))
+}
+
+/// The local time now: year, month, day, hours, minutes, seconds; zeros if
+/// the C library can't tell.
+fn local_now() -> (i32, u32, u32, u32, u32, u32) {
+    // SAFETY: time(NULL) only returns the time; localtime_r writes into our
+    // own tm (a plain C struct, all zeros a valid value) and keeps no pointer
+    let tm = unsafe {
+        let t = libc::time(ptr::null_mut());
+        let mut tm: libc::tm = mem::zeroed();
+        if libc::localtime_r(&raw const t, &raw mut tm).is_null() {
+            return (0, 0, 0, 0, 0, 0);
+        }
+        tm
+    };
+    let u = |v: libc::c_int| u32::try_from(v).unwrap_or(0);
+    (
+        tm.tm_year + 1900,
+        u(tm.tm_mon + 1),
+        u(tm.tm_mday),
+        u(tm.tm_hour),
+        u(tm.tm_min),
+        u(tm.tm_sec),
+    )
+}
+
 /// Esc: closes the color picker if it's open (true); else it quits.
 fn close_picker(picker: &mut Option<usize>) -> bool {
     picker.take().is_some()
@@ -1372,6 +1463,20 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 mod tests {
     use super::*;
     use crate::{LIGHT, Shade, display::POINT_SIZE};
+
+    // F12's file: in the current directory, or the pictures' from `/`
+    #[test]
+    fn screenshot_name_and_place() {
+        let t = (2026, 12, 10, 9, 5, 3);
+        assert_eq!(
+            screenshot_path(Path::new("/home/r/scans"), None, t),
+            Path::new("/home/r/scans/tridi-20261210-090503.png")
+        );
+        assert_eq!(
+            screenshot_path(Path::new("/"), Some(Path::new("/home/r/Pictures")), t),
+            Path::new("/home/r/Pictures/tridi-20261210-090503.png")
+        );
+    }
 
     #[test]
     fn esc_closes_the_picker_before_it_quits() {
