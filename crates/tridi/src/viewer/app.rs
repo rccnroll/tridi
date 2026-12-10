@@ -714,11 +714,10 @@ impl App {
             .map(|(f, o)| {
                 let State::Shown { caps, tint, .. } = &f.state else { return None };
                 let s = settings(all, o, caps, *tint);
-                let wanted = o.color.as_ref().unwrap_or(&all.color);
                 Some(Look {
                     swatch: (s.color == ColorMode::Tint).then_some(s.tint),
                     scale: s.size / all.size,
-                    mode: (*wanted != ColorMode::Auto && s.color == *wanted).then_some(s.color),
+                    mode: legend_mode(all, o, &s.color),
                 })
             })
             .collect()
@@ -1221,6 +1220,17 @@ fn cycle(all: &mut Display, overrides: &mut [Overrides], caps: &[Option<&Caps>],
     }
 }
 
+/// The mode a file's legend row names, `shown` the one it's drawn in: the
+/// one it wants when that isn't auto and it has it; auto when C left the
+/// file there while all files are on another mode, which it then won't follow.
+fn legend_mode(all: &Display, o: &Overrides, shown: &ColorMode) -> Option<ColorMode> {
+    if o.color == Some(ColorMode::Auto) && all.color != ColorMode::Auto {
+        return Some(ColorMode::Auto);
+    }
+    let wanted = o.color.as_ref().unwrap_or(&all.color);
+    (*wanted != ColorMode::Auto && shown == wanted).then(|| shown.clone())
+}
+
 /// The point size times `by` (+ and -, Alt + wheel, the wheel on a legend
 /// row), within `POINT_MIN..=POINT_MAX`: the `target` file's, from all
 /// files' size if it has none of its own, or all files'.
@@ -1624,6 +1634,25 @@ mod tests {
         // a file still loading has no modes: C on it does nothing
         cycle(&mut all, &mut o, &[None], Some(0));
         assert_eq!(o[0].color, Some(ColorMode::Auto));
+    }
+
+    // a file C left on auto, while all files are on another mode: its row
+    // says auto, why C on all files passes it by
+    #[test]
+    fn legend_names_a_files_own_auto() {
+        let all = Display {
+            color: ColorMode::Axis(2),
+            ..Display::default()
+        };
+        let own = Overrides {
+            color: Some(ColorMode::Auto),
+            ..Overrides::default()
+        };
+        assert_eq!(legend_mode(&all, &own, &ColorMode::Tint), Some(ColorMode::Auto));
+        // without its own, on the all-files mode it lacks: nothing
+        assert_eq!(legend_mode(&all, &Overrides::default(), &ColorMode::Tint), None);
+        // all files on auto too: the file's auto is no news
+        assert_eq!(legend_mode(&Display::default(), &own, &ColorMode::Tint), None);
     }
 
     // a file whose auto is its last mode (the Z ramp): C still stops on auto

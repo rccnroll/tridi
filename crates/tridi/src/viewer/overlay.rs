@@ -51,7 +51,7 @@ pub(crate) struct Look {
     pub(crate) swatch: Option<[f32; 3]>,
     /// its point size against all files', 1.0 without its own
     pub(crate) scale: f32,
-    /// its color mode, when it isn't auto
+    /// its color mode, when it isn't auto; auto, when it keeps that against all files' mode
     pub(crate) mode: Option<ColorMode>,
 }
 
