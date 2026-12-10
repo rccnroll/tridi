@@ -34,7 +34,8 @@ use super::{
     },
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate},
-    overlay::{Click, Look, PanelView, click, draw_marks, note, overlay, picker, picks_panel, row},
+    normals::{self, FileNormals, Line, NormalLines},
+    overlay::{Click, Look, PanelView, click, draw_marks, draw_normals, note, overlay, picker, picks_panel, row},
     window::{Gl, scale, viewport, with_event_loop},
 };
 use crate::{
@@ -48,6 +49,10 @@ use crate::{
 // }}}
 
 // ========================================= Constants ========================================= {{{
+
+/// A mesh's vertices and their normals; a cloud's normals alone, its
+/// points being in `App::clouds`.
+type VertexNormals = (Vec<[f32; 3]>, Vec<[f32; 3]>);
 
 /// How long the note of a copy or a paste stays.
 const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -88,6 +93,8 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         pending: files.len(),
         legend: files.len() > 1,
         clouds: paths.iter().map(|_| None).collect(),
+        normals: paths.iter().map(|_| (vec![], vec![])).collect(),
+        normal_lines: NormalLines::default(),
         overrides: paths.iter().map(|_| Overrides::default()).collect(),
         paths,
         picks: vec![],
@@ -154,6 +161,12 @@ struct App {
     paths: Vec<String>,
     /// each file's points, if it's a cloud and shown: what Shift + click picks from
     clouds: Vec<Option<Cloud>>,
+    /// each file's normals for N: a mesh's vertices and their normals, its
+    /// pieces' appended as they come; a cloud's normals alone, one per point
+    /// of its `clouds` entry
+    normals: Vec<VertexNormals>,
+    /// N's lines on screen, kept while the view doesn't change
+    normal_lines: NormalLines,
     /// the points picked, in order: Shift + right click takes the last off
     picks: Vec<Pick>,
     /// the button and where it was pressed with Shift, logical pixels
@@ -236,6 +249,10 @@ impl App {
     fn part(&mut self, event_loop: &ActiveEventLoop, i: usize, r: Ready) {
         if let (Some(c), Some(slot)) = (r.cloud, self.clouds.get_mut(i)) {
             *slot = Some(c);
+        }
+        if let Some((vertices, normals)) = self.normals.get_mut(i) {
+            vertices.extend(r.vertices);
+            normals.extend(r.normals);
         }
         let to = match self.files.get(i) {
             Some(File {
@@ -406,13 +423,14 @@ impl App {
                 let (target, caps) = (self.target(), caps(&self.files));
                 cycle(&mut self.display, &mut self.overrides, &caps, target);
             }
-            // meshes' wireframe, flat shading, back faces, under the mouse rule
-            "w" | "s" | "b" => {
+            // meshes' wireframe, flat shading, back faces, the normals, under the mouse rule
+            "w" | "s" | "b" | "n" => {
                 let own = self.target().and_then(|i| self.overrides.get_mut(i));
                 let d = &mut self.display;
                 let (all, own) = match c.as_str() {
                     "w" => (&mut d.wire, own.map(|o| &mut o.wire)),
                     "s" => (&mut d.flat, own.map(|o| &mut o.flat)),
+                    "n" => (&mut d.normals, own.map(|o| &mut o.normals)),
                     _ => (&mut d.cull, own.map(|o| &mut o.cull)),
                 };
                 flip(all, own);
@@ -685,6 +703,30 @@ impl App {
         Some(self.overrides.get(i)?.tint.unwrap_or(*tint))
     }
 
+    /// N's lines this frame: those of the shown files with normals on.
+    fn normal_lines(&mut self) -> Vec<Line> {
+        let Some(gl) = self.gl.as_ref() else { return vec![] };
+        let caps = caps(&self.files);
+        let visible = gl.scene.visible();
+        let files: Vec<FileNormals> = (0..self.files.len())
+            .filter_map(|i| {
+                let shown = visible.get(layer(&self.files, i)?).is_some_and(|v| *v);
+                let on = settings(&self.display, self.overrides.get(i)?, caps.get(i).copied().flatten()?, [0.0; 3]).normals;
+                let (vertices, normals) = self.normals.get(i).filter(|(_, n)| shown && on && !n.is_empty())?;
+                // a cloud's points are kept for picking; a mesh's with its normals
+                let points = self.clouds.get(i).and_then(Option::as_ref).map_or(vertices, |c| &c.points);
+                Some((i, points.as_slice(), normals.as_slice()))
+            })
+            .collect();
+        if files.is_empty() {
+            return vec![];
+        }
+        let mvp = gl.cam.projection() * gl.cam.view();
+        let size = logical_size(&gl.window);
+        let key = normals::key(mvp, size, files.iter().map(|(i, p, _)| (*i, p.len())));
+        self.normal_lines.lines(key, &files, mvp, gl.cam.position(), size).to_vec()
+    }
+
     /// A color picked for file `i`: its tint, and its points (or mesh) in tint mode.
     fn picked(&mut self, i: usize, tint: [f32; 3]) {
         if let Some(o) = self.overrides.get_mut(i) {
@@ -803,6 +845,12 @@ impl App {
     /// Draws the scene and the panels, and shows the frame.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         let marks = self.marks();
+        let normal_lines = self.normal_lines();
+        // a line says its file: its tint, the one its swatch shows in tint mode
+        let line_colors: Vec<[f32; 3]> = (0..self.files.len())
+            .map(|i| self.tint(i).unwrap_or_else(|| self.theme.tint(i)))
+            .collect();
+        let [.., away, _] = self.theme.palette;
         let lines = self.panel_view();
         // "copied" stays a while, then a timer redraws without it
         self.copied = self.copied.take().filter(|(t, _)| t.elapsed() < COPIED_FOR);
@@ -846,6 +894,7 @@ impl App {
             if let Some(s) = status.filter(|_| lines.rows.is_empty()) {
                 note(ui, s);
             }
+            draw_normals(ui, &normal_lines, &line_colors, away);
             draw_marks(ui, &marks, over);
         });
         if let Err(e) = screen.write(|| gl.gui.render()) {

@@ -11,6 +11,7 @@ use three_d::egui::{
 use super::{
     KEYS,
     load::{File, State},
+    normals::Line,
 };
 use crate::display::ColorMode;
 
@@ -28,6 +29,13 @@ const SWATCH_SLACK: f32 = 2.0;
 
 /// The color picker's gap from the legend's rows, past the legend's frame.
 const PICKER_GAP: f32 = 20.0;
+
+/// N's lines see-through, so the cloud shows between and under them.
+const NORMAL_ALPHA: f32 = 0.6;
+
+/// A normal line shorter than this (logical px, it points at the eye or
+/// away from it) is drawn as a dot, so a wrong one still shows.
+const NORMAL_DOT: f32 = 1.5;
 
 // }}}
 
@@ -300,9 +308,7 @@ pub(crate) fn note(ui: &egui::Ui, text: &str) {
 /// read on any color, and the pick's number; the one whose panel row is
 /// under the cursor (`over`, 0-based) bigger, in the accent color.
 pub(crate) fn draw_marks(ui: &egui::Ui, marks: &[(usize, (f32, f32))], over: Option<usize>) {
-    let painter = ui
-        .ctx()
-        .layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("picks")));
+    let painter = scene_painter(ui);
     let (text, halo, accent) = (
         ui.visuals().strong_text_color(),
         ui.visuals().window_fill,
@@ -329,6 +335,38 @@ pub(crate) fn draw_marks(ui: &egui::Ui, marks: &[(usize, (f32, f32))], over: Opt
         }
         painter.text(at, egui::Align2::LEFT_BOTTOM, n.to_string(), font, fg);
     }
+}
+
+/// N's lines, over the scene and under the picks' markers and the panels,
+/// 1 px and see-through: each in its file's color (`colors`, by file), or
+/// in `away` when its normal faces away from the eye.
+pub(crate) fn draw_normals(ui: &egui::Ui, lines: &[Line], colors: &[[f32; 3]], away: [f32; 3]) {
+    if lines.is_empty() {
+        return;
+    }
+    let painter = scene_painter(ui);
+    let see_through = |[r, g, b]: [f32; 3]| egui::Color32::from_rgba_unmultiplied(byte(r), byte(g), byte(b), byte(NORMAL_ALPHA));
+    let away = see_through(away);
+    for l in lines {
+        let color = if l.away {
+            away
+        } else {
+            colors.get(l.file).map_or(away, |c| see_through(*c))
+        };
+        let (from, to) = (egui::pos2(l.from.0, l.from.1), egui::pos2(l.to.0, l.to.1));
+        if from.distance(to) < NORMAL_DOT {
+            painter.circle_filled(from, 1.0_f32, color);
+        } else {
+            painter.line_segment([from, to], egui::Stroke::new(1.0_f32, color));
+        }
+    }
+}
+
+/// What's drawn over the scene and under the panels: the picks' markers and
+/// N's lines, one layer, in the order they're drawn.
+fn scene_painter(ui: &egui::Ui) -> egui::Painter {
+    ui.ctx()
+        .layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("picks")))
 }
 
 /// The file whose legend row is under the cursor.

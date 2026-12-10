@@ -95,7 +95,6 @@ pub(crate) struct Settings {
     pub wire: bool,
     pub flat: bool,
     pub cull: bool,
-    #[cfg_attr(not(test), expect(dead_code, reason = "N draws the normal lines from a later task"))]
     pub normals: bool,
 }
 

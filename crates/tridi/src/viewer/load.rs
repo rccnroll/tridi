@@ -12,7 +12,7 @@ use std::{
     },
     thread,
 };
-use three_d::{AxisAlignedBoundingBox, Vec3};
+use three_d::{AxisAlignedBoundingBox, CpuModel, InnerSpace, Matrix, SquareMatrix, Vec3};
 use three_d_asset::Geometry;
 use winit::event_loop::EventLoopProxy;
 
@@ -87,6 +87,10 @@ pub(crate) struct Ready {
     pub(crate) bb: AxisAlignedBoundingBox,
     /// a cloud's points kept for picking, with their records in the file
     pub(crate) cloud: Option<Cloud>,
+    /// N's lines: a mesh's vertices, placed, and their normals; a cloud's
+    /// normals, one per point of `cloud` (none if it has none)
+    pub(crate) vertices: Vec<[f32; 3]>,
+    pub(crate) normals: Vec<[f32; 3]>,
 }
 
 /// Which `show()` a loader thread works for: the event loop outlives a
@@ -220,13 +224,15 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                 tint,
                 count: c.points.len(),
                 unit: "points",
-                // before `input` takes the points
+                // before `input` takes the points and the normals
                 cloud: Some(Cloud {
                     points: c.points.clone(),
                     colors: None,
                     faces: None,
                     index: c.index.clone(),
                 }),
+                vertices: vec![],
+                normals: normals.clone().unwrap_or_default(),
                 input: Input::Points(PointsIn {
                     points: c.points,
                     colors: c.colors,
@@ -235,33 +241,62 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                 }),
             }
         }
-        Item::Mesh(m) => Ready {
-            bb: bbox(m.geometries.iter().flat_map(|g| {
-                match &g.geometry {
-                    Geometry::Triangles(t) => t
-                        .positions
-                        .to_f32()
-                        .into_iter()
-                        .map(|v| (g.transformation * v.extend(1.0)).truncate())
-                        .collect(),
-                    Geometry::Points(_) => vec![],
-                }
-            })),
-            // its own colors or material; its vertex normals shade it
-            caps: Caps {
-                mesh: true,
-                rgb: true,
-                normals: true,
-                fields: vec![],
-                auto: ColorMode::Rgb,
-            },
-            tint,
-            cloud: None,
-            count: triangles(&m),
-            unit: "triangles",
-            input: Input::Mesh(m),
-        },
+        Item::Mesh(m) => {
+            let (vertices, normals) = vertex_normals(&m);
+            Ready {
+                vertices,
+                normals,
+                bb: bbox(m.geometries.iter().flat_map(|g| {
+                    match &g.geometry {
+                        Geometry::Triangles(t) => t
+                            .positions
+                            .to_f32()
+                            .into_iter()
+                            .map(|v| (g.transformation * v.extend(1.0)).truncate())
+                            .collect(),
+                        Geometry::Points(_) => vec![],
+                    }
+                })),
+                // its own colors or material; its vertex normals shade it
+                caps: Caps {
+                    mesh: true,
+                    rgb: true,
+                    normals: true,
+                    fields: vec![],
+                    auto: ColorMode::Rgb,
+                },
+                tint,
+                cloud: None,
+                count: triangles(&m),
+                unit: "triangles",
+                input: Input::Mesh(m),
+            }
+        }
     }
+}
+
+/// A mesh's vertices where it places them and their normals, the ones
+/// shading uses (the loader fills in those a file lacks), one per vertex. A
+/// piece without normals, or whose placement can't be inverted (it squashes
+/// it flat), is left out.
+fn vertex_normals(m: &CpuModel) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let (mut vertices, mut normals) = (vec![], vec![]);
+    for g in &m.geometries {
+        let Geometry::Triangles(t) = &g.geometry else { continue };
+        // normals move by the inverse transpose, so a stretched mesh's stay
+        // across its faces
+        let (Some(n), Some(inv)) = (&t.normals, g.transformation.invert()) else {
+            continue;
+        };
+        let to_normal = inv.transpose();
+        let p = t.positions.to_f32();
+        for (p, n) in p.into_iter().zip(n) {
+            vertices.push((g.transformation * p.extend(1.0)).truncate().into());
+            let n = (to_normal * n.extend(0.0)).truncate();
+            normals.push(n.normalize().into());
+        }
+    }
+    (vertices, normals)
 }
 
 fn bbox<I: Iterator<Item = Vec3>>(pts: I) -> AxisAlignedBoundingBox {
@@ -340,6 +375,38 @@ mod tests {
         )
     }
 
+    // a stretched mesh's normals stay across its faces: a slope 1 in x
+    // stretched twice along x tilts less
+    #[test]
+    fn mesh_normals_where_it_is_placed() {
+        use three_d::{Mat4, vec3};
+        use three_d_asset::{Indices, Positions, Primitive, TriMesh};
+        let n = vec3(-1.0, 0.0, 1.0).normalize();
+        let mesh = TriMesh {
+            positions: Positions::F32(vec![vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0)]),
+            normals: Some(vec![n; 3]),
+            indices: Indices::None,
+            ..Default::default()
+        };
+        let m = CpuModel {
+            name: String::new(),
+            geometries: vec![Primitive {
+                name: String::new(),
+                transformation: Mat4::from_translation(vec3(0.0, 0.0, 5.0)) * Mat4::from_nonuniform_scale(2.0, 1.0, 1.0),
+                animations: vec![],
+                geometry: Geometry::Triangles(mesh),
+                material_index: None,
+            }],
+            materials: vec![],
+        };
+        let (vertices, normals) = vertex_normals(&m);
+        assert_eq!(vertices, [[0.0, 0.0, 5.0], [2.0, 0.0, 6.0], [0.0, 1.0, 5.0]]);
+        let want = vec3(-1.0, 0.0, 2.0).normalize();
+        for got in normals {
+            assert!((Vec3::from(got) - want).magnitude() < 1e-5, "{got:?}");
+        }
+    }
+
     // what a file can show, and today's rule as its auto
     #[test]
     fn caps_of_a_cloud() {
@@ -347,6 +414,8 @@ mod tests {
         let r = ready(cloud(None, &["nx", "intensity", "ny", "nz", "curvature"]), tint, false);
         let c = &r.caps;
         assert!(!c.mesh && !c.rgb && c.normals);
+        // N's: a normal per point, kept beside the points picking uses
+        assert_eq!((r.normals.len(), r.vertices.len()), (2, 0));
         assert_eq!(c.fields, ["intensity", "curvature"]);
         assert_eq!((c.auto.clone(), r.tint), (ColorMode::Axis(2), tint));
         // several files: a tint, unless its own colors say something

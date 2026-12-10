@@ -8,6 +8,7 @@ mod app;
 mod camera;
 mod load;
 mod navigate;
+mod normals;
 mod overlay;
 mod window;
 

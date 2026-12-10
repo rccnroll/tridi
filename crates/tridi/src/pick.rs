@@ -93,7 +93,7 @@ pub fn short_name(name: &str, max: usize) -> String {
 }
 
 /// `at` in normalized device coordinates, None if behind the eye or out of view.
-fn ndc(at: Vec3, mvp: Mat4) -> Option<Vec3> {
+pub fn ndc(at: Vec3, mvp: Mat4) -> Option<Vec3> {
     let c = mvp * at.extend(1.0);
     if c.w <= 0.0 {
         return None;
@@ -103,7 +103,7 @@ fn ndc(at: Vec3, mvp: Mat4) -> Option<Vec3> {
 }
 
 /// From normalized device coordinates to logical px, origin top left.
-fn to_px(n: Vec3, size: (f32, f32)) -> (f32, f32) {
+pub fn to_px(n: Vec3, size: (f32, f32)) -> (f32, f32) {
     (f32::midpoint(n.x, 1.0) * size.0, f32::midpoint(1.0, -n.y) * size.1)
 }
 
