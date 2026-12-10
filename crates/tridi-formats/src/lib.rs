@@ -417,6 +417,28 @@ mod tests {
     }
 
     #[test]
+    fn many_binary_fields_over_a_tiny_body_are_errors() {
+        // a header can't make the reader reserve per field and declared point
+        let k = 20_000;
+        let ply = format!(
+            "ply\nformat binary_little_endian 1.0\nelement vertex 500000\nproperty float x\nproperty float y\nproperty float z\n{}end_header\n",
+            "property float q\n".repeat(k)
+        );
+        let mut b = ply.into_bytes();
+        b.extend([0_u8; 100]);
+        parse_cloud_with_fields(&b, "ply").unwrap_err();
+        let pcd = format!(
+            "FIELDS x y z {}\nSIZE 4 4 4 {}\nTYPE F F F {}\nPOINTS 500000\nDATA binary\n",
+            "q ".repeat(k),
+            "4 ".repeat(k),
+            "F ".repeat(k)
+        );
+        let mut b = pcd.into_bytes();
+        b.extend([0_u8; 100]);
+        parse_cloud_with_fields(&b, "pcd").unwrap_err();
+    }
+
+    #[test]
     fn scalar_fields_are_capped() {
         // a short ascii row is a point of all-NaN fields, so a header can
         // multiply the file's size by its field count: the count is capped

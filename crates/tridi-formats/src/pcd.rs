@@ -49,7 +49,10 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
     let cap = n.min(body.len());
     let mut points = Vec::with_capacity(cap);
     let mut colors = frgb.map(|_| Vec::with_capacity(cap));
-    let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::with_capacity(cap)).collect();
+    // no capacity reserved: n comes from the header, and a field's values
+    // exist only for rows actually read (a short ascii row gives NaNs, hence
+    // the cap on their number)
+    let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::new()).collect();
     match mode {
         "ascii" => {
             let text = String::from_utf8_lossy(body);

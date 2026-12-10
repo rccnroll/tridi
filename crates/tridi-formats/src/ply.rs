@@ -56,9 +56,10 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
     let cap = n.min(body.len());
     let mut points = Vec::with_capacity(cap);
     let mut colors = rgb.map(|_| Vec::with_capacity(cap));
-    // a vertex line needs every property (ascii) or its bytes (binary), so
-    // the fields can't outgrow the file
-    let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::with_capacity(cap)).collect();
+    // no capacity reserved: n comes from the header and a field costs a
+    // float per row actually read. A row needs every property (ascii line or
+    // binary bytes), so the fields grow with the file, not with the header
+    let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::new()).collect();
     let mut push = |v: &dyn Fn(&Field) -> f64| {
         points.push([narrow(v(fx)), narrow(v(fy)), narrow(v(fz))]);
         if let (Some([r, g, b]), Some(cols)) = (rgb, &mut colors) {
