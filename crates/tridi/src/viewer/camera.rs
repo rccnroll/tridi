@@ -127,7 +127,7 @@ pub(crate) fn orbit_step(cam: &mut Camera, up: Vec3, dx: f32, dy: f32) {
 /// down, each a tenth of the view's height.
 pub(crate) fn pan_step(cam: &mut Camera, dx: f32, dy: f32) {
     let k = PAN_STEP * view_height(cam);
-    let right = cam.right_direction();
+    let right = cam.right_direction().normalize();
     let up = right.cross(cam.view_direction()).normalize();
     cam.translate((up * dy - right * dx) * k);
 }
@@ -245,6 +245,16 @@ mod tests {
         pan_step(&mut c, 1.0, 0.0);
         assert!((c.target().magnitude() - h * PAN_STEP).abs() < 1e-4, "moved {}", c.target().magnitude());
         assert!(c.target().x < 0.0, "as a drag right, the view goes left");
+        // a camera whose up isn't square to the view (iso, Z up): still a
+        // tenth, sideways and up
+        let iso = iso_dir(Vec3::unit_z()) * 10.0;
+        for (dx, dy) in [(1.0, 0.0), (0.0, 1.0)] {
+            c.set_view(iso, Vec3::zero(), Vec3::unit_z());
+            let h = view_height(&c);
+            pan_step(&mut c, dx, dy);
+            let moved = c.target().magnitude();
+            assert!((moved - h * PAN_STEP).abs() < 1e-4, "({dx}, {dy}) moved {moved}, not {}", h * PAN_STEP);
+        }
     }
 }
 

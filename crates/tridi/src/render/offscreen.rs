@@ -134,6 +134,62 @@ mod tests {
         }
     }
 
+    /// `scene` through `cam` at `size` px, background `bg`, RGBA top row first.
+    fn draw(ctx: &Context, scene: &Scene, cam: &three_d::Camera, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
+        let color = Texture2D::new_empty::<[u8; 4]>(
+            ctx,
+            size,
+            size,
+            Interpolation::Nearest,
+            Interpolation::Nearest,
+            None,
+            Wrapping::ClampToEdge,
+            Wrapping::ClampToEdge,
+        );
+        let depth = DepthTexture2D::new::<f32>(ctx, size, size, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
+        let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
+        let [r, g, b] = bg;
+        target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
+        scene.render(&target, cam, styles);
+        target.read_color::<[u8; 4]>().into_iter().flatten().collect()
+    }
+
+    // eye-dome lighting outlines points in orthographic as in perspective:
+    // a sparse grid of white points on blue, each point darkened at its edges
+    #[test]
+    fn edl_in_ortho() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let points: Vec<[f32; 3]> = (0..40_u16)
+            .flat_map(|row| (0..40_u16).map(move |col| [f32::from(col) / 40.0 - 0.5, f32::from(row) / 40.0 - 0.5, 0.0]))
+            .collect();
+        let input = Input::Points(PointsIn {
+            points,
+            colors: None,
+            normals: None,
+            fields: vec![],
+        });
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2]).unwrap();
+        let style = Style {
+            shade: Shade::Tint,
+            tint: [1.0; 3],
+            size: 3.0,
+            ..Style::default()
+        };
+        // how dark the points' pixels went, all told: not the background's
+        let darkness = |img: &[u8]| -> u64 {
+            let (px, _) = img.as_chunks::<4>();
+            px.iter().filter(|p| p[2] < 200 || p[0] > 60).map(|p| u64::from(255 - p[0])).sum()
+        };
+        let mut cam = scene.camera(Viewport::new_at_origo(256, 256));
+        let persp = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
+        let (near, far) = (cam.z_near(), cam.z_far());
+        cam.set_orthographic_projection(2.0 * (crate::FOV.to_radians() / 2.0).tan(), near, far);
+        let ortho = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
+        assert!(persp > 1000, "perspective outlines nothing: {persp}");
+        assert!(ortho * 2 > persp, "ortho outlines {ortho}, perspective {persp}");
+    }
+
     // a field's NaN and infinite values show as its low end, not as
     // whatever the shader makes of clamp(NaN)
     #[test]

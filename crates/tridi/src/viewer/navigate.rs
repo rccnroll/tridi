@@ -53,7 +53,8 @@ pub(crate) fn navigate(cam: &mut Camera, events: &mut [Event], dpr: f32, min: f3
                 if pan {
                     // world units per logical pixel at the target's depth
                     let k = view_height(cam) * dpr / px_f32(cam.viewport().height);
-                    let right = cam.right_direction();
+                    // three-d's right is view x up, short when up isn't square to the view
+                    let right = cam.right_direction().normalize();
                     let screen_up = right.cross(cam.view_direction()).normalize();
                     cam.translate((screen_up * delta.1 - right * delta.0) * k);
                 } else if *b == MouseButton::Left {

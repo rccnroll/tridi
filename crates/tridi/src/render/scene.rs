@@ -10,6 +10,8 @@ use three_d::{
     VertexBuffer, Viewer, Viewport, Wrapping, context, degrees, vec2, vec3,
 };
 
+use three_d_asset::ProjectionType;
+
 use crate::{
     color::{field_range, range},
     render::{RenderError, RenderResult, px_f32},
@@ -77,11 +79,15 @@ uniform sampler2D colorTex;
 uniform sampler2D depthTex;
 uniform float near;
 uniform float far;
+uniform int ortho;
 uniform vec2 px;
 uniform float strength;
 in vec2 uv;
 layout (location = 0) out vec4 outColor;
+// log2 of the eye-space distance: an orthographic depth is linear, a
+// perspective one hyperbolic
 float logz(float d) {
+    if (ortho == 1) return log2(near + d * (far - near));
     float z = d * 2.0 - 1.0;
     return log2(2.0 * near * far / (far + near - z * (far - near)));
 }
@@ -477,6 +483,8 @@ impl Scene {
         e.use_depth_texture("depthTex", depth);
         e.use_uniform("near", cam.z_near());
         e.use_uniform("far", cam.z_far());
+        let ortho = matches!(cam.projection_type(), ProjectionType::Orthographic { .. });
+        e.use_uniform("ortho", i32::from(ortho));
         // sample radius ~1.5 px at 1080p, scaled with the image
         let r = (px_f32(vp.height) / 720.0).max(1.0);
         e.use_uniform("px", vec2(r / px_f32(vp.width), r / px_f32(vp.height)));
