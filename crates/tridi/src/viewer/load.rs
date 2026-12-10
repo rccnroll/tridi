@@ -16,7 +16,7 @@ use three_d::{AxisAlignedBoundingBox, Vec3};
 use three_d_asset::Geometry;
 use winit::event_loop::EventLoopProxy;
 
-use crate::{Cloud, Input, Item, LoadResult, Purpose, Theme, colorize, load, own_colors, triangles};
+use crate::{Cloud, Input, Item, LoadResult, PointsIn, Purpose, Style, Theme, auto_shade, load, own_colors, split_normals, triangles};
 
 // }}}
 
@@ -74,6 +74,9 @@ pub(crate) enum State {
 /// ready for the scene.
 pub(crate) struct Ready {
     pub(crate) input: Input,
+    /// how it's drawn by today's rule, its point size a multiple of the
+    /// window's (until the display settings take over)
+    pub(crate) style: Style,
     pub(crate) tint: Option<[f32; 3]>,
     pub(crate) count: usize,
     pub(crate) unit: &'static str,
@@ -137,7 +140,7 @@ pub(crate) fn load_all(
         match source {
             Source::File(p) => files.push((i, p)),
             Source::Cloud { cloud, .. } => {
-                let ready = ready(Item::Cloud(cloud), tint_of(i), theme);
+                let ready = ready(Item::Cloud(cloud, vec![]), tint_of(i));
                 // the event loop is gone: nobody to show it to
                 if proxy.send_event(Loaded::Part { generation, i, ready }).is_err() {
                     return;
@@ -173,7 +176,7 @@ pub(crate) fn load_all(
                     let _ = proxy.send_event(Loaded::Part {
                         generation,
                         i,
-                        ready: ready(item, tint, theme),
+                        ready: ready(item, tint),
                     });
                 });
                 // the window is gone (a STEP load says Cancelled): nobody to tell
@@ -190,27 +193,40 @@ pub(crate) fn load_all(
     }
 }
 
-/// Colors what was read; `tint` is its file's color among several files.
-fn ready(item: Item, tint: Option<[f32; 3]>, theme: &Theme) -> Ready {
+/// Makes what was read ready for the scene; `tint` is its file's color
+/// among several files.
+fn ready(item: Item, tint: Option<[f32; 3]>) -> Ready {
     match item {
-        Item::Cloud(c) => Ready {
-            bb: bbox(c.points.iter().copied().map(Vec3::from)),
-            // the legend shows the tint only if it's what the points get
-            tint: tint.filter(|_| own_colors(&c, tint).is_none()),
-            count: c.points.len(),
-            unit: "points",
-            // before `input` takes the points
-            cloud: Some(Cloud {
-                points: c.points.clone(),
-                colors: None,
-                faces: None,
-                index: c.index.clone(),
-            }),
-            input: {
-                let colors = colorize(&c, tint, theme);
-                Input::Points(c.points, colors)
-            },
-        },
+        Item::Cloud(c, fields) => {
+            let own = own_colors(&c, tint).is_some();
+            let (normals, fields) = split_normals(fields);
+            Ready {
+                bb: bbox(c.points.iter().copied().map(Vec3::from)),
+                style: Style {
+                    size: 1.0,
+                    shade: auto_shade(own, tint.is_some()),
+                    tint: tint.unwrap_or_default(),
+                    ..Style::default()
+                },
+                // the legend shows the tint only if it's what the points get
+                tint: tint.filter(|_| !own),
+                count: c.points.len(),
+                unit: "points",
+                // before `input` takes the points
+                cloud: Some(Cloud {
+                    points: c.points.clone(),
+                    colors: None,
+                    faces: None,
+                    index: c.index.clone(),
+                }),
+                input: Input::Points(PointsIn {
+                    points: c.points,
+                    colors: c.colors,
+                    normals,
+                    fields: fields.into_iter().map(|f| f.values).collect(),
+                }),
+            }
+        }
         Item::Mesh(m) => Ready {
             // ponytail: no per-file tint on meshes (1.0 didn't have one either)
             bb: bbox(m.geometries.iter().flat_map(|g| {
@@ -224,6 +240,10 @@ fn ready(item: Item, tint: Option<[f32; 3]>, theme: &Theme) -> Ready {
                     Geometry::Points(_) => vec![],
                 }
             })),
+            style: Style {
+                size: 1.0,
+                ..Style::default()
+            },
             tint: None,
             cloud: None,
             count: triangles(&m),

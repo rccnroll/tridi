@@ -7,7 +7,7 @@ use std::path::Path;
 #[cfg(test)]
 use crate::LIGHT;
 use crate::{
-    Input, Item, LoadError, Purpose, RenderError, Scene, Theme, colorize, is_gltf, load,
+    Input, Item, LoadError, PointsIn, Purpose, RenderError, Scene, Shade, Style, Theme, auto_shade, is_gltf, load, own_colors,
     render::{headless, offscreen},
     up_for,
 };
@@ -43,21 +43,31 @@ pub struct Thumbnail {
 /// in time, no axis triad.
 pub fn thumbnail(path: &Path, size: u32, theme: &Theme) -> ThumbnailResult<Thumbnail> {
     // a STEP file's solids come one by one: the thumbnail is what came in time
-    let mut inputs = vec![];
+    let (mut inputs, mut styles) = (vec![], vec![]);
     let skipped = load(path, theme.mesh, Purpose::Thumbnail, &|| false, &mut |item| {
-        inputs.push(match item {
-            Item::Cloud(c) => {
-                let colors = colorize(&c, None, theme);
-                Input::Points(c.points, colors)
+        let (input, shade) = match item {
+            // one file: its own colors, else the Z ramp; no fields nor
+            // normals, which it doesn't show, to upload
+            Item::Cloud(c, _) => {
+                let shade = auto_shade(own_colors(&c, None).is_some(), false);
+                let points = PointsIn {
+                    points: c.points,
+                    colors: c.colors,
+                    normals: None,
+                    fields: vec![],
+                };
+                (Input::Points(points), shade)
             }
-            Item::Mesh(m) => Input::Mesh(m),
-        });
+            Item::Mesh(m) => (Input::Mesh(m), Shade::Rgb),
+        };
+        inputs.push(input);
+        styles.push(Style { shade, ..Style::default() });
     })?;
     let (ctx, _keep) = headless()?;
     // no axis triad: at thumbnail size it's only noise
-    let scene = Scene::new(&ctx, inputs, false, up_for(is_gltf(path)))?;
+    let scene = Scene::new(&ctx, inputs, false, up_for(is_gltf(path)), theme.ramp)?;
     Ok(Thumbnail {
-        rgba: offscreen(&ctx, &scene, size, theme.bg),
+        rgba: offscreen(&ctx, &scene, size, theme.bg, &styles),
         skipped,
     })
 }

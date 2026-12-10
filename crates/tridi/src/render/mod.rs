@@ -17,7 +17,7 @@ mod scene;
 pub use headless::headless;
 #[cfg(feature = "thumbnail")]
 pub use offscreen::offscreen;
-pub use scene::{FOV, Input, Scene};
+pub use scene::{FOV, Input, PointsIn, Scene, Shade, Style};
 
 // }}}
 

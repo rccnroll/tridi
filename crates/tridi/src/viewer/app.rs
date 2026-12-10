@@ -34,7 +34,7 @@ use super::{
     window::{Gl, scale, viewport, with_event_loop},
 };
 use crate::{
-    Cloud, Input, LoadError, LoadResult, Theme,
+    Cloud, Input, LoadError, LoadResult, Style, Theme,
     display::{POINT_MAX, POINT_MIN, POINT_SIZE, POINT_STEP},
     is_gltf,
     pick::{self, Pick},
@@ -105,6 +105,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         err: None,
         failed: vec![],
         psize: POINT_SIZE,
+        styles: vec![],
         help: false,
         panel: false,
         panel_rows: vec![],
@@ -164,6 +165,9 @@ struct App {
     /// the files that failed, and why
     failed: Vec<(String, LoadError)>,
     psize: f32,
+    /// each layer's style by today's rule, its size a multiple of `psize`:
+    /// the wheel on its legend row sets it
+    styles: Vec<Style>,
     /// I: the legend, on from the start with several files
     legend: bool,
     /// H or ?: the keys
@@ -208,6 +212,10 @@ impl App {
                 return event_loop.exit();
             }
         };
+        // a new layer: the scene added it last
+        if to.is_none() {
+            self.styles.push(r.style);
+        }
         if let Some(f) = self.files.get_mut(i) {
             if let State::Shown { count, bb, .. } = &mut f.state {
                 *count += r.count;
@@ -368,12 +376,12 @@ impl App {
     fn pick(&mut self, at: (f32, f32)) {
         let Some(gl) = self.gl.as_ref() else { return };
         let mvp = gl.cam.projection() * gl.cam.view();
-        let (visible, sizes, psize) = (gl.scene.visible(), gl.scene.sizes(), self.psize);
+        let (visible, styles, psize) = (gl.scene.visible(), &self.styles, self.psize);
         let clouds = self.files.iter().zip(&self.clouds).enumerate().filter_map(|(i, (f, c))| {
             let State::Shown { layer, .. } = f.state else { return None };
             let c = c.as_ref().filter(|_| visible.get(layer).is_some_and(|v| *v))?;
             // a big point is picked anywhere it's drawn
-            let radius = pick::PICK_RADIUS.max(psize * sizes.get(layer).copied().unwrap_or(1.0) / 2.0);
+            let radius = pick::PICK_RADIUS.max(psize * styles.get(layer).map_or(1.0, |s| s.size) / 2.0);
             Some((i, c.points.as_slice(), radius))
         });
         let Some((file, i)) = pick::under(clouds, mvp, logical_size(&gl.window), at) else {
@@ -504,8 +512,11 @@ impl App {
         let screen = RenderTarget::screen(&gl.context, vp.width, vp.height);
         let [r, g, b] = self.theme.bg;
         screen.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
-        gl.scene.render(&screen, &gl.cam, self.psize * dpr);
-        let (visible, sizes, legend, help) = (gl.scene.visible(), gl.scene.sizes(), self.legend, self.help);
+        let size = self.psize * dpr;
+        let styles: Vec<Style> = self.styles.iter().map(|s| Style { size: size * s.size, ..*s }).collect();
+        gl.scene.render(&screen, &gl.cam, &styles);
+        let sizes: Vec<f32> = self.styles.iter().map(|s| s.size).collect();
+        let (visible, sizes, legend, help) = (gl.scene.visible(), sizes.as_slice(), self.legend, self.help);
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
         let (hover, over) = (row(&self.rows, self.cursor), row(&self.panel_rows, self.cursor));
         let (rows, panel_rows) = (&mut self.rows, &mut self.panel_rows);
@@ -589,9 +600,8 @@ impl ApplicationHandler<Loaded> for App {
                     match b {
                         Some(MouseButton::Left) => self.toggle(i),
                         Some(MouseButton::Right) => {
-                            if let Some(l) = layer(&self.files, i) {
-                                let s = gl.scene.sizes().get(l).copied().unwrap_or(1.0);
-                                gl.scene.resize(l, 1.0 / s, 0.0, f32::MAX);
+                            if let Some(s) = layer(&self.files, i).and_then(|l| self.styles.get_mut(l)) {
+                                s.size = 1.0;
                             }
                         }
                         _ => {}
@@ -641,9 +651,9 @@ impl ApplicationHandler<Loaded> for App {
                 }
                 // the wheel on a legend row sizes that file's points, not the view
                 if let Some(i) = row(&self.rows, self.cursor) {
-                    if let Some(l) = layer(&self.files, i) {
+                    if let Some(s) = layer(&self.files, i).and_then(|l| self.styles.get_mut(l)) {
                         let by = POINT_STEP.powf(y / WHEEL_NOTCH);
-                        gl.scene.resize(l, by, POINT_MIN / self.psize, POINT_MAX / self.psize);
+                        s.size = (s.size * by).clamp(POINT_MIN / self.psize, POINT_MAX / self.psize);
                     }
                     return self.request_redraw();
                 }

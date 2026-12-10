@@ -48,9 +48,9 @@ pub use tridi_step::{StepError, StepResult};
 pub use viewer::{APP_ID, KEYS, Shown, ViewError, ViewResult, Viewer, show};
 
 // for the modules: `crate::Scene`, not `crate::render::Scene`
-use color::{colorize, own_colors};
+use color::{auto_shade, own_colors, split_normals};
 use model::{Item, LoadResult, Purpose, is_gltf, load, triangles, up_for};
-use render::{FOV, Input, Scene, px_f32, quiet_stderr};
+use render::{FOV, Input, PointsIn, Scene, Shade, Style, px_f32, quiet_stderr};
 
 // }}}
 

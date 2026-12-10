@@ -1,12 +1,14 @@
-//! The coloring rules of 1.0: the file's own colors, else one tint per file
-//! when several are open, else the theme's height ramp.
+//! The coloring rules of 1.0, now picked per layer and computed by the
+//! point shader: the file's own colors, else one tint per file when several
+//! are open, else the theme's height ramp. And what the shader needs for
+//! them: a field's range, the normals out of the fields.
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::Vec3;
-use tridi_formats::Cloud;
+use std::mem;
+use tridi_formats::{Cloud, ScalarField};
 
-use crate::theme::Theme;
+use crate::Shade;
 
 // }}}
 
@@ -22,22 +24,54 @@ pub fn own_colors(c: &Cloud, tint: Option<[f32; 3]>) -> Option<&[[f32; 3]]> {
         .filter(|v| tint.is_none() || !(v.len() > 1 && v.windows(2).all(|w| w.first() == w.last())))
 }
 
-/// The file's colors if kept (see `own_colors`), else `tint` flat, else the Z ramp.
+/// Today's rule as a shade: the file's own colors if kept (`own`, see
+/// `own_colors`), else its tint among `several` files, else the Z ramp.
 #[must_use]
-pub fn colorize(c: &Cloud, tint: Option<[f32; 3]>, theme: &Theme) -> Vec<[f32; 3]> {
-    if let Some(cols) = own_colors(c, tint) {
-        return cols.to_vec();
+pub(crate) fn auto_shade(own: bool, several: bool) -> Shade {
+    match (own, several) {
+        (true, _) => Shade::Rgb,
+        (false, true) => Shade::Tint,
+        (false, false) => Shade::Axis(2),
     }
-    if let Some(t) = tint {
-        return vec![t; c.points.len()];
+}
+
+/// Where a ramp starts and how far it goes: `(lo, span)` over the finite
+/// values, span 1.0 when they're all one value or there are none, so the
+/// shader never divides by zero.
+#[must_use]
+pub(crate) fn field_range(v: &[f32]) -> (f32, f32) {
+    range(v.iter().copied())
+}
+
+/// `field_range` over any values: a cloud's coordinates along one axis too.
+pub(crate) fn range(v: impl Iterator<Item = f32>) -> (f32, f32) {
+    let (lo, hi) = v
+        .filter(|x| x.is_finite())
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    match (lo.is_finite(), hi > lo) {
+        (false, _) => (0.0, 1.0),
+        (true, true) => (lo, hi - lo),
+        (true, false) => (lo, 1.0),
     }
-    let (lo, hi) = c
-        .points
-        .iter()
-        .fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[2]), hi.max(p[2])));
-    let span = if hi > lo { hi - lo } else { 1.0 };
-    let [a, b] = theme.ramp.map(Vec3::from);
-    c.points.iter().map(|&p| (a + (b - a) * ((p[2] - lo) / span)).into()).collect()
+}
+
+/// The file's normals, taken out of its fields: `normal_x/y/z` (PCL) or
+/// `nx/ny/nz` (`Open3D`), all three or none. They color the normals mode and
+/// aren't a ramp on their own.
+#[must_use]
+pub(crate) fn split_normals(fields: Vec<ScalarField>) -> (Option<Vec<[f32; 3]>>, Vec<ScalarField>) {
+    for names in [["normal_x", "normal_y", "normal_z"], ["nx", "ny", "nz"]] {
+        if !names.iter().all(|n| fields.iter().any(|f| f.name == *n)) {
+            continue;
+        }
+        let (mut normal, rest): (Vec<_>, Vec<_>) = fields.into_iter().partition(|f| names.contains(&f.name.as_str()));
+        let [x, y, z] = names.map(|n| {
+            let f = normal.iter_mut().find(|f| f.name == n);
+            f.map(|f| mem::take(&mut f.values)).unwrap_or_default()
+        });
+        return (Some(x.into_iter().zip(y).zip(z).map(|((x, y), z)| [x, y, z]).collect()), rest);
+    }
+    (None, fields)
 }
 
 // }}}
@@ -48,40 +82,11 @@ pub fn colorize(c: &Cloud, tint: Option<[f32; 3]>, theme: &Theme) -> Vec<[f32; 3
 mod tests {
     use super::*;
     use crate::{
-        test_support::{ascii_pcd, close, tmp},
+        test_support::{close, tmp},
         theme::LIGHT,
     };
     use std::path::Path;
-    use tridi_formats::load_cloud;
-
-    // 1. a single file, no colors -> height ramp, bottom to top
-    #[test]
-    fn ramp_bottom_to_top() {
-        let pts: Vec<[f32; 3]> = (0..500_u16).map(|i| [0.3, 0.7, f32::from(i) / 50.0]).collect();
-        let c = load_cloud(&tmp("plain.pcd", &ascii_pcd(&pts))).unwrap();
-        assert_eq!(c.points.len(), 500);
-        let col = colorize(&c, None, &LIGHT);
-        assert!(
-            close(col[0], LIGHT.ramp[0]) && close(col[499], LIGHT.ramp[1]),
-            "{:?} {:?}",
-            col[0],
-            col[499]
-        );
-    }
-
-    // 3. several files -> a different flat tint for each
-    #[test]
-    fn one_tint_per_file() {
-        let mut t = LIGHT.palette.to_vec();
-        t.dedup();
-        assert_eq!(t.len(), LIGHT.palette.len(), "two files would get the same color");
-        let c = load_cloud(&tmp("multi.pcd", &ascii_pcd(&[[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]))).unwrap();
-        assert!(
-            colorize(&c, Some(LIGHT.palette[1]), &LIGHT)
-                .iter()
-                .all(|&v| close(v, LIGHT.palette[1]))
-        );
-    }
+    use tridi_formats::{load_cloud, parse_cloud_with_fields};
 
     // 4. colors already present -> untouched, even when a tint is requested
     //    (fixtures written by Open3D: rgb as U4, one ascii and one binary_compressed)
@@ -94,7 +99,7 @@ mod tests {
                 close(c.points[1], [0.5, -1.0, 0.1]) && close(c.points[39], [19.5, -39.0, 152.1]),
                 "{f}"
             );
-            let col = colorize(&c, Some(LIGHT.palette[0]), &LIGHT);
+            let col = own_colors(&c, Some(LIGHT.palette[0])).unwrap();
             assert!(
                 close(col[0], [0.0, 1.0, 0.2]) && close(col[39], [1.0, 0.0, 0.2]),
                 "{f}: {:?}",
@@ -108,21 +113,54 @@ mod tests {
     #[test]
     fn single_color_tinted_only_with_several_files() {
         let grey = load_cloud(&tmp("grey.xyzrgb", b"0 0 0 0.5 0.5 0.5\n0 0 1 0.5 0.5 0.5\n")).unwrap();
-        assert!(colorize(&grey, None, &LIGHT).iter().all(|&v| close(v, [0.5; 3])));
-        assert!(
-            colorize(&grey, Some(LIGHT.palette[2]), &LIGHT)
-                .iter()
-                .all(|&v| close(v, LIGHT.palette[2]))
-        );
+        assert!(own_colors(&grey, None).unwrap().iter().all(|&v| close(v, [0.5; 3])));
+        assert!(own_colors(&grey, Some(LIGHT.palette[2])).is_none());
         let two = load_cloud(&tmp("two.xyzrgb", b"0 0 0 0.5 0.5 0.5\n0 0 1 0.1 0.5 0.5\n")).unwrap();
-        assert!(close(colorize(&two, Some(LIGHT.palette[2]), &LIGHT)[1], [0.1, 0.5, 0.5]));
+        assert!(close(own_colors(&two, Some(LIGHT.palette[2])).unwrap()[1], [0.1, 0.5, 0.5]));
     }
 
-    // 5. flat cloud -> no division by zero
     #[test]
-    fn flat_cloud() {
-        let c = load_cloud(&tmp("flat.pcd", &ascii_pcd(&[[0.0; 3]; 10]))).unwrap();
-        assert!(colorize(&c, None, &LIGHT).iter().all(|v| v.iter().all(|x| x.is_finite())));
+    fn range_of_constant_and_nan_field() {
+        assert_eq!(field_range(&[2.0, 2.0, f32::NAN]), (2.0, 1.0));
+        assert_eq!(field_range(&[]), (0.0, 1.0));
+        assert_eq!(field_range(&[1.0, 3.0]), (1.0, 2.0));
+    }
+
+    /// The scalar fields of an ascii PCD with one point and these columns.
+    fn fields(names: &[&str]) -> Vec<ScalarField> {
+        let cols = names.join(" ");
+        let ones = vec!["4"; names.len()].join(" ");
+        let types = vec!["F"; names.len()].join(" ");
+        let counts = vec!["1"; names.len()].join(" ");
+        let vals: Vec<String> = (0..names.len()).map(|i| i.to_string()).collect();
+        let pcd = format!(
+            "VERSION 0.7\nFIELDS x y z {cols}\nSIZE 4 4 4 {ones}\nTYPE F F F {types}\nCOUNT 1 1 1 {counts}\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n0 0 0 {}\n",
+            vals.join(" ")
+        );
+        parse_cloud_with_fields(pcd.as_bytes(), "pcd").unwrap().1
+    }
+
+    #[test]
+    fn normals_taken_out_of_fields() {
+        let (n, rest) = split_normals(fields(&["nx", "ny", "nz", "intensity"]));
+        assert_eq!(n, Some(vec![[0.0, 1.0, 2.0]]));
+        assert_eq!(rest.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["intensity"]);
+        let (n, rest) = split_normals(fields(&["curvature", "normal_x", "normal_y", "normal_z"]));
+        assert_eq!(n, Some(vec![[1.0, 2.0, 3.0]]));
+        assert_eq!(rest.len(), 1);
+        // a normal missing a coordinate isn't one: the fields stay as they are
+        let some = fields(&["nx", "ny", "intensity"]);
+        let (n, rest) = split_normals(some.clone());
+        assert_eq!((n, rest), (None, some));
+    }
+
+    // today's rule: own colors, else a tint among several files, else the Z ramp
+    #[test]
+    fn auto_is_todays_rule() {
+        assert_eq!(auto_shade(true, true), Shade::Rgb);
+        assert_eq!(auto_shade(true, false), Shade::Rgb);
+        assert_eq!(auto_shade(false, true), Shade::Tint);
+        assert_eq!(auto_shade(false, false), Shade::Axis(2));
     }
 }
 

@@ -7,7 +7,7 @@
 use std::{panic, path::Path};
 use three_d::{CpuMaterial, CpuModel, Mat4, Srgba, Vec3};
 use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io};
-use tridi_formats::{Cloud, FormatError, load_cloud};
+use tridi_formats::{Cloud, FormatError, ScalarField, load_cloud_with_fields};
 
 #[cfg(feature = "step")]
 use tridi_step::{StepError, StepMesh};
@@ -60,9 +60,10 @@ pub(crate) enum Purpose {
 
 // =========================================== Item ============================================ {{{
 
-/// A file read: a cloud to color, or a mesh ready for the GPU.
+/// A file read: a cloud to color, with its scalar fields, or a mesh ready
+/// for the GPU.
 pub enum Item {
-    Cloud(Cloud),
+    Cloud(Cloud, Vec<ScalarField>),
     Mesh(CpuModel),
 }
 
@@ -92,9 +93,9 @@ pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bo
             return Err(LoadError::Unsupported { ext });
         }
         _ => {
-            let c = load_cloud(path)?;
+            let (c, fields) = load_cloud_with_fields(path)?;
             if c.faces.is_none() {
-                part(Item::Cloud(c));
+                part(Item::Cloud(c, fields));
                 return Ok(0);
             }
             from_faces(c)
@@ -258,7 +259,7 @@ mod tests {
     fn tris(item: Item) -> Option<usize> {
         match item {
             Item::Mesh(m) => Some(triangles(&m)),
-            Item::Cloud(_) => None,
+            Item::Cloud(..) => None,
         }
     }
 

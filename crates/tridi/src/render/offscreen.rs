@@ -4,16 +4,17 @@
 
 use three_d::{ClearState, Context, DepthTexture2D, Interpolation, RenderTarget, Texture2D, Viewport, Wrapping};
 
-use crate::render::{Scene, px_f32};
+use crate::render::{Scene, Style, px_f32};
 
 // }}}
 
 // ========================================= Offscreen ========================================= {{{
 
-/// Renders `scene` to a size×size RGBA image, top row first. Drawn at twice
-/// the size and averaged down 2×2: anti-aliasing for points too, which MSAA
-/// doesn't smooth.
-pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3]) -> Vec<u8> {
+/// Renders `scene` to a size×size RGBA image, top row first, layer i with
+/// `styles[i]` but for the point size, which is the thumbnail's. Drawn at
+/// twice the size and averaged down 2×2: anti-aliasing for points too,
+/// which MSAA doesn't smooth.
+pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
     let big = size.saturating_mul(2);
     let color = Texture2D::new_empty::<[u8; 4]>(
         ctx,
@@ -32,7 +33,9 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3]) -> Vec<u
     target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
     // points 2 px wide in the final image: at 1 px sparse scans show the gaps
     // between points, and eye-dome lighting outlines each one
-    scene.render(&target, &cam, (px_f32(big) / 128.0).max(2.0));
+    let psize = (px_f32(big) / 128.0).max(2.0);
+    let styles: Vec<Style> = styles.iter().map(|s| Style { size: psize, ..*s }).collect();
+    scene.render(&target, &cam, &styles);
     // three-d's read_color already returns the top row first: no flip
     let pixels = target.read_color::<[u8; 4]>();
     let row = usize::try_from(big).unwrap_or(usize::MAX);
@@ -58,7 +61,7 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3]) -> Vec<u
 mod tests {
     use super::*;
     use crate::{
-        render::{Input, headless},
+        render::{Input, PointsIn, Shade, Style, headless},
         test_support::llvmpipe,
     };
     use three_d::Vec3;
@@ -74,13 +77,61 @@ mod tests {
             .collect();
         pts.extend((0..20_u16).map(|i| [0.0, 0.0, f32::from(i) / 20.0]));
         let cols = vec![[0.0; 3]; pts.len()];
-        let scene = Scene::new(&ctx, vec![Input::Points(pts, cols)], false, Vec3::unit_z()).unwrap();
-        let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0]);
+        let input = Input::Points(PointsIn {
+            points: pts,
+            colors: Some(cols),
+            normals: None,
+            fields: vec![],
+        });
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[0.0; 3]; 2]).unwrap();
+        let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[Style::default()]);
         assert_eq!(img.len(), 64 * 64 * 4);
         let dark = |rows: &[u8]| rows.chunks(4).filter(|p| p[0] < 128).count();
         let (top, bottom) = img.split_at(64 * 32 * 4);
         assert!(dark(top) > 50, "only {} dark pixels on top", dark(top));
         assert!(dark(top) > dark(bottom), "upside down: top {} bottom {}", dark(top), dark(bottom));
+    }
+
+    // one layer, each shade gives the color it should at the center: a
+    // square of points on z = 0, normals up, a field 0..1 along x
+    #[test]
+    fn shades_on_llvmpipe() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let points: Vec<[f32; 3]> = (0..200_u16)
+            .flat_map(|row| (0..200_u16).map(move |col| [f32::from(col) / 200.0 - 0.5, f32::from(row) / 200.0 - 0.5, 0.0]))
+            .collect();
+        let n = points.len();
+        let field = points.iter().map(|p| p[0] + 0.5).collect();
+        let input = Input::Points(PointsIn {
+            points,
+            colors: Some(vec![[0.0, 1.0, 0.0]; n]),
+            normals: Some(vec![[0.0, 0.0, 1.0]; n]),
+            fields: vec![field],
+        });
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]).unwrap();
+        let center = |shade, tint| {
+            let style = Style {
+                shade,
+                tint,
+                ..Style::default()
+            };
+            let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style]);
+            let i = (32 * 64 + 32) * 4;
+            [img[i], img[i + 1], img[i + 2]].map(i32::from)
+        };
+        let [r, g, b] = center(Shade::Tint, [1.0, 0.0, 0.0]);
+        assert!(r > 180 && g < 30 && b < 30, "tint: {r} {g} {b}");
+        let [r, g, b] = center(Shade::Rgb, [1.0, 0.0, 0.0]);
+        assert!(g > 180 && r < 30 && b < 30, "rgb: {r} {g} {b}");
+        // (0.5, 0.5, 1.0), darkened a little by the eye-dome lighting
+        let [r, g, b] = center(Shade::Normals, [0.0; 3]);
+        assert!(b > 180 && (r - g).abs() < 8 && (b - 2 * r).abs() < 16, "normals: {r} {g} {b}");
+        // halfway along x: halfway between the ramp's ends, red and blue
+        for shade in [Shade::Field(0), Shade::Axis(0)] {
+            let [r, g, b] = center(shade, [0.0; 3]);
+            assert!(r > 90 && b > 90 && (r - b).abs() < 24 && g < 30, "{shade:?}: {r} {g} {b}");
+        }
     }
 }
 

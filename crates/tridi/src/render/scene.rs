@@ -10,22 +10,48 @@ use three_d::{
     VertexBuffer, Viewer, Viewport, Wrapping, context, degrees, vec2, vec3,
 };
 
-use crate::render::{RenderError, RenderResult, px_f32};
+use crate::{
+    color::{field_range, range},
+    render::{RenderError, RenderResult, px_f32},
+};
 
 // }}}
 
 // ========================================= Constants ========================================= {{{
 
+// The color is the layer's style: `mode` 0 its own colors, 1 the flat
+// `tint`, 2 the normal's direction as a normal map, 3 a ramp from `rampA` to
+// `rampB` over `lo..lo + span` of the coordinate `axis` (0..2) or, with axis
+// 3, of the attribute `scalar`. An attribute the mode doesn't read may be
+// unbound: GL gives it a constant.
 const VS: &str = "
 uniform mat4 mvp;
 uniform float psize;
+uniform int mode;
+uniform int axis;
+uniform vec3 tint;
+uniform vec3 rampA;
+uniform vec3 rampB;
+uniform float lo;
+uniform float span;
 in vec3 pos;
 in vec3 color;
+in vec3 normal;
+in float scalar;
 out vec3 col;
 void main() {
     gl_Position = mvp * vec4(pos, 1.0);
     gl_PointSize = psize;
-    col = color;
+    if (mode == 0) {
+        col = color;
+    } else if (mode == 1) {
+        col = tint;
+    } else if (mode == 2) {
+        col = normal * 0.5 + 0.5;
+    } else {
+        float s = axis == 0 ? pos.x : axis == 1 ? pos.y : axis == 2 ? pos.z : scalar;
+        col = mix(rampA, rampB, clamp((s - lo) / span, 0.0, 1.0));
+    }
 }";
 
 const FS: &str = "
@@ -80,10 +106,67 @@ pub const FOV: f32 = 45.0;
 
 // =========================================== Input =========================================== {{{
 
-/// One opened file, ready for the GPU: a colored cloud or a mesh.
+/// One opened file, ready for the GPU: a cloud or a mesh.
 pub enum Input {
-    Points(Vec<[f32; 3]>, Vec<[f32; 3]>),
+    Points(PointsIn),
     Mesh(CpuModel),
+}
+
+/// A cloud as the scene takes it: what each color mode needs, uploaded once.
+/// Colors, normals and every field run along `points`.
+pub struct PointsIn {
+    pub points: Vec<[f32; 3]>,
+    pub colors: Option<Vec<[f32; 3]>>,
+    pub normals: Option<Vec<[f32; 3]>>,
+    pub fields: Vec<Vec<f32>>,
+}
+
+// }}}
+
+// =========================================== Style =========================================== {{{
+
+/// Where a layer's color comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    not(all(test, feature = "thumbnail")),
+    expect(dead_code, reason = "the display settings pick normals and fields from the next task")
+)]
+pub enum Shade {
+    /// the file's own colors (a mesh: its own colors or material)
+    Rgb,
+    /// one flat color, `Style::tint`
+    Tint,
+    /// the normal's direction, x y z as r g b
+    Normals,
+    /// the theme's ramp along an axis, 0 x, 1 y, 2 z
+    Axis(usize),
+    /// the theme's ramp over a field: its index in `PointsIn::fields`
+    Field(usize),
+}
+
+/// How a layer is drawn this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Style {
+    /// point size, physical pixels
+    pub size: f32,
+    pub shade: Shade,
+    pub tint: [f32; 3],
+    pub wire: bool,
+    pub flat: bool,
+    pub cull: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            size: 2.0,
+            shade: Shade::Rgb,
+            tint: [0.0; 3],
+            wire: false,
+            flat: false,
+            cull: false,
+        }
+    }
 }
 
 // }}}
@@ -102,8 +185,8 @@ pub struct Scene {
     edl_targets: RefCell<Option<(u32, u32, Texture2D, DepthTexture2D)>>,
     layers: Vec<Layer>,
     visible: Vec<bool>,
-    /// each layer's point size, times the one `render` gets
-    sizes: Vec<f32>,
+    /// the theme's ramp, low end to high
+    ramp: [Vec3; 2],
     /// the triad, when asked for: remade as layers come in
     with_axes: bool,
     axes: Option<(VertexBuffer<Vec3>, VertexBuffer<Vec3>)>,
@@ -115,7 +198,7 @@ pub struct Scene {
 impl Scene {
     /// With `axes`, the triad sits at the min corner of the bbox (size 20% of
     /// the largest extent, like 1.0).
-    pub fn new(ctx: &Context, inputs: Vec<Input>, axes: bool, up: Vec3) -> RenderResult<Scene> {
+    pub fn new(ctx: &Context, inputs: Vec<Input>, axes: bool, up: Vec3, ramp: [[f32; 3]; 2]) -> RenderResult<Scene> {
         // SAFETY: a state flag on the context the caller made current
         unsafe { ctx.enable(context::PROGRAM_POINT_SIZE) };
         let mut scene = Scene {
@@ -132,7 +215,7 @@ impl Scene {
             edl_tri: VertexBuffer::new_with_data(ctx, &[vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(0.0, 2.0)]),
             layers: vec![],
             visible: vec![],
-            sizes: vec![],
+            ramp: ramp.map(Vec3::from),
             with_axes: axes,
             axes: None,
             bb: AxisAlignedBoundingBox::EMPTY,
@@ -147,23 +230,39 @@ impl Scene {
     /// Adds a file's layer, visible; returns its index for `toggle`.
     pub fn add(&mut self, input: Input) -> RenderResult<usize> {
         let layer = match input {
-            Input::Points(p, c) => {
+            Input::Points(input) => {
                 let ctx = &self.ctx;
-                let p: Vec<Vec3> = p.into_iter().map(Vec3::from).collect();
-                let c: Vec<Vec3> = c.into_iter().map(Vec3::from).collect();
+                let count = input.points.len();
+                let n = i32::try_from(count).map_err(|_err| RenderError::TooManyPoints { count })?;
+                let axes = [0, 1, 2].map(|a| range(input.points.iter().filter_map(|p| p.get(a).copied())));
+                let p: Vec<Vec3> = input.points.into_iter().map(Vec3::from).collect();
                 self.bb.expand(&p);
-                let n = i32::try_from(p.len()).map_err(|_err| RenderError::TooManyPoints { count: p.len() })?;
-                Layer::Points {
+                // a column shorter than the points would have GL read past its end
+                let vec3s = |v: Option<Vec<[f32; 3]>>| {
+                    let v = v.filter(|v| v.len() == count)?;
+                    Some(VertexBuffer::new_with_data(ctx, &v.into_iter().map(Vec3::from).collect::<Vec<_>>()))
+                };
+                // a short field stays in its place, so `Shade::Field` keeps its index
+                let fields = input.fields.into_iter().map(|f| {
+                    let f = Some(f).filter(|f| f.len() == count)?;
+                    Some(Field {
+                        values: VertexBuffer::new_with_data(ctx, &f),
+                        range: field_range(&f),
+                    })
+                });
+                Layer::Points(Points {
                     pos: VertexBuffer::new_with_data(ctx, &p),
-                    col: VertexBuffer::new_with_data(ctx, &c),
+                    color: vec3s(input.colors),
+                    normal: vec3s(input.normals),
+                    fields: fields.collect(),
+                    axes,
                     n,
-                }
+                })
             }
-            Input::Mesh(m) => Layer::Mesh(vec![self.model(&m)?]),
+            Input::Mesh(m) => Layer::Mesh(RefCell::new(vec![self.model(&m)?])),
         };
         self.layers.push(layer);
         self.visible.push(true);
-        self.sizes.push(1.0);
         self.place_axes();
         Ok(self.layers.len() - 1)
     }
@@ -173,19 +272,21 @@ impl Scene {
     pub fn add_to(&mut self, i: usize, m: &CpuModel) -> RenderResult<()> {
         let model = self.model(m)?;
         if let Some(Layer::Mesh(models)) = self.layers.get_mut(i) {
-            models.push(model);
+            models.get_mut().push(model);
             self.place_axes();
         }
         Ok(())
     }
 
-    /// The mesh on the GPU, the bbox grown to hold it.
-    fn model(&mut self, m: &CpuModel) -> RenderResult<Model<PhysicalMaterial>> {
+    /// The mesh on the GPU, the bbox grown to hold it, and its parts' own
+    /// albedo, which a tint replaces only while it's on.
+    fn model(&mut self, m: &CpuModel) -> RenderResult<(Model<PhysicalMaterial>, Vec<Srgba>)> {
         let model = Model::<PhysicalMaterial>::new(&self.ctx, m).map_err(RenderError::Mesh)?;
         for part in model.iter() {
             self.bb.expand_with_aabb(part.aabb());
         }
-        Ok(model)
+        let albedo = model.iter().map(|part| part.material.albedo).collect();
+        Ok((model, albedo))
     }
 
     /// The triad at the bbox's min corner, if asked for.
@@ -218,19 +319,6 @@ impl Scene {
         let v = self.visible.get_mut(i)?;
         *v = !*v;
         Some(*v)
-    }
-
-    /// Multiplies layer `i`'s point size by `by`, within `min..=max`;
-    /// returns the new one, None if there's no such layer.
-    pub fn resize(&mut self, i: usize, by: f32, min: f32, max: f32) -> Option<f32> {
-        let s = self.sizes.get_mut(i)?;
-        *s = (*s * by).clamp(min, max);
-        Some(*s)
-    }
-
-    /// Each layer's point size, times the one `render` gets, in file order.
-    pub fn sizes(&self) -> &[f32] {
-        &self.sizes
     }
 
     /// Which layers are on, in file order.
@@ -272,7 +360,23 @@ impl Scene {
         )
     }
 
-    pub fn render(&self, target: &RenderTarget, cam: &Camera, psize: f32) {
+    /// Draws the shown layers, layer i with `styles[i]` (the default style
+    /// past the end), and the triad.
+    pub fn render(&self, target: &RenderTarget, cam: &Camera, styles: &[Style]) {
+        let style = |i: usize| styles.get(i).copied().unwrap_or_default();
+        // a mesh's tint is its albedo for as long as it's asked for
+        for (i, l) in self.shown() {
+            if let Layer::Mesh(models) = l {
+                let s = style(i);
+                let [r, g, b] = s.tint;
+                let tint = (s.shade == Shade::Tint).then(|| Srgba::from([r, g, b, 1.0]));
+                for (model, albedo) in models.borrow_mut().iter_mut() {
+                    for (part, own) in model.iter_mut().zip(albedo.iter()) {
+                        part.material.albedo = tint.unwrap_or(*own);
+                    }
+                }
+            }
+        }
         // headlight from above-left of the camera: faces turned different ways
         // get different shades (white parts would read flat with the light
         // straight from the eye), and nothing facing us is ever in the dark
@@ -280,93 +384,105 @@ impl Scene {
         let ambient = AmbientLight::new(ctx, 0.35, Srgba::WHITE);
         let (view, up) = (cam.view_direction(), cam.up());
         let key = DirectionalLight::new(ctx, 1.6, Srgba::WHITE, view - up * 0.5 + view.cross(up) * 0.35);
-        let shown = || self.layers.iter().zip(&self.visible).filter(|(_, v)| **v).map(|(l, _)| l);
-        let meshes = shown().flat_map(|l| match l {
-            Layer::Mesh(m) => m.as_slice(),
-            Layer::Points { .. } => &[],
-        });
-        target.render(cam, meshes.flat_map(IntoIterator::into_iter), &[&ambient, &key]);
-        let p = &self.program;
-        p.use_uniform("mvp", cam.projection() * cam.view());
-        p.use_uniform("psize", psize);
-        // three-d's Program only draws triangles: points and lines go straight to GL
-        let draw = |pos: &VertexBuffer<Vec3>, col: &VertexBuffer<Vec3>, mode: u32, n: i32| {
-            p.use_vertex_attribute("pos", pos);
-            p.use_vertex_attribute("color", col);
-            // SAFETY: the buffers bound just above hold n vertices
-            p.draw_with(RenderStates::default(), cam.viewport(), || unsafe {
-                ctx.draw_arrays(mode, 0, n);
-            });
-        };
-        let has_points = shown().any(|l| matches!(l, Layer::Points { .. }));
-        if has_points {
-            let vp = cam.viewport();
-            let mut cache = self.edl_targets.borrow_mut();
-            if !matches!(&*cache, Some((w, h, ..)) if *w == vp.width && *h == vp.height) {
-                *cache = None;
-            }
-            let (_, _, color, depth) = cache.get_or_insert_with(|| {
-                let color = Texture2D::new_empty::<[u8; 4]>(
-                    ctx,
-                    vp.width,
-                    vp.height,
-                    Interpolation::Nearest,
-                    Interpolation::Nearest,
-                    None,
-                    Wrapping::ClampToEdge,
-                    Wrapping::ClampToEdge,
-                );
-                let depth = DepthTexture2D::new::<f32>(ctx, vp.width, vp.height, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
-                (vp.width, vp.height, color, depth)
-            });
-            // the points' camera draws at the origin of their own textures
-            let mut own = cam.clone();
-            own.set_viewport(Viewport::new_at_origo(vp.width, vp.height));
-            let Ok(_) = RenderTarget::new(color.as_color_target(None), depth.as_depth_target())
-                .clear(ClearState::color_and_depth(0.0, 0.0, 0.0, 0.0, 1.0))
-                .write::<Infallible>(|| {
-                    p.use_uniform("mvp", own.projection() * own.view());
-                    let sized = self.layers.iter().zip(&self.visible).zip(&self.sizes);
-                    for ((l, _), s) in sized.filter(|((_, v), _)| **v) {
-                        if let Layer::Points { pos, col, n } = l {
-                            p.use_uniform("psize", psize * s);
-                            p.use_vertex_attribute("pos", pos);
-                            p.use_vertex_attribute("color", col);
-                            // SAFETY: the buffers bound just above hold n vertices
-                            p.draw_with(RenderStates::default(), own.viewport(), || unsafe {
-                                ctx.draw_arrays(context::POINTS, 0, *n);
-                            });
-                        }
-                    }
-                    Ok(())
+        let meshes: Vec<_> = self
+            .shown()
+            .filter_map(|(_, l)| match l {
+                Layer::Mesh(m) => Some(m.borrow()),
+                Layer::Points(_) => None,
+            })
+            .collect();
+        let parts = meshes.iter().flat_map(|m| m.iter()).flat_map(|(model, _)| model.into_iter());
+        target.render(cam, parts, &[&ambient, &key]);
+        if self.shown().any(|(_, l)| matches!(l, Layer::Points(_))) {
+            self.render_points(target, cam, &style);
+        }
+        let prog = &self.program;
+        let Ok(_) = target.write::<Infallible>(|| {
+            if let Some((pos, col)) = &self.axes {
+                prog.use_uniform("mvp", cam.projection() * cam.view());
+                prog.use_uniform("mode", 0_i32);
+                prog.use_vertex_attribute("pos", pos);
+                prog.use_vertex_attribute("color", col);
+                // three-d's Program only draws triangles: lines go straight to GL
+                // SAFETY: the buffers bound just above hold the triad's 6 vertices
+                prog.draw_with(RenderStates::default(), cam.viewport(), || unsafe {
+                    ctx.draw_arrays(context::LINES, 0, 6);
                 });
-            let e = &self.edl;
-            e.use_texture("colorTex", color);
-            e.use_depth_texture("depthTex", depth);
-            e.use_uniform("near", cam.z_near());
-            e.use_uniform("far", cam.z_far());
-            // sample radius ~1.5 px at 1080p, scaled with the image
-            let r = (px_f32(vp.height) / 720.0).max(1.0);
-            e.use_uniform("px", vec2(r / px_f32(vp.width), r / px_f32(vp.height)));
-            e.use_uniform("strength", 6.0_f32);
-            e.use_vertex_attribute("corner", &self.edl_tri);
-            let Ok(_) = target.write::<Infallible>(|| {
-                e.draw_arrays(
-                    RenderStates {
-                        depth_test: DepthTest::LessOrEqual,
-                        ..Default::default()
-                    },
-                    vp,
-                    3,
-                );
+            }
+            Ok(())
+        });
+    }
+
+    /// The shown layers and their index.
+    fn shown(&self) -> impl Iterator<Item = (usize, &Layer)> {
+        self.layers
+            .iter()
+            .zip(&self.visible)
+            .enumerate()
+            .filter(|(_, (_, v))| **v)
+            .map(|(i, (l, _))| (i, l))
+    }
+
+    /// The shown clouds into their own color and depth textures, then onto
+    /// `target` with eye-dome lighting.
+    fn render_points(&self, target: &RenderTarget, cam: &Camera, style: &dyn Fn(usize) -> Style) {
+        let ctx = &self.ctx;
+        let vp = cam.viewport();
+        let mut cache = self.edl_targets.borrow_mut();
+        if !matches!(&*cache, Some((w, h, ..)) if *w == vp.width && *h == vp.height) {
+            *cache = None;
+        }
+        let (_, _, color, depth) = cache.get_or_insert_with(|| {
+            let color = Texture2D::new_empty::<[u8; 4]>(
+                ctx,
+                vp.width,
+                vp.height,
+                Interpolation::Nearest,
+                Interpolation::Nearest,
+                None,
+                Wrapping::ClampToEdge,
+                Wrapping::ClampToEdge,
+            );
+            let depth = DepthTexture2D::new::<f32>(ctx, vp.width, vp.height, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
+            (vp.width, vp.height, color, depth)
+        });
+        // the points' camera draws at the origin of their own textures
+        let mut own = cam.clone();
+        own.set_viewport(Viewport::new_at_origo(vp.width, vp.height));
+        let prog = &self.program;
+        let Ok(_) = RenderTarget::new(color.as_color_target(None), depth.as_depth_target())
+            .clear(ClearState::color_and_depth(0.0, 0.0, 0.0, 0.0, 1.0))
+            .write::<Infallible>(|| {
+                prog.use_uniform("mvp", own.projection() * own.view());
+                let [ramp_a, ramp_b] = self.ramp;
+                prog.use_uniform("rampA", ramp_a);
+                prog.use_uniform("rampB", ramp_b);
+                for (i, l) in self.shown() {
+                    if let Layer::Points(points) = l {
+                        points.draw(prog, ctx, own.viewport(), style(i));
+                    }
+                }
                 Ok(())
             });
-        }
+        let e = &self.edl;
+        e.use_texture("colorTex", color);
+        e.use_depth_texture("depthTex", depth);
+        e.use_uniform("near", cam.z_near());
+        e.use_uniform("far", cam.z_far());
+        // sample radius ~1.5 px at 1080p, scaled with the image
+        let r = (px_f32(vp.height) / 720.0).max(1.0);
+        e.use_uniform("px", vec2(r / px_f32(vp.width), r / px_f32(vp.height)));
+        e.use_uniform("strength", 6.0_f32);
+        e.use_vertex_attribute("corner", &self.edl_tri);
         let Ok(_) = target.write::<Infallible>(|| {
-            p.use_uniform("mvp", cam.projection() * cam.view());
-            if let Some((pos, col)) = &self.axes {
-                draw(pos, col, context::LINES, 6);
-            }
+            e.draw_arrays(
+                RenderStates {
+                    depth_test: DepthTest::LessOrEqual,
+                    ..Default::default()
+                },
+                vp,
+                3,
+            );
             Ok(())
         });
     }
@@ -377,13 +493,66 @@ impl Scene {
 // =========================================== Layer =========================================== {{{
 
 enum Layer {
-    Points {
-        pos: VertexBuffer<Vec3>,
-        col: VertexBuffer<Vec3>,
-        n: i32,
-    },
-    /// a file's meshes: one, or a STEP file's solids
-    Mesh(Vec<Model<PhysicalMaterial>>),
+    Points(Points),
+    /// a file's meshes: one, or a STEP file's solids, each with its parts'
+    /// own albedo; behind a cell so a tint can be set as it's drawn
+    Mesh(RefCell<Vec<(Model<PhysicalMaterial>, Vec<Srgba>)>>),
+}
+
+/// A cloud on the GPU: everything any color mode needs, uploaded once.
+struct Points {
+    pos: VertexBuffer<Vec3>,
+    color: Option<VertexBuffer<Vec3>>,
+    normal: Option<VertexBuffer<Vec3>>,
+    /// None for a field that didn't run along the points
+    fields: Vec<Option<Field>>,
+    /// the range of x, y and z, as `field_range` gives it: the axis ramps'
+    axes: [(f32, f32); 3],
+    n: i32,
+}
+
+/// A scalar field on the GPU and its range, as `field_range` gives it.
+struct Field {
+    values: VertexBuffer<f32>,
+    range: (f32, f32),
+}
+
+impl Points {
+    /// Draws the points with `style`, binding only what its shade reads.
+    /// What the layer lacks draws as the Z ramp, today's rule without colors.
+    fn draw(&self, prog: &Program, ctx: &Context, vp: Viewport, style: Style) {
+        prog.use_uniform("psize", style.size);
+        prog.use_vertex_attribute("pos", &self.pos);
+        let z_ramp = (3_i32, 2_i32, self.axes[2]);
+        let (mode, axis, (lo, span)) = match style.shade {
+            Shade::Rgb => self.color.as_ref().map_or(z_ramp, |c| {
+                prog.use_vertex_attribute("color", c);
+                (0, 0, (0.0, 1.0))
+            }),
+            Shade::Tint => (1, 0, (0.0, 1.0)),
+            Shade::Normals => self.normal.as_ref().map_or(z_ramp, |nb| {
+                prog.use_vertex_attribute("normal", nb);
+                (2, 0, (0.0, 1.0))
+            }),
+            Shade::Axis(a) => match (i32::try_from(a), self.axes.get(a)) {
+                (Ok(axis), Some(r)) => (3, axis, *r),
+                _ => z_ramp,
+            },
+            Shade::Field(f) => self.fields.get(f).and_then(Option::as_ref).map_or(z_ramp, |f| {
+                prog.use_vertex_attribute("scalar", &f.values);
+                (3, 3, f.range)
+            }),
+        };
+        prog.use_uniform("mode", mode);
+        prog.use_uniform("axis", axis);
+        prog.use_uniform("tint", Vec3::from(style.tint));
+        prog.use_uniform("lo", lo);
+        prog.use_uniform("span", span);
+        // SAFETY: the buffers bound above hold n vertices each
+        prog.draw_with(RenderStates::default(), vp, || unsafe {
+            ctx.draw_arrays(context::POINTS, 0, self.n);
+        });
+    }
 }
 
 // }}}
