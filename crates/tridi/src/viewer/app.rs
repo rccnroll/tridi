@@ -34,7 +34,9 @@ use super::{
     window::{Gl, scale, viewport, with_event_loop},
 };
 use crate::{
-    Cloud, Input, LoadError, LoadResult, Theme, is_gltf,
+    Cloud, Input, LoadError, LoadResult, Theme,
+    display::{POINT_MAX, POINT_MIN, POINT_SIZE, POINT_STEP},
+    is_gltf,
     pick::{self, Pick},
     up_for,
 };
@@ -42,15 +44,6 @@ use crate::{
 // }}}
 
 // ========================================= Constants ========================================= {{{
-
-/// Point size in logical pixels: the start, the factor of + and -, the bounds.
-const POINT_SIZE: f32 = 2.0;
-
-const POINT_STEP: f32 = 1.25;
-
-const POINT_MIN: f32 = 1.0;
-
-const POINT_MAX: f32 = 20.0;
 
 /// How long the picks panel says it copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);

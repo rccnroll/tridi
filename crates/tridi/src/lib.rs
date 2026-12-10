@@ -20,6 +20,8 @@
 // ======================================== Sub-modules ======================================== {{{
 
 mod color;
+#[expect(dead_code, reason = "used by the viewer from the next task")]
+mod display;
 mod model;
 mod pick;
 mod render;
