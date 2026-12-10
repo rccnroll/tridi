@@ -20,7 +20,6 @@
 // ======================================== Sub-modules ======================================== {{{
 
 mod color;
-#[expect(dead_code, reason = "used by the viewer from the next task")]
 mod display;
 mod model;
 mod pick;
@@ -48,7 +47,9 @@ pub use tridi_step::{StepError, StepResult};
 pub use viewer::{APP_ID, KEYS, Shown, ViewError, ViewResult, Viewer, show};
 
 // for the modules: `crate::Scene`, not `crate::render::Scene`
-use color::{auto_shade, own_colors, split_normals};
+#[cfg(feature = "thumbnail")]
+use color::auto_shade;
+use color::{auto_mode, own_colors, split_normals};
 use model::{Item, LoadResult, Purpose, is_gltf, load, triangles, up_for};
 use render::{FOV, Input, PointsIn, Scene, Shade, Style, px_f32, quiet_stderr};
 

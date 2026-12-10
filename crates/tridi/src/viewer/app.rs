@@ -30,12 +30,12 @@ use super::{
     Shown, ViewError, ViewResult, Viewer,
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate},
-    overlay::{PanelView, draw_marks, overlay, picks_panel, row},
+    overlay::{Look, PanelView, draw_marks, overlay, picks_panel, row},
     window::{Gl, scale, viewport, with_event_loop},
 };
 use crate::{
     Cloud, Input, LoadError, LoadResult, Style, Theme,
-    display::{POINT_MAX, POINT_MIN, POINT_SIZE, POINT_STEP},
+    display::{Caps, ColorMode, Display, Overrides, POINT_MAX, POINT_MIN, POINT_STEP, modes, next, settings, shade, union_modes},
     is_gltf,
     pick::{self, Pick},
     up_for,
@@ -67,7 +67,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         sources,
         theme,
         app_id,
-        mut out,
+        out,
     } = v;
     let files: Vec<File> = sources
         .iter()
@@ -76,15 +76,6 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
             state: State::Loading,
         })
         .collect();
-    if files.len() > 1 {
-        let keys: Vec<String> = files
-            .iter()
-            .enumerate()
-            .take(9)
-            .map(|(i, f)| format!("{} {}", i + 1, f.name))
-            .collect();
-        tell(&mut *out, format_args!("keys: {}", keys.join(", ")));
-    }
     let paths: Vec<String> = sources.iter().map(Source::given).collect();
     let up = up_for(sources.iter().all(|s| matches!(s, Source::File(p) if is_gltf(p))));
     let generation = Generation::next();
@@ -93,6 +84,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         pending: files.len(),
         legend: files.len() > 1,
         clouds: paths.iter().map(|_| None).collect(),
+        overrides: paths.iter().map(|_| Overrides::default()).collect(),
         paths,
         picks: vec![],
         press: None,
@@ -104,8 +96,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         gl: None,
         err: None,
         failed: vec![],
-        psize: POINT_SIZE,
-        styles: vec![],
+        display: Display::default(),
         help: false,
         panel: false,
         panel_rows: vec![],
@@ -164,10 +155,11 @@ struct App {
     err: Option<ViewError>,
     /// the files that failed, and why
     failed: Vec<(String, LoadError)>,
-    psize: f32,
-    /// each layer's style by today's rule, its size a multiple of `psize`:
-    /// the wheel on its legend row sets it
-    styles: Vec<Style>,
+    /// how every file is drawn, unless its own overrides say otherwise
+    display: Display,
+    /// each file's own settings: a display key with the mouse on its legend
+    /// row sets them, a right click on the row clears them
+    overrides: Vec<Overrides>,
     /// I: the legend, on from the start with several files
     legend: bool,
     /// H or ?: the keys
@@ -212,10 +204,6 @@ impl App {
                 return event_loop.exit();
             }
         };
-        // a new layer: the scene added it last
-        if to.is_none() {
-            self.styles.push(r.style);
-        }
         if let Some(f) = self.files.get_mut(i) {
             if let State::Shown { count, bb, .. } = &mut f.state {
                 *count += r.count;
@@ -223,6 +211,7 @@ impl App {
             } else {
                 f.state = State::Shown {
                     layer,
+                    caps: r.caps,
                     tint: r.tint,
                     count: r.count,
                     unit: r.unit,
@@ -243,6 +232,7 @@ impl App {
                 (
                     Ok(n),
                     State::Shown {
+                        caps,
                         tint,
                         count,
                         unit,
@@ -254,7 +244,13 @@ impl App {
                 ) => {
                     (*loading, *skipped) = (false, n);
                     let e = bb.max() - bb.min();
-                    let tag = tint.map_or_else(String::new, |[r, g, b]| format!("  color [{r:.2}, {g:.2}, {b:.2}]"));
+                    // the tint, when it's what the points get at the start
+                    let tag = if caps.auto == ColorMode::Tint {
+                        let [red, green, blue] = *tint;
+                        format!("  color [{red:.2}, {green:.2}, {blue:.2}]")
+                    } else {
+                        String::new()
+                    };
                     let skip = if n > 0 { format!(", {n} solids skipped") } else { String::new() };
                     tell(
                         &mut *self.out,
@@ -315,8 +311,8 @@ impl App {
                 gl.cam = gl.scene.camera(viewport(&gl.window));
                 self.moved = false;
             }
-            "+" | "=" => self.psize = f32::min(self.psize * POINT_STEP, POINT_MAX),
-            "-" => self.psize = f32::max(self.psize / POINT_STEP, POINT_MIN),
+            "+" | "=" => self.resize(POINT_STEP),
+            "-" => self.resize(1.0 / POINT_STEP),
             "q" => event_loop.exit(),
             // H is Open3D's help key, ? everyone else's
             "h" | "?" => self.help = !self.help,
@@ -326,7 +322,15 @@ impl App {
                     self.unpick(None);
                 }
             }
-            "c" if self.mods.ctrl && self.panel => self.copy(None),
+            "c" if self.mods.ctrl => {
+                if self.panel {
+                    self.copy(None);
+                }
+            }
+            "c" => {
+                let (target, caps) = (self.target(), caps(&self.files));
+                cycle(&mut self.display, &mut self.overrides, &caps, target);
+            }
             "i" => self.legend = !self.legend,
             "a" => {
                 // any on: all off; all off: all on
@@ -376,12 +380,15 @@ impl App {
     fn pick(&mut self, at: (f32, f32)) {
         let Some(gl) = self.gl.as_ref() else { return };
         let mvp = gl.cam.projection() * gl.cam.view();
-        let (visible, styles, psize) = (gl.scene.visible(), &self.styles, self.psize);
+        let visible = gl.scene.visible();
+        // sizes in logical pixels, as the cursor is
+        let styles = file_styles(&self.display, &self.overrides, &caps(&self.files), self.theme, 1.0);
         let clouds = self.files.iter().zip(&self.clouds).enumerate().filter_map(|(i, (f, c))| {
             let State::Shown { layer, .. } = f.state else { return None };
             let c = c.as_ref().filter(|_| visible.get(layer).is_some_and(|v| *v))?;
             // a big point is picked anywhere it's drawn
-            let radius = pick::PICK_RADIUS.max(psize * styles.get(layer).map_or(1.0, |s| s.size) / 2.0);
+            let size = styles.get(i).copied().flatten().map_or(0.0, |s| s.size);
+            let radius = pick::PICK_RADIUS.max(size / 2.0);
             Some((i, c.points.as_slice(), radius))
         });
         let Some((file, i)) = pick::under(clouds, mvp, logical_size(&gl.window), at) else {
@@ -489,6 +496,52 @@ impl App {
         view
     }
 
+    /// The file a display key acts on: the one whose legend row is under
+    /// the mouse; None, all files, anywhere else or with the legend hidden.
+    fn target(&self) -> Option<usize> {
+        row(&self.rows, self.cursor).filter(|_| self.legend)
+    }
+
+    /// The point size times `by`, under the mouse rule.
+    fn resize(&mut self, by: f32) {
+        let target = self.target();
+        resize(&mut self.display, &mut self.overrides, target, by);
+    }
+
+    /// Each layer's style this frame, sizes in physical pixels at `dpr`.
+    fn styles(&self, dpr: f32) -> Vec<Style> {
+        let per_file = file_styles(&self.display, &self.overrides, &caps(&self.files), self.theme, dpr);
+        let mut styles = vec![];
+        for (f, s) in self.files.iter().zip(per_file) {
+            if let (State::Shown { layer, .. }, Some(s)) = (&f.state, s) {
+                if styles.len() <= *layer {
+                    styles.resize(*layer + 1, Style::default());
+                }
+                if let Some(slot) = styles.get_mut(*layer) {
+                    *slot = s;
+                }
+            }
+        }
+        styles
+    }
+
+    /// What each file's legend row says of how it's drawn.
+    fn looks(&self) -> Vec<Option<Look>> {
+        let all = &self.display;
+        (self.files.iter().zip(&self.overrides))
+            .map(|(f, o)| {
+                let State::Shown { caps, tint, .. } = &f.state else { return None };
+                let s = settings(all, o, caps, *tint);
+                let wanted = o.color.as_ref().unwrap_or(&all.color);
+                Some(Look {
+                    swatch: (s.color == ColorMode::Tint).then_some(s.tint),
+                    scale: s.size / all.size,
+                    mode: (*wanted != ColorMode::Auto && s.color == *wanted).then_some(s.color),
+                })
+            })
+            .collect()
+    }
+
     fn request_redraw(&self) {
         if let Some(gl) = &self.gl {
             gl.window.request_redraw();
@@ -505,23 +558,24 @@ impl App {
             event_loop.set_control_flow(ControlFlow::WaitUntil(*t + COPIED_FOR));
         }
         let status = self.copied.as_ref().map(|(_, s)| s.as_str());
+        let looks = self.looks();
+        let Some(dpr) = self.gl.as_ref().map(|gl| scale(&gl.window)) else {
+            return;
+        };
+        let styles = self.styles(dpr);
         let Some(gl) = self.gl.as_mut() else { return };
-        let dpr = scale(&gl.window);
         let vp = viewport(&gl.window);
         gl.cam.set_viewport(vp);
         let screen = RenderTarget::screen(&gl.context, vp.width, vp.height);
         let [r, g, b] = self.theme.bg;
         screen.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
-        let size = self.psize * dpr;
-        let styles: Vec<Style> = self.styles.iter().map(|s| Style { size: size * s.size, ..*s }).collect();
         gl.scene.render(&screen, &gl.cam, &styles);
-        let sizes: Vec<f32> = self.styles.iter().map(|s| s.size).collect();
-        let (visible, sizes, legend, help) = (gl.scene.visible(), sizes.as_slice(), self.legend, self.help);
+        let (visible, legend, help) = (gl.scene.visible(), self.legend, self.help);
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
         let (hover, over) = (row(&self.rows, self.cursor), row(&self.panel_rows, self.cursor));
         let (rows, panel_rows) = (&mut self.rows, &mut self.panel_rows);
         gl.gui.update(&mut [], ms, vp, dpr, |ui| {
-            *rows = overlay(ui, &self.files, visible, sizes, hover, legend, help);
+            *rows = overlay(ui, &self.files, visible, &looks, hover, legend, help);
             *panel_rows = picks_panel(ui, &lines, over, status);
             draw_marks(ui, &marks, over);
         });
@@ -560,7 +614,7 @@ impl ApplicationHandler<Loaded> for App {
             return;
         }
         match event {
-            Loaded::Part { i, ready, .. } => self.part(event_loop, i, ready),
+            Loaded::Part { i, ready, .. } => self.part(event_loop, i, *ready),
             Loaded::Done { i, result, .. } => self.done(event_loop, i, result),
         }
     }
@@ -594,16 +648,12 @@ impl ApplicationHandler<Loaded> for App {
                     self.panel_click(b, n);
                     return self.request_redraw();
                 }
-                // on a legend row, left turns its file off or on, right puts its points
-                // back to the others' size; neither moves the view
+                // on a legend row, left turns its file off or on, right brings it
+                // back to the all-files settings; neither moves the view
                 if let Some(i) = row(&self.rows, self.cursor).filter(|_| pressed) {
                     match b {
                         Some(MouseButton::Left) => self.toggle(i),
-                        Some(MouseButton::Right) => {
-                            if let Some(s) = layer(&self.files, i).and_then(|l| self.styles.get_mut(l)) {
-                                s.size = 1.0;
-                            }
-                        }
+                        Some(MouseButton::Right) => reset(&mut self.overrides, i),
                         _ => {}
                     }
                     self.button = None;
@@ -649,12 +699,11 @@ impl ApplicationHandler<Loaded> for App {
                     self.panel_top = pick::scroll(self.picks.len(), self.panel_top, PANEL_ROWS, y > 0.0);
                     return self.request_redraw();
                 }
-                // the wheel on a legend row sizes that file's points, not the view
-                if let Some(i) = row(&self.rows, self.cursor) {
-                    if let Some(s) = layer(&self.files, i).and_then(|l| self.styles.get_mut(l)) {
-                        let by = POINT_STEP.powf(y / WHEEL_NOTCH);
-                        s.size = (s.size * by).clamp(POINT_MIN / self.psize, POINT_MAX / self.psize);
-                    }
+                // Alt + wheel sizes the points, and so does the wheel on a legend
+                // row, that file's: not the view
+                // (`target()`, spelled out: `gl` holds `self` for the view below)
+                if self.mods.alt || (self.legend && row(&self.rows, self.cursor).is_some()) {
+                    self.resize(POINT_STEP.powf(y / WHEEL_NOTCH));
                     return self.request_redraw();
                 }
                 events.push(Event::MouseWheel {
@@ -677,6 +726,98 @@ impl ApplicationHandler<Loaded> for App {
         let r = gl.scene.radius();
         navigate(&mut gl.cam, &mut events, dpr, r * ZOOM_MIN, r * ZOOM_MAX);
         gl.window.request_redraw();
+    }
+}
+
+// }}}
+
+// ========================================== Display ========================================== {{{
+
+/// What each file can show, None while it isn't (loading, failed).
+fn caps(files: &[File]) -> Vec<Option<&Caps>> {
+    files
+        .iter()
+        .map(|f| match &f.state {
+            State::Shown { caps, .. } => Some(caps),
+            State::Loading | State::Failed => None,
+        })
+        .collect()
+}
+
+/// Each file's style, in file order (None while it isn't shown): its
+/// settings over `all`, its tint `theme.tint(i)`, sizes times `dpr`.
+fn file_styles(all: &Display, overrides: &[Overrides], caps: &[Option<&Caps>], theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
+    (caps.iter().zip(overrides).enumerate())
+        .map(|(i, (c, o))| {
+            let c = (*c)?;
+            let s = settings(all, o, c, theme.tint(i));
+            Some(Style {
+                size: s.size * dpr,
+                shade: shade(&s.color, &c.fields),
+                tint: s.tint,
+                wire: s.wire,
+                flat: s.flat,
+                cull: s.cull,
+            })
+        })
+        .collect()
+}
+
+/// C: the `target` file's next color mode among its own, from the one it
+/// shows (auto when the mode it's given is one it lacks); without a target,
+/// all files' next mode among any file's, overrides kept. A step that
+/// changes no file's colors (RGB right after auto, when auto is RGB) is
+/// skipped, so every press shows. A file not shown yet has no modes:
+/// nothing changes.
+fn cycle(all: &mut Display, overrides: &mut [Overrides], caps: &[Option<&Caps>], target: Option<usize>) {
+    // the colors every shown file gets: what a step must change
+    let colors = |all: &Display, overrides: &[Overrides]| -> Vec<ColorMode> {
+        (caps.iter().zip(overrides))
+            .filter_map(|(c, o)| Some(settings(all, o, (*c)?, [0.0; 3]).color))
+            .collect()
+    };
+    let before = colors(all, overrides);
+    let Some(i) = target else {
+        let among = union_modes(caps.iter().flatten().copied());
+        for _ in 0..among.len() {
+            all.color = next(&all.color, &among);
+            if colors(all, overrides) != before {
+                break;
+            }
+        }
+        return;
+    };
+    let Some(Some(c)) = caps.get(i) else { return };
+    let among = modes(c);
+    let Some(o) = overrides.get(i) else { return };
+    let wanted = o.color.as_ref().unwrap_or(&all.color);
+    let mut m = if among.contains(wanted) { wanted.clone() } else { ColorMode::Auto };
+    for _ in 0..among.len() {
+        m = next(&m, &among);
+        if let Some(o) = overrides.get_mut(i) {
+            o.color = Some(m.clone());
+        }
+        if colors(all, overrides) != before {
+            break;
+        }
+    }
+}
+
+/// The point size times `by` (+ and -, Alt + wheel, the wheel on a legend
+/// row), within `POINT_MIN..=POINT_MAX`: the `target` file's, from all
+/// files' size if it has none of its own, or all files'.
+fn resize(all: &mut Display, overrides: &mut [Overrides], target: Option<usize>, by: f32) {
+    let size = match target.and_then(|i| overrides.get_mut(i)) {
+        Some(o) => o.size.get_or_insert(all.size),
+        None => &mut all.size,
+    };
+    *size = (*size * by).clamp(POINT_MIN, POINT_MAX);
+}
+
+/// A right click on file `i`'s legend row: back to the all-files settings.
+fn reset(overrides: &mut [Overrides], i: usize) {
+    if let Some(o) = overrides.get_mut(i) {
+        *o = Overrides::default();
     }
 }
 
@@ -761,6 +902,7 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{LIGHT, Shade, display::POINT_SIZE};
 
     #[test]
     fn shift_click_not_drag() {
@@ -791,6 +933,106 @@ mod tests {
         // Shift + left pressed, right released: neither picks nor removes
         shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
         assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, r, false), None);
+    }
+
+    fn tinted(fields: &[&str]) -> Caps {
+        Caps {
+            mesh: false,
+            rgb: false,
+            normals: false,
+            fields: fields.iter().map(|s| (*s).to_owned()).collect(),
+            auto: ColorMode::Tint,
+        }
+    }
+
+    #[test]
+    fn display_for_many_files() {
+        let caps: Vec<Caps> = iter::repeat_with(|| tinted(&[])).take(12).collect();
+        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        let (mut all, mut o) = (Display::default(), vec![]);
+        o.resize_with(12, Overrides::default);
+        let before = file_styles(&all, &o, &caps, &LIGHT, 1.0);
+        let tints: Vec<[f32; 3]> = before.iter().map(|s| s.unwrap().tint).collect();
+        assert!(tints.iter().enumerate().all(|(i, t)| !tints[..i].contains(t)), "{tints:?}");
+        assert!(before.iter().all(|s| s.unwrap().shade == Shade::Tint));
+        cycle(&mut all, &mut o, &caps, Some(10));
+        let after = file_styles(&all, &o, &caps, &LIGHT, 1.0);
+        for (i, (b, a)) in before.iter().zip(&after).enumerate() {
+            assert_eq!(i == 10, b != a, "file {i}");
+        }
+        // C on all files clears no override: file 10 keeps its own mode
+        let ten = o[10].color.clone();
+        cycle(&mut all, &mut o, &caps, None);
+        // and skips tint, which every other file shows already
+        assert_eq!((o[10].color.clone(), all.color.clone()), (ten, ColorMode::Axis(0)));
+    }
+
+    #[test]
+    fn right_click_resets_every_override() {
+        let caps = [tinted(&["intensity"])];
+        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        let all = Display::default();
+        let clean = file_styles(&all, &[Overrides::default()], &caps, &LIGHT, 1.0);
+        let mut o = vec![Overrides {
+            size: Some(7.0),
+            color: Some(ColorMode::Field("intensity".into())),
+            tint: Some([0.1, 0.2, 0.3]),
+            ..Overrides::default()
+        }];
+        assert_ne!(file_styles(&all, &o, &caps, &LIGHT, 1.0), clean);
+        reset(&mut o, 0);
+        assert_eq!(file_styles(&all, &o, &caps, &LIGHT, 1.0), clean);
+    }
+
+    #[test]
+    fn size_on_the_target_from_the_all_files_value() {
+        let (mut all, mut o) = (Display::default(), vec![Overrides::default(), Overrides::default()]);
+        resize(&mut all, &mut o, Some(1), POINT_STEP);
+        assert_eq!((all.size, o[0].size, o[1].size), (POINT_SIZE, None, Some(POINT_SIZE * POINT_STEP)));
+        for _ in 0..40 {
+            resize(&mut all, &mut o, None, POINT_STEP);
+        }
+        assert_eq!((all.size, o[1].size), (POINT_MAX, Some(POINT_SIZE * POINT_STEP)));
+        for _ in 0..40 {
+            resize(&mut all, &mut o, Some(1), 1.0 / POINT_STEP);
+        }
+        assert_eq!(o[1].size, Some(POINT_MIN));
+    }
+
+    #[test]
+    fn c_on_a_file_starts_from_what_it_shows() {
+        let caps = [tinted(&[])];
+        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        // all files on a field this file lacks: it shows auto (its tint), so
+        // C goes on from auto, past tint, which looks the same
+        let mut all = Display {
+            color: ColorMode::Field("intensity".into()),
+            ..Display::default()
+        };
+        let mut o = vec![Overrides::default()];
+        cycle(&mut all, &mut o, &caps, Some(0));
+        assert_eq!(o[0].color, Some(ColorMode::Axis(0)));
+        // around, back to auto
+        for _ in 0..3 {
+            cycle(&mut all, &mut o, &caps, Some(0));
+        }
+        assert_eq!(o[0].color, Some(ColorMode::Auto));
+        // a file still loading has no modes: C on it does nothing
+        cycle(&mut all, &mut o, &[None], Some(0));
+        assert_eq!(o[0].color, Some(ColorMode::Auto));
+    }
+
+    #[test]
+    fn field_shade_is_the_index_in_the_file() {
+        let caps = [tinted(&["z_score", "intensity"])];
+        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        let all = Display {
+            color: ColorMode::Field("intensity".into()),
+            size: 3.0,
+            ..Display::default()
+        };
+        let s = file_styles(&all, &[Overrides::default()], &caps, &LIGHT, 2.0)[0].unwrap();
+        assert_eq!((s.shade, s.size), (Shade::Field(1), 6.0));
     }
 }
 

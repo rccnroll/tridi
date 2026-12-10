@@ -2,6 +2,12 @@
 //! [`Overrides`] per file, and the rules that turn them into the
 //! [`Settings`] a layer is drawn with. Pure data, no GL.
 
+// ========================================== Imports ========================================== {{{
+
+use crate::Shade;
+
+// }}}
+
 // ========================================= Constants ========================================= {{{
 
 /// Point size in logical pixels: the start, the factor of + and -, the bounds.
@@ -89,6 +95,7 @@ pub(crate) struct Settings {
     pub wire: bool,
     pub flat: bool,
     pub cull: bool,
+    #[cfg_attr(not(test), expect(dead_code, reason = "N draws the normal lines from a later task"))]
     pub normals: bool,
 }
 
@@ -162,6 +169,20 @@ pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3]) -
         flat: o.flat.unwrap_or(all.flat),
         cull: o.cull.unwrap_or(all.cull),
         normals: o.normals.unwrap_or(all.normals) && (c.normals || c.mesh),
+    }
+}
+
+/// The shader's shade for mode `m` of a file whose fields are `fields` (in
+/// file order, as the scene got them): a field by its index. `Auto`, or a
+/// field the file lacks, is the Z ramp, as the scene draws what it can't.
+pub(crate) fn shade(m: &ColorMode, fields: &[String]) -> Shade {
+    match m {
+        ColorMode::Rgb => Shade::Rgb,
+        ColorMode::Tint => Shade::Tint,
+        ColorMode::Normals => Shade::Normals,
+        ColorMode::Axis(a) => Shade::Axis(*a),
+        ColorMode::Field(name) => fields.iter().position(|f| f == name).map_or(Shade::Axis(2), Shade::Field),
+        ColorMode::Auto => Shade::Axis(2),
     }
 }
 
@@ -272,6 +293,14 @@ mod tests {
             ..cloud(false, false, &[])
         };
         assert!(settings(&all, &Overrides::default(), &mesh, [0.0; 3]).normals);
+    }
+
+    #[test]
+    fn field_by_its_index_in_the_file() {
+        let fields = ["z_score".to_owned(), "intensity".to_owned()];
+        assert_eq!(shade(&Field("intensity".into()), &fields), Shade::Field(1));
+        assert_eq!(shade(&Field("label".into()), &fields), Shade::Axis(2));
+        assert_eq!(shade(&Axis(0), &fields), Shade::Axis(0));
     }
 
     #[test]

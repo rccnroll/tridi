@@ -133,6 +133,38 @@ mod tests {
             assert!(r > 90 && b > 90 && (r - b).abs() < 24 && g < 30, "{shade:?}: {r} {g} {b}");
         }
     }
+
+    // a field's NaN and infinite values show as its low end, not as
+    // whatever the shader makes of clamp(NaN)
+    #[test]
+    fn non_finite_field_is_the_ramp_start() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let points: Vec<[f32; 3]> = (0..100_u16)
+            .flat_map(|row| (0..100_u16).map(move |col| [f32::from(col) / 100.0 - 0.5, f32::from(row) / 100.0 - 0.5, 0.0]))
+            .collect();
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let mut field: Vec<f32> = (0..points.len()).map(|k| odd[k % 3]).collect();
+        // the range is 0..1 from the two finite values, far from the center
+        (field[0], field[points.len() - 1]) = (0.0, 1.0);
+        let input = Input::Points(PointsIn {
+            points,
+            colors: None,
+            normals: None,
+            fields: vec![field],
+        });
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]).unwrap();
+        let style = Style {
+            shade: Shade::Field(0),
+            ..Style::default()
+        };
+        let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style]);
+        for (col, row) in [(32, 32), (31, 32), (32, 31), (20, 40)] {
+            let at = (row * 64 + col) * 4;
+            let [red, green, blue] = [img[at], img[at + 1], img[at + 2]].map(i32::from);
+            assert!(red > 150 && green < 30 && blue < 30, "({col}, {row}): {red} {green} {blue}");
+        }
+    }
 }
 
 // }}}

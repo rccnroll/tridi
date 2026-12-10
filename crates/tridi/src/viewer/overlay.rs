@@ -9,6 +9,7 @@ use super::{
     KEYS,
     load::{File, State},
 };
+use crate::display::ColorMode;
 
 // }}}
 
@@ -23,9 +24,34 @@ const PANEL_ALPHA: f32 = 0.75;
 
 // ========================================== Overlay ========================================== {{{
 
+/// What a file's legend row says of how it's drawn, beyond its name.
+pub(crate) struct Look {
+    /// the swatch: the tint while the points (or the mesh) show it
+    pub(crate) swatch: Option<[f32; 3]>,
+    /// its point size against all files', 1.0 without its own
+    pub(crate) scale: f32,
+    /// its color mode, when it isn't auto
+    pub(crate) mode: Option<ColorMode>,
+}
+
+/// A color mode as the legend names it.
+pub(crate) fn mode_label(m: &ColorMode) -> &str {
+    match m {
+        ColorMode::Auto => "auto",
+        ColorMode::Rgb => "RGB",
+        ColorMode::Tint => "tint",
+        ColorMode::Normals => "normals",
+        ColorMode::Axis(0) => "X ramp",
+        ColorMode::Axis(1) => "Y ramp",
+        ColorMode::Axis(_) => "Z ramp",
+        ColorMode::Field(name) => name,
+    }
+}
+
 /// What's drawn over the scene; egui gets no input, the window hit-tests the
 /// legend's rows itself. Top left, with `legend`: each file with its tint,
-/// its size and its points' size if not the others', the ones turned off,
+/// its size, and from `looks` (one per file) its points' size if not the
+/// others' and its color mode if not auto; the ones turned off,
 /// still loading or failed dimmed, the one under the cursor (`hover`) in
 /// bold. Top right, with `help`, the keys; else a hint bottom left that H
 /// shows them. Returns the legend's rows and their file, empty without it.
@@ -33,7 +59,7 @@ pub(crate) fn overlay(
     ui: &egui::Ui,
     files: &[File],
     visible: &[bool],
-    sizes: &[f32],
+    looks: &[Option<Look>],
     hover: Option<usize>,
     legend: bool,
     help: bool,
@@ -84,10 +110,10 @@ pub(crate) fn overlay(
     panel("legend", egui::Align2::LEFT_TOP, [12.0, 12.0], &mut |ui| {
         egui::Grid::new("files").min_col_width(0.0).spacing([10.0, 4.0]).show(ui, |ui| {
             for (i, f) in files.iter().enumerate() {
+                let look = looks.get(i).and_then(Option::as_ref);
                 let (on, tint, count) = match &f.state {
                     State::Shown {
                         layer,
-                        tint,
                         count,
                         unit,
                         loading,
@@ -99,12 +125,15 @@ pub(crate) fn overlay(
                             (false, 0) => String::new(),
                             (false, n) => format!(", {n} solids skipped"),
                         };
-                        let size = match sizes.get(*layer) {
+                        let size = match look.map(|l| l.scale) {
                             Some(s) if (s - 1.0).abs() > 0.01 => format!(", points ×{s:.1}"),
                             _ => String::new(),
                         };
+                        let colors = look
+                            .and_then(|l| l.mode.as_ref())
+                            .map_or_else(String::new, |m| format!(", {}", mode_label(m)));
                         let on = visible.get(*layer).copied().unwrap_or(true);
-                        (on, *tint, format!("{count} {unit}{size}{more}"))
+                        (on, look.and_then(|l| l.swatch), format!("{count} {unit}{size}{colors}{more}"))
                     }
                     State::Loading => (false, None, "loading…".to_owned()),
                     State::Failed => (false, None, "failed".to_owned()),
@@ -119,7 +148,7 @@ pub(crate) fn overlay(
                     let c = egui::Color32::from_rgb(r8, g8, b8).gamma_multiply(alpha);
                     ui.painter().rect_filled(r, 2.0, c);
                 } else {
-                    // own colors or a mesh: an empty square
+                    // any other color: an empty square
                     ui.painter()
                         .rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, fg), egui::StrokeKind::Inside);
                 }
@@ -247,6 +276,30 @@ fn byte(v: f32) -> u8 {
     )]
     let b = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     b
+}
+
+// }}}
+
+// =========================================== Tests =========================================== {{{
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_labels() {
+        let modes = [
+            ColorMode::Rgb,
+            ColorMode::Tint,
+            ColorMode::Normals,
+            ColorMode::Axis(0),
+            ColorMode::Axis(1),
+            ColorMode::Axis(2),
+        ];
+        let labels: Vec<&str> = modes.iter().map(mode_label).collect();
+        assert_eq!(labels, ["RGB", "tint", "normals", "X ramp", "Y ramp", "Z ramp"]);
+        assert_eq!(mode_label(&ColorMode::Field("intensity".into())), "intensity");
+    }
 }
 
 // }}}

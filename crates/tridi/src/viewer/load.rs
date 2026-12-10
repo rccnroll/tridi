@@ -16,7 +16,11 @@ use three_d::{AxisAlignedBoundingBox, Vec3};
 use three_d_asset::Geometry;
 use winit::event_loop::EventLoopProxy;
 
-use crate::{Cloud, Input, Item, LoadResult, PointsIn, Purpose, Style, Theme, auto_shade, load, own_colors, split_normals, triangles};
+use crate::{
+    Cloud, Input, Item, LoadResult, PointsIn, Purpose, Theme, auto_mode,
+    display::{Caps, ColorMode},
+    load, own_colors, split_normals, triangles,
+};
 
 // }}}
 
@@ -55,13 +59,13 @@ pub(crate) struct File {
 pub(crate) enum State {
     Loading,
     Failed,
-    /// its layer in the scene, its tint (None when it has its own colors, or
-    /// is a mesh), how many points or triangles so far and their bbox;
-    /// `loading` until the last of a STEP file's solids is in, then how many
-    /// were given up on
+    /// its layer in the scene, what it can show, its base tint, how many
+    /// points or triangles so far and their bbox; `loading` until the last
+    /// of a STEP file's solids is in, then how many were given up on
     Shown {
         layer: usize,
-        tint: Option<[f32; 3]>,
+        caps: Caps,
+        tint: [f32; 3],
         count: usize,
         unit: &'static str,
         bb: AxisAlignedBoundingBox,
@@ -74,10 +78,10 @@ pub(crate) enum State {
 /// ready for the scene.
 pub(crate) struct Ready {
     pub(crate) input: Input,
-    /// how it's drawn by today's rule, its point size a multiple of the
-    /// window's (until the display settings take over)
-    pub(crate) style: Style,
-    pub(crate) tint: Option<[f32; 3]>,
+    /// what its file can show, the same for each of a STEP file's solids
+    pub(crate) caps: Caps,
+    /// its file's base tint, `Theme::tint` of its place on the command line
+    pub(crate) tint: [f32; 3],
     pub(crate) count: usize,
     pub(crate) unit: &'static str,
     pub(crate) bb: AxisAlignedBoundingBox,
@@ -100,8 +104,13 @@ impl Generation {
 
 /// What a loader thread sends the event loop.
 pub(crate) enum Loaded {
-    /// the i-th file, or one of its solids if it's STEP
-    Part { generation: Generation, i: usize, ready: Ready },
+    /// the i-th file, or one of its solids if it's STEP; boxed, as it's
+    /// much bigger than `Done`
+    Part {
+        generation: Generation,
+        i: usize,
+        ready: Box<Ready>,
+    },
     /// the i-th file is all in: how many solids were given up on, or why
     /// nothing came
     Done {
@@ -133,14 +142,13 @@ pub(crate) fn load_all(
     stop: &Arc<AtomicBool>,
     proxy: &EventLoopProxy<Loaded>,
 ) {
-    let total = sources.len();
-    let tint_of = move |i: usize| theme.palette.iter().cycle().nth(i).copied().filter(|_| total > 1);
+    let several = sources.len() > 1;
     let mut files = vec![];
     for (i, source) in sources.into_iter().enumerate() {
         match source {
             Source::File(p) => files.push((i, p)),
             Source::Cloud { cloud, .. } => {
-                let ready = ready(Item::Cloud(cloud, vec![]), tint_of(i));
+                let ready = Box::new(ready(Item::Cloud(cloud, vec![]), theme.tint(i), several));
                 // the event loop is gone: nobody to show it to
                 if proxy.send_event(Loaded::Part { generation, i, ready }).is_err() {
                     return;
@@ -166,7 +174,7 @@ pub(crate) fn load_all(
                 let Some((i, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
                     break;
                 };
-                let (i, tint) = (*i, tint_of(*i));
+                let (i, tint) = (*i, theme.tint(*i));
                 let result = load(p, theme.mesh, Purpose::View, &|| stop.load(Ordering::Relaxed), &mut |item| {
                     // the window closed, the helper not killed yet: nobody to show it to
                     if stop.load(Ordering::Relaxed) {
@@ -176,7 +184,7 @@ pub(crate) fn load_all(
                     let _ = proxy.send_event(Loaded::Part {
                         generation,
                         i,
-                        ready: ready(item, tint),
+                        ready: Box::new(ready(item, tint, several)),
                     });
                 });
                 // the window is gone (a STEP load says Cancelled): nobody to tell
@@ -193,23 +201,23 @@ pub(crate) fn load_all(
     }
 }
 
-/// Makes what was read ready for the scene; `tint` is its file's color
-/// among several files.
-fn ready(item: Item, tint: Option<[f32; 3]>) -> Ready {
+/// Makes what was read ready for the scene, with what its file can show;
+/// `tint` is its file's base tint, `several` whether other files are open.
+fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
     match item {
         Item::Cloud(c, fields) => {
-            let own = own_colors(&c, tint).is_some();
+            let own = own_colors(&c, several.then_some(tint)).is_some();
             let (normals, fields) = split_normals(fields);
             Ready {
                 bb: bbox(c.points.iter().copied().map(Vec3::from)),
-                style: Style {
-                    size: 1.0,
-                    shade: auto_shade(own, tint.is_some()),
-                    tint: tint.unwrap_or_default(),
-                    ..Style::default()
+                caps: Caps {
+                    mesh: false,
+                    rgb: c.colors.is_some(),
+                    normals: normals.is_some(),
+                    fields: fields.iter().map(|f| f.name.clone()).collect(),
+                    auto: auto_mode(own, several),
                 },
-                // the legend shows the tint only if it's what the points get
-                tint: tint.filter(|_| !own),
+                tint,
                 count: c.points.len(),
                 unit: "points",
                 // before `input` takes the points
@@ -228,7 +236,6 @@ fn ready(item: Item, tint: Option<[f32; 3]>) -> Ready {
             }
         }
         Item::Mesh(m) => Ready {
-            // ponytail: no per-file tint on meshes (1.0 didn't have one either)
             bb: bbox(m.geometries.iter().flat_map(|g| {
                 match &g.geometry {
                     Geometry::Triangles(t) => t
@@ -240,11 +247,15 @@ fn ready(item: Item, tint: Option<[f32; 3]>) -> Ready {
                     Geometry::Points(_) => vec![],
                 }
             })),
-            style: Style {
-                size: 1.0,
-                ..Style::default()
+            // its own colors or material; its vertex normals shade it
+            caps: Caps {
+                mesh: true,
+                rgb: true,
+                normals: true,
+                fields: vec![],
+                auto: ColorMode::Rgb,
             },
-            tint: None,
+            tint,
             cloud: None,
             count: triangles(&m),
             unit: "triangles",
@@ -278,6 +289,7 @@ pub(crate) fn label(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LIGHT;
 
     // a window's late pieces never reach the next one
     #[test]
@@ -301,6 +313,51 @@ mod tests {
             }
             .is_for(ours)
         );
+    }
+
+    /// Two points with these colors and these fields, all 0 and 1.
+    fn cloud(colors: Option<Vec<[f32; 3]>>, fields: &[&str]) -> Item {
+        let n = fields.len();
+        let pcd = format!(
+            "VERSION 0.7\nFIELDS x y z {}\nSIZE 4 4 4{}\nTYPE F F F{}\nCOUNT 1 1 1{}\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA ascii\n0 0 0{}\n1 1 1{}\n",
+            fields.join(" "),
+            " 4".repeat(n),
+            " F".repeat(n),
+            " 1".repeat(n),
+            " 0".repeat(n),
+            " 1".repeat(n),
+        );
+        let (_, fields) = tridi_formats::parse_cloud_with_fields(pcd.as_bytes(), "pcd").unwrap();
+        let points = vec![[0.0; 3], [1.0; 3]];
+        Item::Cloud(
+            Cloud {
+                points,
+                colors,
+                faces: None,
+                index: None,
+            },
+            fields,
+        )
+    }
+
+    // what a file can show, and today's rule as its auto
+    #[test]
+    fn caps_of_a_cloud() {
+        let tint = LIGHT.tint(3);
+        let r = ready(cloud(None, &["nx", "intensity", "ny", "nz", "curvature"]), tint, false);
+        let c = &r.caps;
+        assert!(!c.mesh && !c.rgb && c.normals);
+        assert_eq!(c.fields, ["intensity", "curvature"]);
+        assert_eq!((c.auto.clone(), r.tint), (ColorMode::Axis(2), tint));
+        // several files: a tint, unless its own colors say something
+        assert_eq!(ready(cloud(None, &[]), tint, true).caps.auto, ColorMode::Tint);
+        let grey = Some(vec![[0.5; 3]; 2]);
+        let r = ready(cloud(grey.clone(), &[]), tint, true);
+        assert!(r.caps.rgb);
+        assert_eq!(r.caps.auto, ColorMode::Tint);
+        assert_eq!(ready(cloud(grey, &[]), tint, false).caps.auto, ColorMode::Rgb);
+        let two = Some(vec![[0.5; 3], [0.1; 3]]);
+        assert_eq!(ready(cloud(two, &[]), tint, true).caps.auto, ColorMode::Rgb);
     }
 }
 

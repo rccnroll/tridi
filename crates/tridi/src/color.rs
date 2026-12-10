@@ -8,7 +8,10 @@
 use std::mem;
 use tridi_formats::{Cloud, ScalarField};
 
-use crate::Shade;
+use crate::{
+    Shade,
+    display::{ColorMode, shade},
+};
 
 // }}}
 
@@ -24,15 +27,23 @@ pub fn own_colors(c: &Cloud, tint: Option<[f32; 3]>) -> Option<&[[f32; 3]]> {
         .filter(|v| tint.is_none() || !(v.len() > 1 && v.windows(2).all(|w| w.first() == w.last())))
 }
 
-/// Today's rule as a shade: the file's own colors if kept (`own`, see
-/// `own_colors`), else its tint among `several` files, else the Z ramp.
+/// Today's rule, what a file's `Auto` means: its own colors if kept
+/// (`own`, see `own_colors`), else its tint among `several` files, else the
+/// Z ramp.
 #[must_use]
-pub(crate) fn auto_shade(own: bool, several: bool) -> Shade {
+pub(crate) fn auto_mode(own: bool, several: bool) -> ColorMode {
     match (own, several) {
-        (true, _) => Shade::Rgb,
-        (false, true) => Shade::Tint,
-        (false, false) => Shade::Axis(2),
+        (true, _) => ColorMode::Rgb,
+        (false, true) => ColorMode::Tint,
+        (false, false) => ColorMode::Axis(2),
     }
+}
+
+/// `auto_mode` as the shader's shade, for a thumbnail.
+#[must_use]
+#[cfg_attr(not(any(test, feature = "thumbnail")), expect(dead_code, reason = "the thumbnailer's"))]
+pub(crate) fn auto_shade(own: bool, several: bool) -> Shade {
+    shade(&auto_mode(own, several), &[])
 }
 
 /// Where a ramp starts and how far it goes: `(lo, span)` over the finite

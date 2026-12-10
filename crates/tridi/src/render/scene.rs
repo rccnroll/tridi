@@ -127,10 +127,6 @@ pub struct PointsIn {
 
 /// Where a layer's color comes from.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(
-    not(all(test, feature = "thumbnail")),
-    expect(dead_code, reason = "the display settings pick normals and fields from the next task")
-)]
 pub enum Shade {
     /// the file's own colors (a mesh: its own colors or material)
     Rgb,
@@ -242,12 +238,16 @@ impl Scene {
                     let v = v.filter(|v| v.len() == count)?;
                     Some(VertexBuffer::new_with_data(ctx, &v.into_iter().map(Vec3::from).collect::<Vec<_>>()))
                 };
-                // a short field stays in its place, so `Shade::Field` keeps its index
+                // a short field stays in its place, so `Shade::Field` keeps its index;
+                // a NaN or infinite value goes up as the ramp's low end, since the
+                // shader's clamp of a NaN is undefined
                 let fields = input.fields.into_iter().map(|f| {
                     let f = Some(f).filter(|f| f.len() == count)?;
+                    let range = field_range(&f);
+                    let f: Vec<f32> = f.into_iter().map(|v| if v.is_finite() { v } else { range.0 }).collect();
                     Some(Field {
                         values: VertexBuffer::new_with_data(ctx, &f),
-                        range: field_range(&f),
+                        range,
                     })
                 });
                 Layer::Points(Points {
