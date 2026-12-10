@@ -70,6 +70,11 @@ pub fn thumbnail(path: &Path, size: u32, theme: &Theme) -> ThumbnailResult<Thumb
 mod tests {
     use super::*;
     use crate::test_support::llvmpipe;
+    use std::{env, fs, path::PathBuf};
+
+    fn data(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name)
+    }
 
     // renders on llvmpipe without a display, as in CI
     #[test]
@@ -84,6 +89,29 @@ mod tests {
             .iter()
             .any(|px| px.iter().zip(bg).any(|(&a, b)| (f32::from(a) - b).abs() > 8.0));
         assert!(not_bg, "something drawn");
+    }
+
+    /// Guards the thumbnails against the viewer's color rework: the pixels
+    /// stay what they were. `TRIDI_WRITE_GOLDEN=1` rewrites the goldens.
+    #[test]
+    fn thumbnails_unchanged() {
+        llvmpipe();
+        for (file, golden) in [
+            ("rgb_ascii.pcd", "rgb_ascii"),
+            ("golden/ramp.pcd", "ramp"),
+            ("open3d_box.glb", "open3d_box"),
+        ] {
+            let t = thumbnail(&data(file), 128, &LIGHT).unwrap();
+            let g = data(&format!("golden/{golden}.rgba"));
+            if env::var_os("TRIDI_WRITE_GOLDEN").is_some() {
+                fs::write(&g, &t.rgba).unwrap();
+                continue;
+            }
+            let want = fs::read(&g).unwrap();
+            assert_eq!(t.rgba.len(), want.len(), "{file}: size");
+            let worst = t.rgba.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 3, "{file}: a pixel moved by {worst}");
+        }
     }
 }
 
