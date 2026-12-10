@@ -236,13 +236,14 @@ pub(crate) struct PanelView {
 /// (`view` empty otherwise): each pick in view with its number, index, x y z
 /// (right-aligned) and file, those of hidden files dimmed, the one under the
 /// cursor (`over`) in bold, and how many are scrolled out; below, what the
-/// last copy did (`status`), or how to copy. Returns the rows and their pick.
-pub(crate) fn picks_panel(ui: &egui::Ui, view: &PanelView, over: Option<usize>, status: Option<&str>) -> Vec<(egui::Rect, usize)> {
+/// last copy did (`status`), or how to copy. Returns the rows and their
+/// pick, and where the panel is: Ctrl+C on it copies the picks.
+pub(crate) fn picks_panel(ui: &egui::Ui, view: &PanelView, over: Option<usize>, status: Option<&str>) -> (Hits, Option<egui::Rect>) {
     let mut rows = vec![];
     if view.rows.is_empty() {
-        return rows;
+        return (rows, None);
     }
-    egui::Area::new(egui::Id::new("picks panel"))
+    let shown = egui::Area::new(egui::Id::new("picks panel"))
         .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -12.0])
         .interactable(false)
         .show(ui.ctx(), |ui| {
@@ -280,7 +281,19 @@ pub(crate) fn picks_panel(ui: &egui::Ui, view: &PanelView, over: Option<usize>, 
                 ui.weak(status.unwrap_or("click a row or Ctrl+C to copy"));
             });
         });
-    rows
+    (rows, Some(shown.response.rect))
+}
+
+/// A short note bottom center: what Ctrl+C or Ctrl+V did, while the picks
+/// panel isn't there to say it.
+pub(crate) fn note(ui: &egui::Ui, text: &str) {
+    egui::Area::new(egui::Id::new("note"))
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -12.0])
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let fill = ui.visuals().window_fill.gamma_multiply(PANEL_ALPHA);
+            egui::Frame::popup(ui.style()).fill(fill).show(ui, |ui| ui.label(text));
+        });
 }
 
 /// The picks' markers, over the scene and under the panels: a ring and a dot, outlined so they

@@ -28,10 +28,13 @@ use winit::{
 
 use super::{
     Shown, ViewError, ViewResult, Viewer,
-    camera::{FOV_STEP, View, orbit_step, pan_step, set_ortho, step_fov, view_dir},
+    camera::{
+        FOV_STEP, View, apply_view, depth_at, is_double, orbit_around, orbit_step, pan_step, parse_view, set_ortho, step_fov, unproject,
+        view_dir, view_text,
+    },
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate},
-    overlay::{Click, Look, PanelView, click, draw_marks, overlay, picker, picks_panel, row},
+    overlay::{Click, Look, PanelView, click, draw_marks, note, overlay, picker, picks_panel, row},
     window::{Gl, scale, viewport, with_event_loop},
 };
 use crate::{
@@ -46,7 +49,7 @@ use crate::{
 
 // ========================================= Constants ========================================= {{{
 
-/// How long the picks panel says it copied.
+/// How long the note of a copy or a paste stays.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// The picks panel's rows at most: the wheel scrolls the rest.
@@ -89,6 +92,9 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         paths,
         picks: vec![],
         press: None,
+        left_press: None,
+        last_click: None,
+        orbit_at: None,
         files,
         theme,
         app_id,
@@ -102,6 +108,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         panel: false,
         panel_rows: vec![],
         panel_top: None,
+        panel_rect: None,
         clipboard: None,
         copied: None,
         rows: vec![],
@@ -149,6 +156,14 @@ struct App {
     picks: Vec<Pick>,
     /// the button and where it was pressed with Shift, logical pixels
     press: Option<(MouseButton, (f32, f32))>,
+    /// where the left button was pressed without Shift, logical pixels: a
+    /// click if released there, else a drag
+    left_press: Option<(f32, f32)>,
+    /// the last left click, when and where: the next one may make it double
+    last_click: Option<(Instant, (f32, f32))>,
+    /// a double click's pixel, physical, from the top left: the next frame
+    /// reads the depth there and orbits around what it hits
+    orbit_at: Option<(f32, f32)>,
     /// files not read yet
     pending: usize,
     theme: &'static Theme,
@@ -178,9 +193,12 @@ struct App {
     panel_rows: Vec<(egui::Rect, usize)>,
     /// the first pick the panel shows, scrolled with the wheel; None follows the newest
     panel_top: Option<usize>,
+    /// where the picks panel is, logical pixels, while it shows: Ctrl+C on
+    /// it copies the picks, anywhere else the view
+    panel_rect: Option<egui::Rect>,
     /// made at the first copy, and kept: on X11 what's copied goes with it
     clipboard: Option<arboard::Clipboard>,
-    /// when the panel last copied, and what it says about it
+    /// when the last copy or paste was, and the note that says how it went
     copied: Option<(Instant, String)>,
     /// the legend's rows on screen, logical pixels, and their file: a click toggles it
     rows: Vec<(egui::Rect, usize)>,
@@ -368,11 +386,16 @@ impl App {
                     self.unpick(None);
                 }
             }
+            // on the picks panel the picks, anywhere else the view
             "c" if self.mods.ctrl => {
-                if self.panel {
+                if (self.panel_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y))) {
                     self.copy(None);
+                } else {
+                    let text = view_text(&gl.cam, self.fov, self.ortho);
+                    self.clip(text, "copied the view".to_owned());
                 }
             }
+            "v" if self.mods.ctrl => self.paste(),
             "c" => {
                 let (target, caps) = (self.target(), caps(&self.files));
                 cycle(&mut self.display, &mut self.overrides, &caps, target);
@@ -515,12 +538,13 @@ impl App {
         } else {
             format!("{} points", picks.len())
         };
-        if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().map_err(|e| warn!("no clipboard: {e}")).ok();
-        }
-        let done = self.clipboard.as_mut().map(|c| c.set_text(text));
-        let said = match done {
-            Some(Ok(())) => format!("copied {what}"),
+        self.clip(text, format!("copied {what}"));
+    }
+
+    /// `text` to the clipboard; the note says `done` for a while, or why not.
+    fn clip(&mut self, text: String, done: String) {
+        let said = match self.clipboard().map(|c| c.set_text(text)) {
+            Some(Ok(())) => done,
             Some(Err(e)) => {
                 warn!("cannot copy: {e}");
                 "cannot copy".to_owned()
@@ -528,6 +552,33 @@ impl App {
             None => "no clipboard".to_owned(),
         };
         self.copied = Some((Instant::now(), said));
+    }
+
+    /// Ctrl+V: the view the clipboard holds, as Ctrl+C wrote it; anything
+    /// else leaves the view as it is and the note says so.
+    fn paste(&mut self) {
+        let view = match self.clipboard().map(arboard::Clipboard::get_text) {
+            Some(Ok(text)) => parse_view(&text),
+            Some(Err(_)) => None,
+            None => return self.copied = Some((Instant::now(), "no clipboard".to_owned())),
+        };
+        let Some(gl) = self.gl.as_mut() else { return };
+        match view {
+            Some(v) => {
+                self.fov = apply_view(&mut gl.cam, v, gl.scene.radius());
+                self.ortho = v.4;
+                self.moved = true;
+            }
+            None => self.copied = Some((Instant::now(), "not a view".to_owned())),
+        }
+    }
+
+    /// The clipboard, made the first time: on X11 what's copied goes with it.
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().map_err(|e| warn!("no clipboard: {e}")).ok();
+        }
+        self.clipboard.as_mut()
     }
 
     /// Where the picks are on screen, numbered from 1: those of shown files,
@@ -623,6 +674,26 @@ impl App {
         if let Some(o) = self.overrides.get_mut(i) {
             o.tint = Some(tint);
             o.color = Some(ColorMode::Tint);
+        }
+    }
+
+    /// A button pressed or released on the scene, `dpr` the window's scale:
+    /// Shift + click picks, Shift + right click takes the last pick off; the
+    /// second click of a double click orbits around the point under it from
+    /// the next frame, which reads the depth there.
+    fn scene_click(&mut self, b: Option<MouseButton>, pressed: bool, dpr: f32) {
+        if let Some((click, at)) = shift_click(&mut self.press, self.cursor, self.mods.shift, b, pressed) {
+            self.clicked(click, at);
+        }
+        let Some(at) = left_click(&mut self.left_press, self.cursor, self.mods.shift, b, pressed) else {
+            return;
+        };
+        let now = Instant::now();
+        if is_double(self.last_click, now, at) {
+            self.last_click = None;
+            self.orbit_at = Some((at.0 * dpr, at.1 * dpr));
+        } else {
+            self.last_click = Some((now, at));
         }
     }
 
@@ -736,10 +807,17 @@ impl App {
         let [r, g, b] = self.theme.bg;
         screen.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
         gl.scene.render(&screen, &gl.cam, &styles);
+        // a double click's point, from the depth the scene left (the panels
+        // come next); Some(None) on the background
+        let center = (self.orbit_at.take()).map(|px| {
+            let (px, d) = depth_at(&screen, vp, px)?;
+            unproject(&gl.cam, px, d)
+        });
         let (visible, legend, help) = (gl.scene.visible(), self.legend, self.help);
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
         let (hover, over) = (row(&self.rows, self.cursor), row(&self.panel_rows, self.cursor));
-        let (rows, swatches, panel_rows) = (&mut self.rows, &mut self.swatches, &mut self.panel_rows);
+        let (rows, swatches) = (&mut self.rows, &mut self.swatches);
+        let (panel_rows, panel_rect) = (&mut self.panel_rows, &mut self.panel_rect);
         let mut events = mem::take(&mut self.gui_events);
         let (open, mut color) = (self.picker, tint);
         let mut shown = None;
@@ -748,7 +826,10 @@ impl App {
             if let (Some(i), Some(c)) = (open, color.as_mut()) {
                 shown = picker(ui, rows, i, c);
             }
-            *panel_rows = picks_panel(ui, &lines, over, status);
+            (*panel_rows, *panel_rect) = picks_panel(ui, &lines, over, status);
+            if let Some(s) = status.filter(|_| lines.rows.is_empty()) {
+                note(ui, s);
+            }
             draw_marks(ui, &marks, over);
         });
         if let Err(e) = screen.write(|| gl.gui.render()) {
@@ -773,6 +854,19 @@ impl App {
             self.picked(i, c);
             self.request_redraw();
         }
+        // a double click: around its point from now on, or on the
+        // background the default view, as R; drawn again either way
+        match center {
+            Some(Some(p)) => {
+                if let Some(gl) = self.gl.as_mut() {
+                    orbit_around(&mut gl.cam, p);
+                }
+                self.moved = true;
+            }
+            Some(None) => self.view(View::Iso),
+            None => return,
+        }
+        self.request_redraw();
     }
 }
 
@@ -845,11 +939,9 @@ impl ApplicationHandler<Loaded> for App {
                     return self.request_redraw();
                 }
                 self.button = b.filter(|_| pressed);
-                // Shift + click picks, Shift + right click takes the last pick off
-                if let Some((click, at)) = shift_click(&mut self.press, self.cursor, self.mods.shift, b, pressed) {
-                    self.clicked(click, at);
-                    return self.request_redraw();
-                }
+                self.scene_click(b, pressed, dpr);
+                // a button moves nothing by itself: the cursor's motion does
+                return self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(f64::from(dpr));
@@ -1039,6 +1131,26 @@ fn shift_click(
     (shift && b == Some(down) && pick::is_click(from, to)).then_some((down, to))
 }
 
+/// A plain left click from the buttons' events, as `shift_click` without
+/// Shift: where it ended, if it moved too little to be a drag (a drag
+/// orbits).
+fn left_click(
+    press: &mut Option<(f32, f32)>,
+    cursor: Option<(f32, f32)>,
+    shift: bool,
+    b: Option<MouseButton>,
+    pressed: bool,
+) -> Option<(f32, f32)> {
+    let left = !shift && b == Some(MouseButton::Left);
+    if pressed {
+        *press = cursor.filter(|_| left);
+        return None;
+    }
+    let from = press.take()?;
+    let to = cursor?;
+    (left && pick::is_click(from, to)).then_some(to)
+}
+
 /// Esc: closes the color picker if it's open (true); else it quits.
 fn close_picker(picker: &mut Option<usize>) -> bool {
     picker.take().is_some()
@@ -1156,6 +1268,20 @@ mod tests {
         let m = Some(MouseButton::Middle);
         shift_click(&mut press, Some((10.0, 10.0)), true, m, true);
         assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, m, false), None);
+    }
+
+    #[test]
+    fn left_click_not_drag() {
+        let (mut press, l, r) = (None, Some(MouseButton::Left), Some(MouseButton::Right));
+        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), false, l, true), None);
+        assert_eq!(left_click(&mut press, Some((11.0, 10.0)), false, l, false), Some((11.0, 10.0)));
+        // a drag orbits; Shift picks; the right button pans
+        left_click(&mut press, Some((10.0, 10.0)), false, l, true);
+        assert_eq!(left_click(&mut press, Some((40.0, 10.0)), false, l, false), None);
+        left_click(&mut press, Some((10.0, 10.0)), true, l, true);
+        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), true, l, false), None);
+        left_click(&mut press, Some((10.0, 10.0)), false, r, true);
+        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), false, r, false), None);
     }
 
     #[test]
