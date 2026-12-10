@@ -1,16 +1,16 @@
 //! The scene: one layer per opened file (points with eye-dome lighting, or
-//! a mesh) and the axis triad.
+//! a mesh), the axis triad and the ground grid.
 
 // ========================================== Imports ========================================== {{{
 
-use std::{cell::RefCell, convert::Infallible};
+use std::{cell::RefCell, convert::Infallible, iter};
 use three_d::{
-    AmbientLight, AxisAlignedBoundingBox, Camera, ClearState, Context, CpuModel, DepthTest, DepthTexture2D, DirectionalLight, Geometry,
-    HasContext, InnerSpace, Interpolation, Model, PhysicalMaterial, Program, RenderStates, RenderTarget, Srgba, Texture2D, Vec2, Vec3,
-    VertexBuffer, Viewer, Viewport, Wrapping, context, degrees, vec2, vec3,
+    AmbientLight, AxisAlignedBoundingBox, Blend, Camera, ClearState, Context, CpuModel, Cull, DepthTest, DepthTexture2D, DirectionalLight,
+    Geometry, HasContext, InnerSpace, Interpolation, Model, PhysicalMaterial, Program, RenderStates, RenderTarget, Srgba, Texture2D, Vec2,
+    Vec3, VertexBuffer, Viewer, Viewport, Wrapping, WriteMask, context, degrees, vec2, vec3,
 };
 
-use three_d_asset::ProjectionType;
+use three_d_asset::{Geometry as Shape, Indices, ProjectionType};
 
 use crate::{
     color::{field_range, range},
@@ -60,6 +60,15 @@ const FS: &str = "
 in vec3 col;
 layout (location = 0) out vec4 outColor;
 void main() { outColor = vec4(col, 1.0); }";
+
+// The grid's lines: one color, see-through (with VS, whose color goes unused).
+const LINE_FS: &str = "
+uniform vec4 rgba;
+layout (location = 0) out vec4 outColor;
+void main() { outColor = rgba; }";
+
+/// the grid's opacity over what's behind it
+const GRID_ALPHA: f32 = 0.35;
 
 // Eye-dome lighting (Boucheny 2009): points are drawn to their own color +
 // depth textures, then composited with each pixel darkened by how much its
@@ -181,7 +190,34 @@ pub(crate) fn iso_dir(up: Vec3) -> Vec3 {
     if up.y > 0.5 { vec3(1.0, 0.8, 1.0) } else { vec3(1.0, -1.0, 0.8) }.normalize()
 }
 
-/// What goes on screen: one layer per opened file, plus the axis triad.
+/// A grid's step for an extent: 1, 2 or 5 times a power of ten, the
+/// smallest that draws fewer than 20 lines across it (so 8 at least).
+/// 1.0 for an extent that's zero or not finite.
+pub(crate) fn grid_step(extent: f32) -> f32 {
+    let e = f64::from(extent);
+    if !(e.is_finite() && e > 0.0) {
+        return 1.0;
+    }
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the log10 of a finite f32, within ±46"
+    )]
+    let k0 = (e / 20.0).log10().floor() as i32;
+    // 10^k0 <= e / 20 < 10^(k0 + 1): the step is among these; a negative
+    // power divides, so 2e-4 comes out as the f32 nearest to it
+    let steps = (k0..=k0 + 1).flat_map(|k| {
+        let p = 10_f64.powi(k.abs());
+        [1.0, 2.0, 5.0].map(|m| if k < 0 { m / p } else { m * p })
+    });
+    let step = steps.into_iter().find(|s| s * 20.0 > e * (1.0 + 1e-6)).unwrap_or(e);
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "a step below an f32 extent")]
+    let step = step as f32;
+    step
+}
+
+/// What goes on screen: one layer per opened file, plus the axis triad
+/// and the ground grid.
 pub struct Scene {
     ctx: Context,
     program: Program,
@@ -198,6 +234,11 @@ pub struct Scene {
     /// the triad, when asked for: remade as layers come in
     with_axes: bool,
     axes: Option<(VertexBuffer<Vec3>, VertexBuffer<Vec3>)>,
+    /// the grid, when asked for: remade as layers come in; its shader is
+    /// built the first time it's asked for, so thumbnails never build it
+    with_grid: bool,
+    grid: Option<(VertexBuffer<Vec3>, i32)>,
+    line: Option<Program>,
     bb: AxisAlignedBoundingBox,
     /// +Z for scans and CAD, +Y when every file is glTF (its convention)
     up: Vec3,
@@ -226,6 +267,9 @@ impl Scene {
             ramp: ramp.map(Vec3::from),
             with_axes: axes,
             axes: None,
+            with_grid: false,
+            grid: None,
+            line: None,
             bb: AxisAlignedBoundingBox::EMPTY,
             up,
         };
@@ -271,39 +315,116 @@ impl Scene {
                     n,
                 })
             }
-            Input::Mesh(m) => Layer::Mesh(RefCell::new(vec![self.model(&m)?])),
+            Input::Mesh(m) => {
+                let smooth = vec![self.model(&m)?];
+                Layer::Mesh(RefCell::new(Mesh {
+                    cpu: vec![m],
+                    smooth,
+                    flat: None,
+                }))
+            }
         };
         self.layers.push(layer);
         self.visible.push(true);
-        self.place_axes();
+        self.place();
         Ok(self.layers.len() - 1)
     }
 
     /// Adds a mesh to layer `i`: a STEP file's solids, as they come. A
     /// layer of points takes none.
-    pub fn add_to(&mut self, i: usize, m: &CpuModel) -> RenderResult<()> {
-        let model = self.model(m)?;
-        if let Some(Layer::Mesh(models)) = self.layers.get_mut(i) {
-            models.get_mut().push(model);
-            self.place_axes();
+    pub fn add_to(&mut self, i: usize, m: CpuModel) -> RenderResult<()> {
+        let smooth = self.model(&m)?;
+        let ctx = self.ctx.clone();
+        if let Some(Layer::Mesh(mesh)) = self.layers.get_mut(i) {
+            let mesh = mesh.get_mut();
+            // a flat copy already made gets the new piece too
+            if let Some(flat) = &mut mesh.flat {
+                flat.push(upload(&ctx, &flat_normals(&m))?);
+            }
+            mesh.smooth.push(smooth);
+            mesh.cpu.push(m);
+            self.place();
         }
         Ok(())
     }
 
-    /// The mesh on the GPU, the bbox grown to hold it, and its parts' own
-    /// albedo, which a tint replaces only while it's on.
-    fn model(&mut self, m: &CpuModel) -> RenderResult<(Model<PhysicalMaterial>, Vec<Srgba>)> {
-        let model = Model::<PhysicalMaterial>::new(&self.ctx, m).map_err(RenderError::Mesh)?;
-        for part in model.iter() {
+    /// The mesh on the GPU, the bbox grown to hold it.
+    fn model(&mut self, m: &CpuModel) -> RenderResult<Piece> {
+        let piece = upload(&self.ctx, m)?;
+        for part in piece.0.iter() {
             self.bb.expand_with_aabb(part.aabb());
         }
-        let albedo = model.iter().map(|part| part.material.albedo).collect();
-        Ok((model, albedo))
+        Ok(piece)
+    }
+
+    /// X: the triad on or off.
+    pub fn set_axes(&mut self, on: bool) {
+        self.with_axes = on;
+        self.place();
+    }
+
+    /// G: the ground grid on or off.
+    pub fn set_grid(&mut self, on: bool) {
+        if on && self.line.is_none() {
+            match Program::from_source(&self.ctx, VS, LINE_FS) {
+                Ok(p) => self.line = Some(p),
+                Err(e) => warn!("no grid: cannot build its shader: {e}"),
+            }
+        }
+        self.with_grid = on && self.line.is_some();
+        self.place();
+    }
+
+    /// The triad and the grid where the bbox says, those asked for.
+    fn place(&mut self) {
+        self.place_axes();
+        self.place_grid();
+    }
+
+    /// The grid in the plane through the bbox's lowest point along the up
+    /// axis, over its footprint, lines on multiples of the step.
+    fn place_grid(&mut self) {
+        self.grid = None;
+        let (lo, hi) = (self.bb.min(), self.bb.max());
+        if !self.with_grid || self.bb.is_empty() {
+            return;
+        }
+        let up = self.up;
+        let (a, b) = if up.y > 0.5 {
+            (Vec3::unit_x(), Vec3::unit_z())
+        } else {
+            (Vec3::unit_x(), Vec3::unit_y())
+        };
+        let step = grid_step((hi - lo).dot(a).max((hi - lo).dot(b)));
+        // the multiples of the step from below `lo` to above `hi`, along `d`
+        let ticks = |d: Vec3| -> Vec<f32> {
+            let (first, last) = ((lo.dot(d) / step).floor(), (hi.dot(d) / step).ceil());
+            iter::successors(Some(first), |k| Some(k + 1.0))
+                .take_while(|k| *k <= last + 0.5)
+                .take(64)
+                .map(|k| k * step)
+                .collect()
+        };
+        let (ta, tb) = (ticks(a), ticks(b));
+        let floor = up * lo.dot(up);
+        let mut p = vec![];
+        for (along, across, from, to) in [(a, b, &ta, &tb), (b, a, &tb, &ta)] {
+            let (Some(start), Some(end)) = (to.first(), to.last()) else {
+                return;
+            };
+            for t in from {
+                p.extend([floor + along * *t + across * *start, floor + along * *t + across * *end]);
+            }
+        }
+        if let Ok(n) = i32::try_from(p.len()) {
+            self.grid = Some((VertexBuffer::new_with_data(&self.ctx, &p), n));
+        }
     }
 
     /// The triad at the bbox's min corner, if asked for.
     fn place_axes(&mut self) {
         let ctx = &self.ctx;
+        self.axes = None;
         if self.with_axes {
             let (lo, ext) = (self.bb.min(), self.bb.max() - self.bb.min());
             let size = match ext.x.max(ext.y).max(ext.z) * 0.2 {
@@ -363,34 +484,13 @@ impl Scene {
             let z = v.dot(dir);
             d = d.max(z + v.dot(right).abs() / tx).max(z + v.dot(up).abs() / ty);
         }
-        Camera::new_perspective(
-            vp,
-            center + dir * d,
-            center,
-            cam_up,
-            degrees(fov),
-            radius * 0.01,
-            d + radius * 20.0,
-        )
+        Camera::new_perspective(vp, center + dir * d, center, cam_up, degrees(fov), radius * 0.01, d + radius * 20.0)
     }
 
     /// Draws the shown layers, layer i with `styles[i]` (the default style
-    /// past the end), and the triad.
+    /// past the end), the triad and the grid.
     pub fn render(&self, target: &RenderTarget, cam: &Camera, styles: &[Style]) {
         let style = |i: usize| styles.get(i).copied().unwrap_or_default();
-        // a mesh's tint is its albedo for as long as it's asked for
-        for (i, l) in self.shown() {
-            if let Layer::Mesh(models) = l {
-                let s = style(i);
-                let [r, g, b] = s.tint;
-                let tint = (s.shade == Shade::Tint).then(|| Srgba::from([r, g, b, 1.0]));
-                for (model, albedo) in models.borrow_mut().iter_mut() {
-                    for (part, own) in model.iter_mut().zip(albedo.iter()) {
-                        part.material.albedo = tint.unwrap_or(*own);
-                    }
-                }
-            }
-        }
         // headlight from above-left of the camera: faces turned different ways
         // get different shades (white parts would read flat with the light
         // straight from the eye), and nothing facing us is ever in the dark
@@ -398,22 +498,36 @@ impl Scene {
         let ambient = AmbientLight::new(ctx, 0.35, Srgba::WHITE);
         let (view, up) = (cam.view_direction(), cam.up());
         let key = DirectionalLight::new(ctx, 1.6, Srgba::WHITE, view - up * 0.5 + view.cross(up) * 0.35);
-        let meshes: Vec<_> = self
-            .shown()
-            .filter_map(|(_, l)| match l {
-                Layer::Mesh(m) => Some(m.borrow()),
-                Layer::Points(_) => None,
-            })
-            .collect();
-        let parts = meshes.iter().flat_map(|m| m.iter()).flat_map(|(model, _)| model.into_iter());
-        target.render(cam, parts, &[&ambient, &key]);
+        for (i, l) in self.shown() {
+            if let Layer::Mesh(mesh) = l {
+                mesh.borrow_mut().draw(ctx, target, cam, &[&ambient, &key], style(i));
+            }
+        }
         if self.shown().any(|(_, l)| matches!(l, Layer::Points(_))) {
             self.render_points(target, cam, &style);
         }
         let prog = &self.program;
+        let mvp = cam.projection() * cam.view();
         let Ok(_) = target.write::<Infallible>(|| {
+            // over what's drawn, behind what's in front of it, and not in
+            // the depth a double click reads
+            if let (Some(line), Some((pos, n))) = (&self.line, &self.grid) {
+                line.use_uniform("mvp", mvp);
+                line.use_uniform("rgba", self.ramp[0].extend(GRID_ALPHA));
+                line.use_vertex_attribute("pos", pos);
+                let states = RenderStates {
+                    blend: Blend::TRANSPARENCY,
+                    write_mask: WriteMask::COLOR,
+                    depth_test: DepthTest::LessOrEqual,
+                    ..Default::default()
+                };
+                // SAFETY: the buffer bound just above holds the grid's n vertices
+                line.draw_with(states, cam.viewport(), || unsafe {
+                    ctx.draw_arrays(context::LINES, 0, *n);
+                });
+            }
             if let Some((pos, col)) = &self.axes {
-                prog.use_uniform("mvp", cam.projection() * cam.view());
+                prog.use_uniform("mvp", mvp);
                 prog.use_uniform("mode", 0_i32);
                 prog.use_vertex_attribute("pos", pos);
                 prog.use_vertex_attribute("color", col);
@@ -510,9 +624,100 @@ impl Scene {
 
 enum Layer {
     Points(Points),
-    /// a file's meshes: one, or a STEP file's solids, each with its parts'
-    /// own albedo; behind a cell so a tint can be set as it's drawn
-    Mesh(RefCell<Vec<(Model<PhysicalMaterial>, Vec<Srgba>)>>),
+    /// behind a cell so a style can be set as it's drawn
+    Mesh(RefCell<Mesh>),
+}
+
+/// A mesh on the GPU and its parts' own albedo, which a tint replaces only
+/// while it's on.
+type Piece = (Model<PhysicalMaterial>, Vec<Srgba>);
+
+/// A file's meshes: one, or a STEP file's solids.
+struct Mesh {
+    /// each piece as read: what the flat copy is made from
+    cpu: Vec<CpuModel>,
+    smooth: Vec<Piece>,
+    /// the pieces with a normal per face, made the first time S asks for
+    /// them, then kept
+    flat: Option<Vec<Piece>>,
+}
+
+impl Mesh {
+    /// Draws the pieces with `style`: tint, flat copy, back faces, wireframe.
+    fn draw(&mut self, ctx: &Context, target: &RenderTarget, cam: &Camera, lights: &[&dyn three_d::Light], style: Style) {
+        if style.flat && self.flat.is_none() {
+            match self.cpu.iter().map(|m| upload(ctx, &flat_normals(m))).collect() {
+                Ok(flat) => self.flat = Some(flat),
+                Err(e) => warn!("no flat shading: {e}"),
+            }
+        }
+        let pieces = match &mut self.flat {
+            Some(flat) if style.flat => flat,
+            _ => &mut self.smooth,
+        };
+        let [r, g, b] = style.tint;
+        let tint = (style.shade == Shade::Tint).then(|| Srgba::from([r, g, b, 1.0]));
+        let cull = if style.cull { Cull::Back } else { Cull::None };
+        for (model, albedo) in pieces.iter_mut() {
+            for (part, own) in model.iter_mut().zip(albedo.iter()) {
+                part.material.albedo = tint.unwrap_or(*own);
+                part.material.render_states.cull = cull;
+            }
+        }
+        let mode = |m| {
+            // SAFETY: a state flag on the current context, desktop GL's
+            unsafe { ctx.polygon_mode(context::FRONT_AND_BACK, m) };
+        };
+        if style.wire {
+            mode(context::LINE);
+        }
+        target.render(cam, pieces.iter().flat_map(|(model, _)| model.into_iter()), lights);
+        if style.wire {
+            mode(context::FILL);
+        }
+    }
+}
+
+/// `m` on the GPU, with its parts' own albedo.
+fn upload(ctx: &Context, m: &CpuModel) -> RenderResult<Piece> {
+    let model = Model::<PhysicalMaterial>::new(ctx, m).map_err(RenderError::Mesh)?;
+    let albedo = model.iter().map(|part| part.material.albedo).collect();
+    Ok((model, albedo))
+}
+
+/// `model` with a normal per face: each triangle its own three vertices (their
+/// colors and texture coordinates kept), all with the triangle's normal.
+fn flat_normals(model: &CpuModel) -> CpuModel {
+    let mut model = model.clone();
+    for prim in &mut model.geometries {
+        let Shape::Triangles(mesh) = &mut prim.geometry else { continue };
+        let mut order = vec![];
+        mesh.for_each_triangle(|i0, i1, i2| order.extend([i0, i1, i2]));
+        let pos = pick(&mesh.positions.to_f32(), &order);
+        let normals = pos
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|[p0, p1, p2]| {
+                // a degenerate triangle has no normal: any, but not NaN
+                let n = (p1 - p0).cross(p2 - p0);
+                [if n.magnitude2() > 0.0 { n.normalize() } else { Vec3::unit_z() }; 3]
+            })
+            .collect();
+        mesh.positions = three_d_asset::Positions::F32(pos);
+        mesh.normals = Some(normals);
+        mesh.colors = mesh.colors.as_deref().map(|v| pick(v, &order));
+        mesh.uvs = mesh.uvs.as_deref().map(|v| pick(v, &order));
+        // a normal map would need tangents along the new normals: none
+        mesh.tangents = None;
+        mesh.indices = Indices::None;
+    }
+    model
+}
+
+/// The values of `v` at `order`, in that order.
+fn pick<T: Copy>(v: &[T], order: &[usize]) -> Vec<T> {
+    order.iter().filter_map(|&i| v.get(i).copied()).collect()
 }
 
 /// A cloud on the GPU: everything any color mode needs, uploaded once.
@@ -568,6 +773,160 @@ impl Points {
         prog.draw_with(RenderStates::default(), vp, || unsafe {
             ctx.draw_arrays(context::POINTS, 0, self.n);
         });
+    }
+}
+
+// }}}
+
+// =========================================== Tests =========================================== {{{
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use three_d::CpuMaterial;
+    use three_d_asset::{Positions, Primitive, TriMesh};
+
+    #[test]
+    fn grid_step_round() {
+        assert_eq!(grid_step(1.0), 0.1);
+        assert_eq!(grid_step(37.0), 2.0);
+        assert_eq!(grid_step(0.003), 0.0002);
+        // 5 to 20 lines across any extent
+        for e in [0.07_f32, 1.0, 3.3, 9.99, 10.0, 12.5, 480.0, 1.0e6] {
+            let lines = e / grid_step(e);
+            assert!((5.0..=20.0).contains(&lines), "{e}: {lines} lines");
+        }
+    }
+
+    /// One primitive of `mesh`, in a red material.
+    fn red(mesh: TriMesh) -> CpuModel {
+        CpuModel {
+            name: String::new(),
+            geometries: vec![Primitive {
+                name: String::new(),
+                transformation: three_d::Mat4::from_scale(1.0),
+                animations: vec![],
+                geometry: Shape::Triangles(mesh),
+                material_index: Some(0),
+            }],
+            materials: vec![CpuMaterial {
+                albedo: Srgba::RED,
+                ..Default::default()
+            }],
+        }
+    }
+
+    // the flat copy: every triangle its own three vertices, all with its normal
+    #[test]
+    fn flat_copy_has_face_normals() {
+        let mut quad = TriMesh {
+            positions: Positions::F32(vec![
+                vec3(0.0, 0.0, 0.0),
+                vec3(1.0, 0.0, 0.0),
+                vec3(1.0, 1.0, 0.0),
+                vec3(0.0, 1.0, 1.0),
+            ]),
+            indices: Indices::U32(vec![0, 1, 2, 0, 2, 3]),
+            ..Default::default()
+        };
+        quad.compute_normals();
+        let flat = flat_normals(&red(quad));
+        let t = (flat.geometries.first())
+            .and_then(|g| match &g.geometry {
+                Shape::Triangles(t) => Some(t),
+                Shape::Points(_) => None,
+            })
+            .unwrap();
+        assert_eq!((t.positions.len(), t.indices.len()), (6, None));
+        let n = t.normals.as_ref().unwrap();
+        assert!(n[..3].iter().all(|v| (v - Vec3::unit_z()).magnitude() < 1e-5), "{n:?}");
+        assert!(
+            n[3..]
+                .iter()
+                .all(|v| (v - n[3]).magnitude() < 1e-5 && (v.magnitude() - 1.0).abs() < 1e-5)
+        );
+        assert!((n[3] - Vec3::unit_z()).magnitude() > 0.1, "the second face isn't flat on z");
+    }
+
+    #[cfg(feature = "thumbnail")]
+    mod gl {
+        use super::*;
+        use crate::{
+            Item, Purpose, load,
+            render::{headless, offscreen},
+            test_support::llvmpipe,
+        };
+        use std::path::Path;
+
+        /// Pixels of `img` that aren't the white background.
+        fn drawn(img: &[u8]) -> usize {
+            img.as_chunks::<4>().0.iter().filter(|p| p[..3] != [255, 255, 255]).count()
+        }
+
+        // the box glb, wire draws its edges only: fewer pixels than its faces
+        #[test]
+        fn wireframe_on_llvmpipe() {
+            llvmpipe();
+            let (ctx, _keep) = headless().unwrap();
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/open3d_box.glb");
+            let mut inputs = vec![];
+            load(&path, [0.5; 3], Purpose::Thumbnail, &|| false, &mut |item| {
+                if let Item::Mesh(m) = item {
+                    inputs.push(Input::Mesh(m));
+                }
+            })
+            .unwrap();
+            let scene = Scene::new(&ctx, inputs, false, Vec3::unit_y(), [[0.0; 3]; 2]).unwrap();
+            let filled = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            let wire = Style {
+                wire: true,
+                ..Style::default()
+            };
+            let lines = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[wire]));
+            assert!(lines > 50 && lines * 2 < filled, "wire {lines}, filled {filled}");
+            // and back to filled for the next frame
+            assert_eq!(drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()])), filled);
+        }
+
+        // one triangle facing down, seen from above: drawn, unless culled
+        #[test]
+        fn cull_hides_back_faces_on_llvmpipe() {
+            llvmpipe();
+            let (ctx, _keep) = headless().unwrap();
+            // clockwise from +z: its front faces -z
+            let mut tri = TriMesh {
+                positions: Positions::F32(vec![vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0)]),
+                ..Default::default()
+            };
+            tri.compute_normals();
+            let scene = Scene::new(&ctx, vec![Input::Mesh(red(tri))], false, Vec3::unit_z(), [[0.0; 3]; 2]).unwrap();
+            let both = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            let cull = Style {
+                cull: true,
+                ..Style::default()
+            };
+            let front = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[cull]));
+            assert!(both > 200 && front == 0, "both sides {both}, front only {front}");
+        }
+
+        // the grid: off at the start, on with set_grid, at the bottom of the bbox
+        #[test]
+        fn grid_on_llvmpipe() {
+            llvmpipe();
+            let (ctx, _keep) = headless().unwrap();
+            let mut tri = TriMesh {
+                positions: Positions::F32(vec![vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 1.0)]),
+                ..Default::default()
+            };
+            tri.compute_normals();
+            let mut scene = Scene::new(&ctx, vec![Input::Mesh(red(tri))], false, Vec3::unit_z(), [[0.0; 3]; 2]).unwrap();
+            let without = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            scene.set_grid(true);
+            let with = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            assert!(with > without, "grid adds nothing: {with} vs {without}");
+            scene.set_grid(false);
+            assert_eq!(drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()])), without);
+        }
     }
 }
 

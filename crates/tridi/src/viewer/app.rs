@@ -120,6 +120,8 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         view: View::Iso,
         fov: FOV,
         ortho: false,
+        axes: true,
+        grid: false,
         cursor: None,
         button: None,
         mods: Modifiers::default(),
@@ -219,6 +221,10 @@ struct App {
     fov: f32,
     /// O: orthographic
     ortho: bool,
+    /// X: the axis triad, on from the start
+    axes: bool,
+    /// G: the ground grid
+    grid: bool,
     /// last cursor position, logical pixels
     cursor: Option<(f32, f32)>,
     button: Option<MouseButton>,
@@ -325,7 +331,7 @@ impl App {
         };
         let layer = match (to, input) {
             (Some(layer), Input::Mesh(m)) => {
-                gl.scene.add_to(layer, &m)?;
+                gl.scene.add_to(layer, m)?;
                 layer
             }
             // only meshes come in pieces
@@ -399,6 +405,25 @@ impl App {
             "c" => {
                 let (target, caps) = (self.target(), caps(&self.files));
                 cycle(&mut self.display, &mut self.overrides, &caps, target);
+            }
+            // meshes' wireframe, flat shading, back faces, under the mouse rule
+            "w" | "s" | "b" => {
+                let own = self.target().and_then(|i| self.overrides.get_mut(i));
+                let d = &mut self.display;
+                let (all, own) = match c.as_str() {
+                    "w" => (&mut d.wire, own.map(|o| &mut o.wire)),
+                    "s" => (&mut d.flat, own.map(|o| &mut o.flat)),
+                    _ => (&mut d.cull, own.map(|o| &mut o.cull)),
+                };
+                flip(all, own);
+            }
+            "x" => {
+                self.axes = !self.axes;
+                gl.scene.set_axes(self.axes);
+            }
+            "g" => {
+                self.grid = !self.grid;
+                gl.scene.set_grid(self.grid);
             }
             "i" => self.legend = !self.legend,
             "a" => {
@@ -630,18 +655,9 @@ impl App {
     /// Each layer's style this frame, sizes in physical pixels at `dpr`.
     fn styles(&self, dpr: f32) -> Vec<Style> {
         let per_file = file_styles(&self.display, &self.overrides, &caps(&self.files), self.theme, dpr);
-        let mut styles = vec![];
-        for (f, s) in self.files.iter().zip(per_file) {
-            if let (State::Shown { layer, .. }, Some(s)) = (&f.state, s) {
-                if styles.len() <= *layer {
-                    styles.resize(*layer + 1, Style::default());
-                }
-                if let Some(slot) = styles.get_mut(*layer) {
-                    *slot = s;
-                }
-            }
-        }
-        styles
+        let layers = self.gl.as_ref().map_or(0, |gl| gl.scene.visible().len());
+        let files = (0..self.files.len()).map(|i| layer(&self.files, i));
+        layer_styles(layers, base_style(&self.display, dpr), files.zip(per_file))
     }
 
     /// What each file's legend row says of how it's drawn.
@@ -1045,6 +1061,39 @@ fn file_styles(all: &Display, overrides: &[Overrides], caps: &[Option<&Caps>], t
         .collect()
 }
 
+/// The style of a layer no shown file owns (a STEP file that failed after
+/// some solids were in): the all-files settings, its own colors.
+fn base_style(all: &Display, dpr: f32) -> Style {
+    Style {
+        size: all.size * dpr,
+        wire: all.wire,
+        flat: all.flat,
+        cull: all.cull,
+        ..Style::default()
+    }
+}
+
+/// Each of the scene's `layers` styles: a shown file's own on its layer,
+/// `base` on any other. `files` is each file's layer and style, if shown.
+fn layer_styles(layers: usize, base: Style, files: impl Iterator<Item = (Option<usize>, Option<Style>)>) -> Vec<Style> {
+    let mut styles = vec![base; layers];
+    for (layer, s) in files {
+        if let (Some(slot), Some(s)) = (layer.and_then(|l| styles.get_mut(l)), s) {
+            *slot = s;
+        }
+    }
+    styles
+}
+
+/// W, S, B: a switch flipped, the `own` file's from what it shows (its
+/// value or `all`'s), else `all`, its overrides kept.
+fn flip(all: &mut bool, own: Option<&mut Option<bool>>) {
+    match own {
+        Some(o) => *o = Some(!o.unwrap_or(*all)),
+        None => *all = !*all,
+    }
+}
+
 /// C: the `target` file's next color mode among its own, from the one it
 /// shows (auto when the mode it's given is one it lacks); without a target,
 /// all files' next mode among any file's, overrides kept. A step that
@@ -1408,6 +1457,38 @@ mod tests {
         .take(presses)
         .collect();
         assert!(seen.contains(&ColorMode::Auto), "one file: {seen:?}");
+    }
+
+    #[test]
+    fn flip_on_the_target_from_what_it_shows() {
+        let (mut all, mut own) = (true, None);
+        flip(&mut all, Some(&mut own));
+        assert_eq!((all, own), (true, Some(false)));
+        // all files: the override stays
+        flip(&mut all, None);
+        flip(&mut all, None);
+        flip(&mut all, None);
+        assert_eq!((all, own), (false, Some(false)));
+        flip(&mut all, Some(&mut own));
+        assert_eq!(own, Some(true));
+    }
+
+    // a layer whose file failed after some solids: still a style, the all-files one
+    #[test]
+    fn every_layer_has_a_style() {
+        let all = Display {
+            wire: true,
+            size: 3.0,
+            ..Display::default()
+        };
+        let own = Style {
+            shade: Shade::Tint,
+            ..Style::default()
+        };
+        let styles = layer_styles(2, base_style(&all, 2.0), [(None, None), (Some(1), Some(own))].into_iter());
+        assert_eq!(styles.len(), 2);
+        assert_eq!((styles[0].wire, styles[0].size, styles[0].shade), (true, 6.0, Shade::Rgb));
+        assert_eq!(styles[1], own);
     }
 
     #[test]
