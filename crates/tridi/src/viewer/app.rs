@@ -958,7 +958,13 @@ impl App {
             gl.window.request_redraw();
         }
         let (visible, legend, help) = (gl.scene.visible(), self.legend, self.help);
-        let state = status_line(self.ortho, self.fov, self.display.size_step, self.orbit_point, gl.scene.grid_size());
+        let state = status_line(
+            self.ortho,
+            self.fov,
+            self.display.size_step,
+            self.orbit_point,
+            gl.scene.grid_size(&gl.cam),
+        );
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
         let (hover, over) = (row(&self.rows, self.cursor), row(&self.panel_rows, self.cursor));
         let (rows, swatches) = (&mut self.rows, &mut self.swatches);
@@ -1009,18 +1015,23 @@ impl App {
             self.save_shot(&pixels, width, height);
             self.request_redraw();
         }
-        // a double click: around its point from now on, or on the
-        // background the default view, as R; drawn again either way
-        match center {
-            Some(Some(p)) => {
+        if let Some(at) = center {
+            self.double_clicked(at);
+        }
+    }
+
+    /// A double click on `at`, the scene's point under it: around it from
+    /// now on, or on the background (None) the default view, as R.
+    fn double_clicked(&mut self, at: Option<Vec3>) {
+        match at {
+            Some(p) => {
                 if let Some(gl) = self.gl.as_mut() {
                     orbit_around(&mut gl.cam, p);
                 }
                 self.moved = true;
                 self.orbit_point = true;
             }
-            Some(None) => self.view(View::Iso),
-            None => return,
+            None => self.view(View::Iso),
         }
         self.request_redraw();
     }

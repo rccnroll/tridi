@@ -3,11 +3,11 @@
 
 // ========================================== Imports ========================================== {{{
 
-use std::{cell::RefCell, convert::Infallible, iter};
+use std::{cell::RefCell, convert::Infallible};
 use three_d::{
     AmbientLight, AxisAlignedBoundingBox, Blend, Camera, ClearState, Context, CpuModel, Cull, DepthTest, DepthTexture2D, DirectionalLight,
-    Geometry, HasContext, InnerSpace, Interpolation, Model, PhysicalMaterial, Program, RenderStates, RenderTarget, Srgba, Texture2D, Vec2,
-    Vec3, VertexBuffer, Viewer, Viewport, Wrapping, WriteMask, context, degrees, vec2, vec3,
+    Geometry, HasContext, InnerSpace, Interpolation, Mat4, Model, PhysicalMaterial, Program, RenderStates, RenderTarget, Srgba, Texture2D,
+    Vec2, Vec3, VertexBuffer, Viewer, Viewport, Wrapping, WriteMask, context, degrees, vec2, vec3,
 };
 
 use three_d_asset::{Geometry as Shape, Indices, ProjectionType};
@@ -78,6 +78,10 @@ void main() { outColor = rgba; }";
 
 /// the grid's opacity over what's behind it
 const GRID_ALPHA: f32 = 0.35;
+
+/// the grid's lines each way from the one nearest the target, a fixed
+/// count however far in the view is: 41 each way across
+const GRID_REACH: i16 = 20;
 
 // Eye-dome lighting (Boucheny 2009): points are drawn to their own color +
 // depth textures, then composited with each pixel darkened by how much its
@@ -201,9 +205,22 @@ pub(crate) fn iso_dir(up: Vec3) -> Vec3 {
     if up.y > 0.5 { vec3(1.0, 0.8, 1.0) } else { vec3(1.0, -1.0, 0.8) }.normalize()
 }
 
-/// A grid's step for an extent: 1, 2 or 5 times a power of ten, the
-/// smallest that draws fewer than 20 lines across it (so 8 at least).
-/// 1.0 for an extent that's zero or not finite.
+/// The height `cam` shows at its target, in the scene's units: what the
+/// grid's step follows as the view zooms.
+pub(crate) fn view_height(cam: &Camera) -> f32 {
+    let d = (cam.position() - cam.target()).magnitude();
+    match *cam.projection_type() {
+        // three-d scales an orthographic height by the distance to the target
+        ProjectionType::Orthographic { height } => d * height,
+        ProjectionType::Perspective { field_of_view_y } | ProjectionType::Planar { field_of_view_y } => {
+            2.0 * d * (field_of_view_y.0 / 2.0).tan()
+        }
+    }
+}
+
+/// A grid's step for an extent (the view's height at the target): 1, 2 or
+/// 5 times a power of ten, the smallest that draws fewer than 20 lines
+/// across it (so 8 at least). 1.0 for an extent that's zero or not finite.
 pub(crate) fn grid_step(extent: f32) -> f32 {
     let e = f64::from(extent);
     if !(e.is_finite() && e > 0.0) {
@@ -247,10 +264,12 @@ pub struct Scene {
     /// the triad, when asked for: remade as layers come in
     with_axes: bool,
     axes: Option<(VertexBuffer<Vec3>, VertexBuffer<Vec3>)>,
-    /// the grid, when asked for: remade as layers come in; its shader is
-    /// built the first time it's asked for, so thumbnails never build it
+    /// the grid, when asked for: its lines around the origin for one step,
+    /// remade when the zoom changes the step, and its vertex count; its
+    /// shader is built the first time it's asked for, so thumbnails never
+    /// build it
     with_grid: bool,
-    grid: Option<(VertexBuffer<Vec3>, i32)>,
+    grid: RefCell<Option<(f32, VertexBuffer<Vec3>, i32)>>,
     line: Option<Program>,
     bb: AxisAlignedBoundingBox,
     /// +Z for scans and CAD, +Y when every file is glTF (its convention)
@@ -282,7 +301,7 @@ impl Scene {
             with_axes: axes,
             axes: None,
             with_grid: false,
-            grid: None,
+            grid: RefCell::default(),
             line: None,
             bb: AxisAlignedBoundingBox::EMPTY,
             up,
@@ -391,24 +410,18 @@ impl Scene {
             }
         }
         self.with_grid = on && self.line.is_some();
-        self.place();
     }
 
-    /// The triad and the grid where the bbox says, those asked for.
+    /// The triad where the bbox says, if asked for.
     fn place(&mut self) {
         self.place_axes();
-        self.place_grid();
     }
 
-    /// The grid's step, the side of its squares in the files' units, while
-    /// it's shown.
-    pub fn grid_size(&self) -> Option<f32> {
-        if !self.with_grid || self.bb.is_empty() {
-            return None;
-        }
-        let (a, b) = self.grid_axes();
-        let e = self.bb.max() - self.bb.min();
-        Some(grid_step(e.dot(a).max(e.dot(b))))
+    /// The grid's step through `cam`, the side of its squares in the files'
+    /// units, while it's shown: it follows the zoom, 8 to 19 squares across
+    /// the view's height at the target.
+    pub fn grid_size(&self, cam: &Camera) -> Option<f32> {
+        (self.with_grid && !self.bb.is_empty()).then(|| grid_step(view_height(cam)))
     }
 
     /// The grid's two axes: the plane across the up axis.
@@ -420,36 +433,44 @@ impl Scene {
         }
     }
 
-    /// The grid in the plane through the bbox's lowest point along the up
-    /// axis, over its footprint, lines on multiples of the step.
-    fn place_grid(&mut self) {
-        self.grid = None;
-        let Some(step) = self.grid_size() else { return };
-        let (lo, hi) = (self.bb.min(), self.bb.max());
-        let (up, (a, b)) = (self.up, self.grid_axes());
-        // the multiples of the step from below `lo` to above `hi`, along `d`
-        let ticks = |d: Vec3| -> Vec<f32> {
-            let (first, last) = ((lo.dot(d) / step).floor(), (hi.dot(d) / step).ceil());
-            iter::successors(Some(first), |k| Some(k + 1.0))
-                .take_while(|k| *k <= last + 0.5)
-                .take(64)
-                .map(|k| k * step)
-                .collect()
+    /// Draws the grid through `cam`, `mvp` its matrix: in the plane through
+    /// the bbox's lowest point along the up axis, `GRID_REACH` lines each
+    /// way from the multiple of the step nearest the target. The lines are
+    /// made around the origin, again only when the step changes, and moved
+    /// under the target.
+    fn draw_grid(&self, line: &Program, cam: &Camera, mvp: Mat4) {
+        let Some(step) = self.grid_size(cam) else { return };
+        let (a, b) = self.grid_axes();
+        let mut grid = self.grid.borrow_mut();
+        if !matches!(&*grid, Some((s, ..)) if s.to_bits() == step.to_bits()) {
+            let reach = step * f32::from(GRID_REACH);
+            let p: Vec<Vec3> = (-GRID_REACH..=GRID_REACH)
+                .flat_map(|k| {
+                    let t = step * f32::from(k);
+                    [a * t - b * reach, a * t + b * reach, b * t - a * reach, b * t + a * reach]
+                })
+                .collect();
+            *grid = i32::try_from(p.len())
+                .ok()
+                .map(|n| (step, VertexBuffer::new_with_data(&self.ctx, &p), n));
+        }
+        let Some((_, pos, n)) = &*grid else { return };
+        let target = cam.target();
+        let snap = |d: Vec3| d * ((target.dot(d) / step).round() * step);
+        let at = self.up * self.bb.min().dot(self.up) + snap(a) + snap(b);
+        line.use_uniform("mvp", mvp * Mat4::from_translation(at));
+        line.use_uniform("rgba", self.ramp[0].extend(GRID_ALPHA));
+        line.use_vertex_attribute("pos", pos);
+        let states = RenderStates {
+            blend: Blend::TRANSPARENCY,
+            write_mask: WriteMask::COLOR,
+            depth_test: DepthTest::LessOrEqual,
+            ..Default::default()
         };
-        let (ta, tb) = (ticks(a), ticks(b));
-        let floor = up * lo.dot(up);
-        let mut p = vec![];
-        for (along, across, from, to) in [(a, b, &ta, &tb), (b, a, &tb, &ta)] {
-            let (Some(start), Some(end)) = (to.first(), to.last()) else {
-                return;
-            };
-            for t in from {
-                p.extend([floor + along * *t + across * *start, floor + along * *t + across * *end]);
-            }
-        }
-        if let Ok(n) = i32::try_from(p.len()) {
-            self.grid = Some((VertexBuffer::new_with_data(&self.ctx, &p), n));
-        }
+        // SAFETY: the buffer bound just above holds the grid's n vertices
+        line.draw_with(states, cam.viewport(), || unsafe {
+            self.ctx.draw_arrays(context::LINES, 0, *n);
+        });
     }
 
     /// The triad at the bbox's min corner, if asked for.
@@ -542,20 +563,8 @@ impl Scene {
         let Ok(_) = target.write::<Infallible>(|| {
             // over what's drawn, behind what's in front of it, and not in
             // the depth a double click reads
-            if let (Some(line), Some((pos, n))) = (&self.line, &self.grid) {
-                line.use_uniform("mvp", mvp);
-                line.use_uniform("rgba", self.ramp[0].extend(GRID_ALPHA));
-                line.use_vertex_attribute("pos", pos);
-                let states = RenderStates {
-                    blend: Blend::TRANSPARENCY,
-                    write_mask: WriteMask::COLOR,
-                    depth_test: DepthTest::LessOrEqual,
-                    ..Default::default()
-                };
-                // SAFETY: the buffer bound just above holds the grid's n vertices
-                line.draw_with(states, cam.viewport(), || unsafe {
-                    ctx.draw_arrays(context::LINES, 0, *n);
-                });
+            if let Some(line) = &self.line {
+                self.draw_grid(line, cam, mvp);
             }
             if let Some((pos, col)) = &self.axes {
                 prog.use_uniform("mvp", mvp);
@@ -819,6 +828,32 @@ mod tests {
     use three_d::CpuMaterial;
     use three_d_asset::{Positions, Primitive, TriMesh};
 
+    // zooming in, the squares divide; zooming out, they merge
+    #[test]
+    fn grid_step_follows_the_view() {
+        let steps = [1500.0, 900.0, 350.0, 150.0].map(grid_step);
+        assert_eq!(steps, [100.0, 50.0, 20.0, 10.0]);
+    }
+
+    // the height at the target: 2 d tan(fov / 2) in perspective, d times
+    // three-d's height in orthographic
+    #[test]
+    fn view_height_at_the_target() {
+        let vp = Viewport::new_at_origo(100, 100);
+        let mut cam = Camera::new_perspective(
+            vp,
+            vec3(0.0, 0.0, 10.0),
+            vec3(0.0, 0.0, 0.0),
+            Vec3::unit_y(),
+            degrees(90.0),
+            0.1,
+            100.0,
+        );
+        assert!((view_height(&cam) - 20.0).abs() < 1e-4, "{}", view_height(&cam));
+        cam.set_orthographic_projection(0.5, 0.1, 100.0);
+        assert!((view_height(&cam) - 5.0).abs() < 1e-4, "{}", view_height(&cam));
+    }
+
     #[test]
     fn grid_step_round() {
         assert_eq!(grid_step(1.0), 0.1);
@@ -970,10 +1005,10 @@ mod tests {
             )
             .unwrap();
             let without = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
-            assert_eq!(scene.grid_size(), None);
+            let cam = scene.camera(Viewport::new_at_origo(64, 64));
+            assert_eq!(scene.grid_size(&cam), None);
             scene.set_grid(true);
-            // a unit triangle: squares of a tenth
-            assert_eq!(scene.grid_size(), Some(0.1));
+            assert_eq!(scene.grid_size(&cam), Some(grid_step(view_height(&cam))));
             let with = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
             assert!(with > without, "grid adds nothing: {with} vs {without}");
             scene.set_grid(false);
