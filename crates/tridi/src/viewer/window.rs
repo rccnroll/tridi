@@ -152,7 +152,7 @@ impl Gl {
         let context = Context::from_gl_context(Arc::new(gl)).map_err(|source| RenderError::Gl { step: "load GL", source })?;
         // SAFETY: a plain query on the current context
         debug!(renderer = unsafe { context.get_parameter_string(context::RENDERER) }, "GL");
-        let scene = Scene::new(&context, vec![input], true, up, theme.ramp)?;
+        let scene = Scene::new(&context, vec![input], true, up, theme.ramp, theme.scale())?;
         let cam = scene.camera(viewport(&window));
         let gui = GUI::new(&context);
         gui.context().set_visuals(if theme.is_dark() {

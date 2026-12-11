@@ -568,7 +568,7 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = crate::Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2]).unwrap();
+        let scene = crate::Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
         let style = Style {
             shade: Shade::Tint,
             size: 3.0,

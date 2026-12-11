@@ -29,13 +29,13 @@ pub fn own_colors(c: &Cloud, tint: Option<[f32; 3]>) -> Option<&[[f32; 3]]> {
 
 /// Today's rule, what a file's `Auto` means: its own colors if kept
 /// (`own`, see `own_colors`), else its tint among `several` files, else the
-/// Z ramp.
+/// height ramp.
 #[must_use]
 pub(crate) fn auto_mode(own: bool, several: bool) -> ColorMode {
     match (own, several) {
         (true, _) => ColorMode::Rgb,
         (false, true) => ColorMode::Tint,
-        (false, false) => ColorMode::Axis(2),
+        (false, false) => ColorMode::Height,
     }
 }
 
@@ -165,13 +165,13 @@ mod tests {
         assert_eq!((n, rest), (None, some));
     }
 
-    // today's rule: own colors, else a tint among several files, else the Z ramp
+    // today's rule: own colors, else a tint among several files, else the height ramp
     #[test]
     fn auto_is_todays_rule() {
         assert_eq!(auto_shade(true, true), Shade::Rgb);
         assert_eq!(auto_shade(true, false), Shade::Rgb);
         assert_eq!(auto_shade(false, true), Shade::Tint);
-        assert_eq!(auto_shade(false, false), Shade::Axis(2));
+        assert_eq!(auto_shade(false, false), Shade::Height);
     }
 }
 

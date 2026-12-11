@@ -417,7 +417,7 @@ mod tests {
         // N's: a normal per point, kept beside the points picking uses
         assert_eq!((r.normals.len(), r.vertices.len()), (2, 0));
         assert_eq!(c.fields, ["intensity", "curvature"]);
-        assert_eq!((c.auto.clone(), r.tint), (ColorMode::Axis(2), tint));
+        assert_eq!((c.auto.clone(), r.tint), (ColorMode::Height, tint));
         // several files: a tint, unless its own colors say something
         assert_eq!(ready(cloud(None, &[]), tint, true).caps.auto, ColorMode::Tint);
         let grey = Some(vec![[0.5; 3]; 2]);

@@ -83,7 +83,7 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[0.0; 3]; 2]).unwrap();
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
         let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[Style::default()]);
         assert_eq!(img.len(), 64 * 64 * 4);
         let dark = |rows: &[u8]| rows.chunks(4).filter(|p| p[0] < 128).count();
@@ -109,7 +109,9 @@ mod tests {
             normals: Some(vec![[0.0, 0.0, 1.0]; n]),
             fields: vec![field],
         });
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]).unwrap();
+        // the scale red, yellow, green, cyan, blue: not the ramp's red to blue
+        let scale = [[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]];
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], scale).unwrap();
         let center = |shade, tint| {
             let style = Style {
                 shade,
@@ -127,11 +129,14 @@ mod tests {
         // (0.5, 0.5, 1.0), darkened a little by the eye-dome lighting
         let [r, g, b] = center(Shade::Normals, [0.0; 3]);
         assert!(b > 180 && (r - g).abs() < 8 && (b - 2 * r).abs() < 16, "normals: {r} {g} {b}");
-        // halfway along x: halfway between the ramp's ends, red and blue
+        // halfway along x: the scale's middle stop, green
         for shade in [Shade::Field(0), Shade::Axis(0)] {
             let [r, g, b] = center(shade, [0.0; 3]);
-            assert!(r > 90 && b > 90 && (r - b).abs() < 24 && g < 30, "{shade:?}: {r} {g} {b}");
+            assert!(g > 180 && r < 40 && b < 40, "{shade:?}: {r} {g} {b}");
         }
+        // all at z = 0: the height ramp's low end, red
+        let [r, g, b] = center(Shade::Height, [0.0; 3]);
+        assert!(r > 180 && g < 30 && b < 30, "height: {r} {g} {b}");
     }
 
     /// `scene` through `cam` at `size` px, background `bg`, RGBA top row first.
@@ -169,7 +174,7 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2]).unwrap();
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
         let style = Style {
             shade: Shade::Tint,
             tint: [1.0; 3],
@@ -209,7 +214,8 @@ mod tests {
             normals: None,
             fields: vec![field],
         });
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]).unwrap();
+        let scale = [[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]];
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], scale).unwrap();
         let style = Style {
             shade: Shade::Field(0),
             ..Style::default()
@@ -239,7 +245,7 @@ mod tests {
                 normals: Some(normals),
                 fields: vec![],
             });
-            let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2]).unwrap();
+            let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
             let style = Style {
                 shade: Shade::Normals,
                 ..Style::default()

@@ -24,8 +24,9 @@ use crate::{
 // The color is the layer's style: `mode` 0 its own colors, 1 the flat
 // `tint`, 2 the normal's direction as a normal map, 3 a ramp from `rampA` to
 // `rampB` over `lo..lo + span` of the coordinate `axis` (0..2) or, with axis
-// 3, of the attribute `scalar`. An attribute the mode doesn't read may be
-// unbound: GL gives it a constant.
+// 3, of the attribute `scalar`, 4 the same through the five stops of
+// `scale`. An attribute the mode doesn't read may be unbound: GL gives it a
+// constant.
 const VS: &str = "
 uniform mat4 mvp;
 uniform float psize;
@@ -34,6 +35,7 @@ uniform int axis;
 uniform vec3 tint;
 uniform vec3 rampA;
 uniform vec3 rampB;
+uniform vec3 scale[5];
 uniform float lo;
 uniform float span;
 in vec3 pos;
@@ -52,7 +54,14 @@ void main() {
         col = normal * 0.5 + 0.5;
     } else {
         float s = axis == 0 ? pos.x : axis == 1 ? pos.y : axis == 2 ? pos.z : scalar;
-        col = mix(rampA, rampB, clamp((s - lo) / span, 0.0, 1.0));
+        float t = clamp((s - lo) / span, 0.0, 1.0);
+        if (mode == 3) {
+            col = mix(rampA, rampB, t);
+        } else {
+            float x = t * 4.0;
+            int i = int(min(floor(x), 3.0));
+            col = mix(scale[i], scale[i + 1], x - float(i));
+        }
     }
 }";
 
@@ -149,10 +158,12 @@ pub enum Shade {
     Tint,
     /// the normal's direction, x y z as r g b
     Normals,
-    /// the theme's ramp along an axis, 0 x, 1 y, 2 z
+    /// the theme's scale along an axis, 0 x, 1 y, 2 z
     Axis(usize),
-    /// the theme's ramp over a field: its index in `PointsIn::fields`
+    /// the theme's scale over a field: its index in `PointsIn::fields`
     Field(usize),
+    /// the theme's two-color ramp along z: a file's height at the start
+    Height,
 }
 
 /// How a layer is drawn this frame.
@@ -231,6 +242,8 @@ pub struct Scene {
     visible: Vec<bool>,
     /// the theme's ramp, low end to high
     ramp: [Vec3; 2],
+    /// the theme's scale, low end to high
+    scale: [Vec3; 5],
     /// the triad, when asked for: remade as layers come in
     with_axes: bool,
     axes: Option<(VertexBuffer<Vec3>, VertexBuffer<Vec3>)>,
@@ -246,8 +259,8 @@ pub struct Scene {
 
 impl Scene {
     /// With `axes`, the triad sits at the min corner of the bbox (size 20% of
-    /// the largest extent, like 1.0).
-    pub fn new(ctx: &Context, inputs: Vec<Input>, axes: bool, up: Vec3, ramp: [[f32; 3]; 2]) -> RenderResult<Scene> {
+    /// the largest extent, like 1.0). `ramp` and `scale` are the theme's.
+    pub fn new(ctx: &Context, inputs: Vec<Input>, axes: bool, up: Vec3, ramp: [[f32; 3]; 2], scale: [[f32; 3]; 5]) -> RenderResult<Scene> {
         // SAFETY: a state flag on the context the caller made current
         unsafe { ctx.enable(context::PROGRAM_POINT_SIZE) };
         let mut scene = Scene {
@@ -265,6 +278,7 @@ impl Scene {
             layers: vec![],
             visible: vec![],
             ramp: ramp.map(Vec3::from),
+            scale: scale.map(Vec3::from),
             with_axes: axes,
             axes: None,
             with_grid: false,
@@ -602,6 +616,7 @@ impl Scene {
                 let [ramp_a, ramp_b] = self.ramp;
                 prog.use_uniform("rampA", ramp_a);
                 prog.use_uniform("rampB", ramp_b);
+                prog.use_uniform_array("scale", &self.scale);
                 for (i, l) in self.shown() {
                     if let Layer::Points(points) = l {
                         points.draw(prog, ctx, own.viewport(), style(i));
@@ -757,28 +772,29 @@ struct Field {
 
 impl Points {
     /// Draws the points with `style`, binding only what its shade reads.
-    /// What the layer lacks draws as the Z ramp, today's rule without colors.
+    /// What the layer lacks draws as the height ramp, today's rule without colors.
     fn draw(&self, prog: &Program, ctx: &Context, vp: Viewport, style: Style) {
         prog.use_uniform("psize", style.size);
         prog.use_vertex_attribute("pos", &self.pos);
-        let z_ramp = (3_i32, 2_i32, self.axes[2]);
+        let height = (3_i32, 2_i32, self.axes[2]);
         let (mode, axis, (lo, span)) = match style.shade {
-            Shade::Rgb => self.color.as_ref().map_or(z_ramp, |c| {
+            Shade::Height => height,
+            Shade::Rgb => self.color.as_ref().map_or(height, |c| {
                 prog.use_vertex_attribute("color", c);
                 (0, 0, (0.0, 1.0))
             }),
             Shade::Tint => (1, 0, (0.0, 1.0)),
-            Shade::Normals => self.normal.as_ref().map_or(z_ramp, |nb| {
+            Shade::Normals => self.normal.as_ref().map_or(height, |nb| {
                 prog.use_vertex_attribute("normal", nb);
                 (2, 0, (0.0, 1.0))
             }),
             Shade::Axis(a) => match (i32::try_from(a), self.axes.get(a)) {
-                (Ok(axis), Some(r)) => (3, axis, *r),
-                _ => z_ramp,
+                (Ok(axis), Some(r)) => (4, axis, *r),
+                _ => height,
             },
-            Shade::Field(f) => self.fields.get(f).and_then(Option::as_ref).map_or(z_ramp, |f| {
+            Shade::Field(f) => self.fields.get(f).and_then(Option::as_ref).map_or(height, |f| {
                 prog.use_vertex_attribute("scalar", &f.values);
-                (3, 3, f.range)
+                (4, 3, f.range)
             }),
         };
         prog.use_uniform("mode", mode);
@@ -893,7 +909,7 @@ mod tests {
                 }
             })
             .unwrap();
-            let scene = Scene::new(&ctx, inputs, false, Vec3::unit_y(), [[0.0; 3]; 2]).unwrap();
+            let scene = Scene::new(&ctx, inputs, false, Vec3::unit_y(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
             let filled = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
             let wire = Style {
                 wire: true,
@@ -916,7 +932,15 @@ mod tests {
                 ..Default::default()
             };
             tri.compute_normals();
-            let scene = Scene::new(&ctx, vec![Input::Mesh(red(tri))], false, Vec3::unit_z(), [[0.0; 3]; 2]).unwrap();
+            let scene = Scene::new(
+                &ctx,
+                vec![Input::Mesh(red(tri))],
+                false,
+                Vec3::unit_z(),
+                [[0.0; 3]; 2],
+                [[0.0; 3]; 5],
+            )
+            .unwrap();
             let both = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
             let cull = Style {
                 cull: true,
@@ -936,7 +960,15 @@ mod tests {
                 ..Default::default()
             };
             tri.compute_normals();
-            let mut scene = Scene::new(&ctx, vec![Input::Mesh(red(tri))], false, Vec3::unit_z(), [[0.0; 3]; 2]).unwrap();
+            let mut scene = Scene::new(
+                &ctx,
+                vec![Input::Mesh(red(tri))],
+                false,
+                Vec3::unit_z(),
+                [[0.0; 3]; 2],
+                [[0.0; 3]; 5],
+            )
+            .unwrap();
             let without = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
             assert_eq!(scene.grid_size(), None);
             scene.set_grid(true);

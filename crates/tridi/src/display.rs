@@ -36,10 +36,13 @@ pub(crate) enum ColorMode {
     Tint,
     /// The normal's direction.
     Normals,
-    /// The height ramp along an axis: 0 x, 1 y, 2 z.
+    /// The theme's scale along an axis: 0 x, 1 y, 2 z.
     Axis(usize),
-    /// The ramp over a scalar field, by name.
+    /// The theme's scale over a scalar field, by name.
     Field(String),
+    /// The theme's two-color height ramp along Z: what `Auto` is for one
+    /// file without colors. Never a step of C: Z is the scale.
+    Height,
 }
 
 /// What a file can show, known once it's read.
@@ -185,15 +188,15 @@ pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3]) -
 
 /// The shader's shade for mode `m` of a file whose fields are `fields` (in
 /// file order, as the scene got them): a field by its index. `Auto`, or a
-/// field the file lacks, is the Z ramp, as the scene draws what it can't.
+/// field the file lacks, is the height ramp, as the scene draws what it can't.
 pub(crate) fn shade(m: &ColorMode, fields: &[String]) -> Shade {
     match m {
         ColorMode::Rgb => Shade::Rgb,
         ColorMode::Tint => Shade::Tint,
         ColorMode::Normals => Shade::Normals,
         ColorMode::Axis(a) => Shade::Axis(*a),
-        ColorMode::Field(name) => fields.iter().position(|f| f == name).map_or(Shade::Axis(2), Shade::Field),
-        ColorMode::Auto => Shade::Axis(2),
+        ColorMode::Field(name) => fields.iter().position(|f| f == name).map_or(Shade::Height, Shade::Field),
+        ColorMode::Auto | ColorMode::Height => Shade::Height,
     }
 }
 
@@ -203,7 +206,7 @@ pub(crate) fn shade(m: &ColorMode, fields: &[String]) -> Shade {
 
 #[cfg(test)]
 mod tests {
-    use super::ColorMode::{Auto, Axis, Field, Rgb, Tint};
+    use super::ColorMode::{Auto, Axis, Field, Height, Rgb, Tint};
     use super::*;
 
     fn cloud(rgb: bool, normals: bool, fields: &[&str]) -> Caps {
@@ -212,7 +215,7 @@ mod tests {
             rgb,
             normals,
             fields: fields.iter().map(|s| (*s).to_owned()).collect(),
-            auto: Axis(2),
+            auto: Height,
         }
     }
 
@@ -265,7 +268,7 @@ mod tests {
             ..Display::default()
         };
         let s = settings(&all, &Overrides::default(), &cloud(true, false, &[]), [0.1; 3]);
-        assert_eq!(s.color, Axis(2)); // its auto
+        assert_eq!(s.color, Height); // its auto
         let mesh = Caps {
             mesh: true,
             rgb: true,
@@ -310,8 +313,10 @@ mod tests {
     fn field_by_its_index_in_the_file() {
         let fields = ["z_score".to_owned(), "intensity".to_owned()];
         assert_eq!(shade(&Field("intensity".into()), &fields), Shade::Field(1));
-        assert_eq!(shade(&Field("label".into()), &fields), Shade::Axis(2));
+        assert_eq!(shade(&Field("label".into()), &fields), Shade::Height);
         assert_eq!(shade(&Axis(0), &fields), Shade::Axis(0));
+        // the start's height ramp is not Z's scale
+        assert_eq!((shade(&Auto, &fields), shade(&Axis(2), &fields)), (Shade::Height, Shade::Axis(2)));
     }
 
     // the steps go as far as 1 to 20 px allow, and no farther

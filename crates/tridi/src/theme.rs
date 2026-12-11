@@ -36,6 +36,27 @@ pub const DARK: Theme = Theme {
     mesh: [0.85, 0.87, 0.91], // nord4
 };
 
+/// The scale of the X, Y and Z modes and of the fields, low to high, for a
+/// light background: Nord's hues from a deep blue through teal and green to
+/// an amber, each lighter than the one before and all dark enough to read.
+const LIGHT_SCALE: [[f32; 3]; 5] = [
+    [0.18, 0.22, 0.38], // nord0's blue, deeper
+    [0.25, 0.40, 0.58], // nord10, darkened
+    [0.20, 0.51, 0.55], // nord7, darkened
+    [0.40, 0.58, 0.32], // nord14, darkened
+    [0.80, 0.58, 0.22], // nord13 toward nord12, darkened
+];
+
+/// The same for a dark background: from nord10 blue up to nord13 yellow,
+/// all light enough to read.
+const DARK_SCALE: [[f32; 3]; 5] = [
+    [0.37, 0.51, 0.67], // nord10
+    [0.40, 0.62, 0.73], // nord10 toward nord8
+    [0.47, 0.73, 0.70], // nord7 toward nord14
+    [0.70, 0.80, 0.50], // nord14 toward nord13
+    [0.94, 0.82, 0.55], // nord13
+];
+
 /// How far the hue turns from one tint to the next, in degrees.
 const GOLDEN_ANGLE: f32 = 137.508;
 /// Where the sequence starts, in degrees past the first palette hue: chosen
@@ -111,6 +132,15 @@ impl Theme {
             c = from_hsl(hue, sat, l);
         }
         c
+    }
+
+    /// The scale of the X, Y and Z modes and of the fields, low end first:
+    /// five stops the shader runs through, the light or dark background's,
+    /// as `is_dark` says. The height ramp a file shows at the start stays
+    /// `ramp`.
+    #[must_use]
+    pub fn scale(&self) -> [[f32; 3]; 5] {
+        if self.is_dark() { DARK_SCALE } else { LIGHT_SCALE }
     }
 
     /// Whether the background is dark, by its luminance (Rec. 709 weights):
@@ -205,6 +235,28 @@ mod tests {
                 for j in 0..i {
                     assert!(tints[i] != tints[j], "{}: tints {j} and {i} equal", t.name);
                 }
+            }
+        }
+    }
+
+    /// Relative luminance (WCAG): sRGB undone, then Rec. 709's weights.
+    fn luminance(c: [f32; 3]) -> f32 {
+        let [r, g, b] = c.map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    // the scale reads as low to high: lighter at every stop, each told
+    // from the next, none lost on the background
+    #[test]
+    fn scale_lighter_at_every_stop_and_readable() {
+        for t in THEMES {
+            let s = t.scale();
+            let far = |c: [f32; 3]| (mean(c) - mean(t.bg)).abs() > 0.2;
+            assert!(s.iter().all(|&c| far(c)), "{}: a stop too close to the background", t.name);
+            let d = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>().sqrt();
+            for (i, w) in s.windows(2).enumerate() {
+                assert!(luminance(w[1]) > luminance(w[0]), "{}: stop {} no lighter than {i}", t.name, i + 1);
+                assert!(d(w[0], w[1]) > 0.1, "{}: stops {i} and {} look alike", t.name, i + 1);
             }
         }
     }

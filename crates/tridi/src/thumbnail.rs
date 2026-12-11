@@ -65,7 +65,7 @@ pub fn thumbnail(path: &Path, size: u32, theme: &Theme) -> ThumbnailResult<Thumb
     })?;
     let (ctx, _keep) = headless()?;
     // no axis triad: at thumbnail size it's only noise
-    let scene = Scene::new(&ctx, inputs, false, up_for(is_gltf(path)), theme.ramp)?;
+    let scene = Scene::new(&ctx, inputs, false, up_for(is_gltf(path)), theme.ramp, theme.scale())?;
     Ok(Thumbnail {
         rgba: offscreen(&ctx, &scene, size, theme.bg, &styles),
         skipped,

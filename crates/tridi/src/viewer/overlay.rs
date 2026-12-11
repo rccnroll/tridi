@@ -69,6 +69,7 @@ pub(crate) fn mode_label(m: &ColorMode) -> &str {
         ColorMode::Axis(1) => "Y ramp",
         ColorMode::Axis(_) => "Z ramp",
         ColorMode::Field(name) => name,
+        ColorMode::Height => "height",
     }
 }
 

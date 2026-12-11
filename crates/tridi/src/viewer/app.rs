@@ -1723,11 +1723,12 @@ mod tests {
         assert_eq!(legend_mode(&Display::default(), &own, &ColorMode::Tint), None);
     }
 
-    // a file whose auto is its last mode (the Z ramp): C still stops on auto
+    // a file whose auto is the height ramp: C stops on auto, and on Z,
+    // whose scale is another look
     #[test]
     fn c_always_comes_back_to_auto() {
         let z = Caps {
-            auto: ColorMode::Axis(2),
+            auto: ColorMode::Height,
             ..tinted(&[])
         };
         let caps = [Some(&z)];
@@ -1739,14 +1740,20 @@ mod tests {
         })
         .take(presses)
         .collect();
-        assert!(seen.contains(&ColorMode::Auto), "all files: {seen:?}");
+        assert!(
+            seen.contains(&ColorMode::Auto) && seen.contains(&ColorMode::Axis(2)),
+            "all files: {seen:?}"
+        );
         let seen: Vec<ColorMode> = iter::repeat_with(|| {
             cycle(&mut all, &mut o, &caps, Some(0));
             o[0].color.clone().unwrap()
         })
         .take(presses)
         .collect();
-        assert!(seen.contains(&ColorMode::Auto), "one file: {seen:?}");
+        assert!(
+            seen.contains(&ColorMode::Auto) && seen.contains(&ColorMode::Axis(2)),
+            "one file: {seen:?}"
+        );
     }
 
     #[test]
