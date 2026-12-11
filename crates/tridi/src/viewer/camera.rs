@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use three_d::{Camera, InnerSpace, MetricSpace, RenderTarget, ScissorBox, SquareMatrix, Vec3, Viewport, degrees, vec3, vec4};
 use three_d_asset::ProjectionType;
 
-use crate::{px_f32, render::iso_dir};
+use crate::{
+    px_f32,
+    render::{iso_dir, view_height},
+};
 
 // }}}
 
@@ -70,18 +73,6 @@ pub(crate) fn set_ortho(cam: &mut Camera, on: bool, fov: f32) {
         cam.set_orthographic_projection(2.0 * (fov.to_radians() / 2.0).tan(), near, far);
     } else {
         cam.set_perspective_projection(degrees(fov), near, far);
-    }
-}
-
-/// The height the camera shows at its target, world units: what a pixel
-/// of drag or a pan step moves.
-pub(crate) fn view_height(cam: &Camera) -> f32 {
-    let dist = cam.position().distance(cam.target());
-    match *cam.projection_type() {
-        ProjectionType::Orthographic { height } => dist * height,
-        ProjectionType::Perspective { field_of_view_y } | ProjectionType::Planar { field_of_view_y } => {
-            2.0 * dist * (field_of_view_y.0 / 2.0).tan()
-        }
     }
 }
 

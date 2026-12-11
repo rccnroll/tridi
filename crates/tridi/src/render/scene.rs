@@ -79,9 +79,13 @@ void main() { outColor = rgba; }";
 /// the grid's opacity over what's behind it
 const GRID_ALPHA: f32 = 0.35;
 
-/// the grid's lines each way from the one nearest the target, a fixed
-/// count however far in the view is: 41 each way across
-const GRID_REACH: i16 = 20;
+/// the grid's lines each way from the one nearest the target, per unit of
+/// the view's width over its height (a step is a 19th of the height at
+/// most, so 10 reach a square view's side), and at most, however wide the
+/// window and far in the view
+const GRID_REACH: f32 = 20.0;
+
+const GRID_REACH_MAX: i16 = 80;
 
 // Eye-dome lighting (Boucheny 2009): points are drawn to their own color +
 // depth textures, then composited with each pixel darkened by how much its
@@ -206,7 +210,8 @@ pub(crate) fn iso_dir(up: Vec3) -> Vec3 {
 }
 
 /// The height `cam` shows at its target, in the scene's units: what the
-/// grid's step follows as the view zooms.
+/// grid's step follows as the view zooms, what a pixel of drag or a pan
+/// step moves.
 pub(crate) fn view_height(cam: &Camera) -> f32 {
     let d = (cam.position() - cam.target()).magnitude();
     match *cam.projection_type() {
@@ -215,6 +220,24 @@ pub(crate) fn view_height(cam: &Camera) -> f32 {
         ProjectionType::Perspective { field_of_view_y } | ProjectionType::Planar { field_of_view_y } => {
             2.0 * d * (field_of_view_y.0 / 2.0).tan()
         }
+    }
+}
+
+/// The grid's lines each way from the target for a view `aspect` (width
+/// over height): enough to the sides of a wide one, never past
+/// `GRID_REACH_MAX`.
+pub(crate) fn grid_reach(aspect: f32) -> i16 {
+    let lines = (GRID_REACH * aspect.max(1.0)).ceil();
+    if lines.is_finite() && lines < f32::from(GRID_REACH_MAX) {
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "a whole number from 20 up to 80"
+        )]
+        let lines = lines as i16;
+        lines
+    } else {
+        GRID_REACH_MAX
     }
 }
 
@@ -244,6 +267,10 @@ pub(crate) fn grid_step(extent: f32) -> f32 {
     step
 }
 
+/// The grid's lines on the GPU: their step, their reach each way, the
+/// buffer and its vertex count.
+type GridLines = (f32, i16, VertexBuffer<Vec3>, i32);
+
 /// What goes on screen: one layer per opened file, plus the axis triad
 /// and the ground grid.
 pub struct Scene {
@@ -264,12 +291,13 @@ pub struct Scene {
     /// the triad, when asked for: remade as layers come in
     with_axes: bool,
     axes: Option<(VertexBuffer<Vec3>, VertexBuffer<Vec3>)>,
-    /// the grid, when asked for: its lines around the origin for one step,
-    /// remade when the zoom changes the step, and its vertex count; its
+    /// the grid, when asked for: its lines around the origin for one step
+    /// and reach, remade when the zoom or the window changes those, and its
+    /// vertex count; its
     /// shader is built the first time it's asked for, so thumbnails never
     /// build it
     with_grid: bool,
-    grid: RefCell<Option<(f32, VertexBuffer<Vec3>, i32)>>,
+    grid: RefCell<Option<GridLines>>,
     line: Option<Program>,
     bb: AxisAlignedBoundingBox,
     /// +Z for scans and CAD, +Y when every file is glTF (its convention)
@@ -434,17 +462,18 @@ impl Scene {
     }
 
     /// Draws the grid through `cam`, `mvp` its matrix: in the plane through
-    /// the bbox's lowest point along the up axis, `GRID_REACH` lines each
+    /// the bbox's lowest point along the up axis, `grid_reach` lines each
     /// way from the multiple of the step nearest the target. The lines are
-    /// made around the origin, again only when the step changes, and moved
-    /// under the target.
+    /// made around the origin, again only when the step or the reach
+    /// changes, and moved under the target.
     fn draw_grid(&self, line: &Program, cam: &Camera, mvp: Mat4) {
         let Some(step) = self.grid_size(cam) else { return };
         let (a, b) = self.grid_axes();
+        let lines = grid_reach(cam.viewport().aspect());
         let mut grid = self.grid.borrow_mut();
-        if !matches!(&*grid, Some((s, ..)) if s.to_bits() == step.to_bits()) {
-            let reach = step * f32::from(GRID_REACH);
-            let p: Vec<Vec3> = (-GRID_REACH..=GRID_REACH)
+        if !matches!(&*grid, Some((s, l, ..)) if s.to_bits() == step.to_bits() && *l == lines) {
+            let reach = step * f32::from(lines);
+            let p: Vec<Vec3> = (-lines..=lines)
                 .flat_map(|k| {
                     let t = step * f32::from(k);
                     [a * t - b * reach, a * t + b * reach, b * t - a * reach, b * t + a * reach]
@@ -452,9 +481,9 @@ impl Scene {
                 .collect();
             *grid = i32::try_from(p.len())
                 .ok()
-                .map(|n| (step, VertexBuffer::new_with_data(&self.ctx, &p), n));
+                .map(|n| (step, lines, VertexBuffer::new_with_data(&self.ctx, &p), n));
         }
-        let Some((_, pos, n)) = &*grid else { return };
+        let Some((_, _, pos, n)) = &*grid else { return };
         let target = cam.target();
         let snap = |d: Vec3| d * ((target.dot(d) / step).round() * step);
         let at = self.up * self.bb.min().dot(self.up) + snap(a) + snap(b);
@@ -827,6 +856,19 @@ mod tests {
     use super::*;
     use three_d::CpuMaterial;
     use three_d_asset::{Positions, Primitive, TriMesh};
+
+    // a wide window gets lines out to its sides, within the cap
+    #[test]
+    fn grid_reaches_the_sides() {
+        assert_eq!(grid_reach(1.0), 20);
+        assert_eq!(grid_reach(0.5), 20, "a tall window: the height's reach");
+        assert_eq!(grid_reach(16.0 / 9.0), 36);
+        // half the width, 19 squares a height at most: 9.5 per unit of aspect
+        for aspect in [1.0_f32, 1.78, 2.4, 3.5] {
+            assert!(f32::from(grid_reach(aspect)) >= 9.5 * aspect, "{aspect}");
+        }
+        assert_eq!((grid_reach(10.0), grid_reach(f32::NAN)), (GRID_REACH_MAX, 20));
+    }
 
     // zooming in, the squares divide; zooming out, they merge
     #[test]

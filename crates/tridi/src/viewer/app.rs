@@ -36,7 +36,7 @@ use super::{
         view_dir, view_text,
     },
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
-    navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate},
+    navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate, pans},
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Click, Look, PanelView, click, draw_marks, draw_normals, hint, note, overlay, picker, picks_panel, row, status_line},
     window::{Gl, scale, viewport, with_event_loop},
@@ -141,7 +141,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         cursor: None,
         button: None,
         mods: Modifiers::default(),
-        size_wheel: 0.0,
+        size_wheel: (None, 0.0),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let ran = with_event_loop(|events| {
@@ -261,9 +261,10 @@ struct App {
     cursor: Option<(f32, f32)>,
     button: Option<MouseButton>,
     mods: Modifiers,
-    /// the point size's wheel turned short of a notch, in notches: a
-    /// touchpad's small turns add up to a step
-    size_wheel: f32,
+    /// the point size's wheel turned short of a notch, in notches, and the
+    /// file it was on (None: all files): a touchpad's small turns add up to
+    /// a step
+    size_wheel: (Option<usize>, f32),
 }
 
 impl App {
@@ -407,6 +408,8 @@ impl App {
                 };
                 if shift {
                     pan_step(&mut gl.cam, dx, dy);
+                    // the target leaves the double-clicked point
+                    self.orbit_point = false;
                 } else {
                     orbit_step(&mut gl.cam, self.up, dx, dy);
                 }
@@ -699,7 +702,7 @@ impl App {
         let Some(gl) = self.gl.as_ref() else { return vec![] };
         let mvp = gl.cam.projection() * gl.cam.view();
         let size = logical_size(&gl.window);
-        // a surface pick of no one file shows while anything does
+        // a surface pick of no one file always shows
         let shown =
             |file: Option<usize>| file.is_none_or(|f| layer(&self.files, f).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)));
         (self.picks.iter().enumerate())
@@ -742,6 +745,14 @@ impl App {
     fn resize(&mut self, by: i32) {
         let target = self.target();
         resize(&mut self.display, &mut self.overrides, target, by);
+    }
+
+    /// The wheel turned `y` wheel units on the point size: its whole
+    /// notches, under the mouse rule.
+    fn wheel_size(&mut self, y: f32) {
+        let target = self.target();
+        let by = size_notches(&mut self.size_wheel, target, y);
+        self.resize(by);
     }
 
     /// Each layer's style this frame, sizes in physical pixels at `dpr`.
@@ -1113,6 +1124,8 @@ impl ApplicationHandler<Loaded> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(f64::from(dpr));
                 if let (Some((x, y)), Some(b)) = (self.cursor, self.button) {
+                    // a pan takes the target off the double-clicked point
+                    self.orbit_point &= !pans(b, self.mods.shift);
                     let at = position.cast::<f32>();
                     events.push(Event::MouseMotion {
                         button: Some(b),
@@ -1147,8 +1160,7 @@ impl ApplicationHandler<Loaded> for App {
                 // row, that file's: not the view
                 // (`target()`, spelled out: `gl` holds `self` for the view below)
                 if self.mods.alt || (self.legend && row(&self.rows, self.cursor).is_some()) {
-                    let by = notches(&mut self.size_wheel, y);
-                    self.resize(by);
+                    self.wheel_size(y);
                     return self.request_redraw();
                 }
                 // Shift + wheel: the field of view, up narrows it as a zoom in
@@ -1309,11 +1321,28 @@ fn resize(all: &mut Display, overrides: &mut [Overrides], target: Option<usize>,
     *step = step.saturating_add(by).clamp(STEP_MIN, STEP_MAX);
 }
 
+/// The point size's whole steps for a wheel turn of `delta` on `target`
+/// (a legend row's file, or None for all files), `pending` the turn left
+/// short of a notch and the target it was on: another target starts over.
+fn size_notches(pending: &mut (Option<usize>, f32), target: Option<usize>, delta: f32) -> i32 {
+    if pending.0 != target {
+        *pending = (target, 0.0);
+    }
+    notches(&mut pending.1, delta)
+}
+
 /// The whole notches in `pending` and a turn of `delta` wheel units, the
 /// rest kept in `pending` for the next turn; a turn the other way starts
-/// over, so a touchpad never stalls nor jumps.
+/// over, so a touchpad never stalls nor jumps. A turn that isn't a number
+/// is no turn, and leaves nothing behind.
 fn notches(pending: &mut f32, delta: f32) -> i32 {
+    if !pending.is_finite() {
+        *pending = 0.0;
+    }
     let turn = delta / WHEEL_NOTCH;
+    if !turn.is_finite() {
+        return 0;
+    }
     if *pending * turn < 0.0 {
         *pending = 0.0;
     }
@@ -1323,7 +1352,7 @@ fn notches(pending: &mut f32, delta: f32) -> i32 {
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "a wheel turn's notches, far below i32's range; a NaN is 0"
+        reason = "a finite wheel turn's notches, far below i32's range"
     )]
     let whole = whole as i32;
     whole
@@ -1732,6 +1761,25 @@ mod tests {
         notches(&mut pending, WHEEL_NOTCH * 0.75);
         assert_eq!(notches(&mut pending, -WHEEL_NOTCH * 0.5), 0);
         assert_eq!(notches(&mut pending, -WHEEL_NOTCH * 0.5), -1);
+        // a turn that isn't a number counts for nothing, and spoils nothing
+        notches(&mut pending, WHEEL_NOTCH * 0.5);
+        for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(notches(&mut pending, odd), 0);
+        }
+        assert_eq!(notches(&mut pending, WHEEL_NOTCH * 0.5), 1);
+        let mut spoilt = f32::NAN;
+        assert_eq!(notches(&mut spoilt, WHEEL_NOTCH), 1);
+        assert_eq!(spoilt, 0.0);
+    }
+
+    // a turn short of a notch on one row isn't owed to another, nor to all files
+    #[test]
+    fn wheel_leftover_stays_with_its_target() {
+        let mut pending = (None, 0.0);
+        assert_eq!(size_notches(&mut pending, Some(1), WHEEL_NOTCH * 0.75), 0);
+        assert_eq!(size_notches(&mut pending, Some(2), WHEEL_NOTCH * 0.5), 0);
+        assert_eq!(size_notches(&mut pending, None, WHEEL_NOTCH * 0.5), 0);
+        assert_eq!(size_notches(&mut pending, None, WHEEL_NOTCH * 0.5), 1);
     }
 
     #[test]

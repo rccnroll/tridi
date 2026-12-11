@@ -4,8 +4,9 @@
 
 use three_d::{Camera, Event, InnerSpace, MetricSpace, MouseButton, Vec3};
 
-use super::camera::{orbit, view_height};
+use super::camera::orbit;
 use crate::px_f32;
+use crate::render::view_height;
 
 // }}}
 
@@ -33,6 +34,11 @@ pub(crate) const ZOOM_MAX: f32 = 15.0;
 
 // ======================================== Navigation ========================================= {{{
 
+/// Whether a drag with button `b` pans: right or middle, or any with Shift.
+pub(crate) fn pans(b: MouseButton, shift: bool) -> bool {
+    matches!(b, MouseButton::Right | MouseButton::Middle) || shift
+}
+
 /// Mouse navigation around the camera's target: left drag orbits, right or
 /// middle drag (or shift + left) pans, the wheel zooms; the orbit turns
 /// about the scene's `up`. three-d's `OrbitControl` has no pan and a fixed
@@ -49,8 +55,7 @@ pub(crate) fn navigate(cam: &mut Camera, events: &mut [Event], dpr: f32, min: f3
                 handled,
                 ..
             } if !*handled => {
-                let pan = matches!(b, MouseButton::Right | MouseButton::Middle) || modifiers.shift;
-                if pan {
+                if pans(*b, modifiers.shift) {
                     // world units per logical pixel at the target's depth
                     let k = view_height(cam) * dpr / px_f32(cam.viewport().height);
                     // three-d's right is view x up, short when up isn't square to the view
