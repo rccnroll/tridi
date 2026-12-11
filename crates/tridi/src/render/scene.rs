@@ -386,21 +386,33 @@ impl Scene {
         self.place_grid();
     }
 
+    /// The grid's step, the side of its squares in the files' units, while
+    /// it's shown.
+    pub fn grid_size(&self) -> Option<f32> {
+        if !self.with_grid || self.bb.is_empty() {
+            return None;
+        }
+        let (a, b) = self.grid_axes();
+        let e = self.bb.max() - self.bb.min();
+        Some(grid_step(e.dot(a).max(e.dot(b))))
+    }
+
+    /// The grid's two axes: the plane across the up axis.
+    fn grid_axes(&self) -> (Vec3, Vec3) {
+        if self.up.y > 0.5 {
+            (Vec3::unit_x(), Vec3::unit_z())
+        } else {
+            (Vec3::unit_x(), Vec3::unit_y())
+        }
+    }
+
     /// The grid in the plane through the bbox's lowest point along the up
     /// axis, over its footprint, lines on multiples of the step.
     fn place_grid(&mut self) {
         self.grid = None;
+        let Some(step) = self.grid_size() else { return };
         let (lo, hi) = (self.bb.min(), self.bb.max());
-        if !self.with_grid || self.bb.is_empty() {
-            return;
-        }
-        let up = self.up;
-        let (a, b) = if up.y > 0.5 {
-            (Vec3::unit_x(), Vec3::unit_z())
-        } else {
-            (Vec3::unit_x(), Vec3::unit_y())
-        };
-        let step = grid_step((hi - lo).dot(a).max((hi - lo).dot(b)));
+        let (up, (a, b)) = (self.up, self.grid_axes());
         // the multiples of the step from below `lo` to above `hi`, along `d`
         let ticks = |d: Vec3| -> Vec<f32> {
             let (first, last) = ((lo.dot(d) / step).floor(), (hi.dot(d) / step).ceil());
@@ -926,7 +938,10 @@ mod tests {
             tri.compute_normals();
             let mut scene = Scene::new(&ctx, vec![Input::Mesh(red(tri))], false, Vec3::unit_z(), [[0.0; 3]; 2]).unwrap();
             let without = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            assert_eq!(scene.grid_size(), None);
             scene.set_grid(true);
+            // a unit triangle: squares of a tenth
+            assert_eq!(scene.grid_size(), Some(0.1));
             let with = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
             assert!(with > without, "grid adds nothing: {with} vs {without}");
             scene.set_grid(false);

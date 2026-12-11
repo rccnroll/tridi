@@ -13,7 +13,10 @@ use super::{
     load::{File, State},
     normals::Line,
 };
-use crate::display::ColorMode;
+use crate::{
+    FOV,
+    display::{ColorMode, point_size},
+};
 
 // }}}
 
@@ -74,9 +77,9 @@ pub(crate) fn mode_label(m: &ColorMode) -> &str {
 /// with `legend`: each file with its tint, its size, and from `looks` (one
 /// per file) its points' size if not the others' and its color mode if not
 /// auto; the ones turned off, still loading or failed dimmed, the one under
-/// the cursor (`hover`) in bold. Top right, with `help`, the keys; else a hint bottom left that ?
-/// shows them. Returns the legend's rows and their file, and the swatches of
-/// the files shown and their file: both empty without it.
+/// the cursor (`hover`) in bold. Top right, with `help`, the keys. Returns
+/// the legend's rows and their file, and the swatches of the files shown and
+/// their file: both empty without it.
 pub(crate) fn overlay(
     ui: &egui::Ui,
     files: &[File],
@@ -107,14 +110,6 @@ pub(crate) fn overlay(
                 keys_grid(ui, "keys right", right);
             });
         });
-    } else {
-        let loading = files
-            .iter()
-            .any(|f| matches!(f.state, State::Loading | State::Shown { loading: true, .. }));
-        egui::Area::new(egui::Id::new("hint"))
-            .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -12.0])
-            .interactable(false)
-            .show(ui.ctx(), |ui| ui.weak(if loading { "loading…   ?  keys" } else { "?  keys" }));
     }
     let (mut rows, mut swatches) = (vec![], vec![]);
     if !legend {
@@ -179,6 +174,81 @@ pub(crate) fn overlay(
         });
     });
     (rows, swatches)
+}
+
+/// Bottom left, dim: the status line (`status`, when there's one), and
+/// below it, without `help`, a hint that ? shows the keys.
+pub(crate) fn hint(ui: &egui::Ui, files: &[File], help: bool, status: &str) {
+    let loading = files
+        .iter()
+        .any(|f| matches!(f.state, State::Loading | State::Shown { loading: true, .. }));
+    egui::Area::new(egui::Id::new("hint"))
+        .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -12.0])
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            if !status.is_empty() {
+                ui.weak(status);
+            }
+            if !help {
+                ui.weak(if loading { "loading…   ?  keys" } else { "?  keys" });
+            }
+        });
+}
+
+/// The status line: what differs from the start, in this order,
+/// orthographic, the field of view (`fov`, degrees), all files' point size
+/// (`size_step`), an orbit around a double-clicked point (`orbit_point`) and
+/// the grid's step (`grid`, while it's shown), joined by " · "; empty when
+/// nothing does.
+pub(crate) fn status_line(ortho: bool, fov: f32, size_step: i32, orbit_point: bool, grid: Option<f32>) -> String {
+    let mut parts = vec![];
+    if ortho {
+        parts.push("orthographic".to_owned());
+    }
+    // as shown: a field of view a touchpad left at 45.2° is the start's
+    let degrees = format!("{fov:.0}");
+    if degrees != format!("{FOV:.0}") {
+        parts.push(format!("fov {degrees}°"));
+    }
+    if size_step != 0 {
+        parts.push(format!("points {:.1} px", point_size(size_step)));
+    }
+    if orbit_point {
+        parts.push("orbit around a point".to_owned());
+    }
+    if let Some(step) = grid {
+        parts.push(format!("grid {}", compact(step)));
+    }
+    parts.join(" · ")
+}
+
+/// A number in six significant digits at most, as C's `%g`: no trailing
+/// zeros, an exponent below 1e-4 and from 1e+06 on (0.001, 0.5, 20, 1e+06).
+fn compact(v: f32) -> String {
+    let v = f64::from(v);
+    if v == 0.0 || !v.is_finite() {
+        return v.to_string();
+    }
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the log10 of a finite f32, within ±46"
+    )]
+    let exp = v.abs().log10().floor() as i32;
+    let trim = |s: String| {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            s
+        }
+    };
+    if (-4..6).contains(&exp) {
+        let decimals = usize::try_from(5 - exp).unwrap_or(0);
+        return trim(format!("{v:.decimals$}"));
+    }
+    let mantissa = trim(format!("{:.5}", v / 10_f64.powi(exp)));
+    let sign = if exp < 0 { '-' } else { '+' };
+    format!("{mantissa}e{sign}{:02}", exp.abs())
 }
 
 /// Where the help's lines split in two columns: at the group's name that
@@ -433,6 +503,28 @@ mod tests {
         assert_eq!(lines.get(at), Some(&"Files"), "{lines:?}");
         assert_eq!(help_split(&["A", "a  1", "a  2", "B", "b  1", "b  2"]), 3);
         assert_eq!(help_split(&["A", "a  1"]), 0, "one group: all in the right column");
+    }
+
+    #[test]
+    fn status_line_says_only_what_changed() {
+        assert_eq!(status_line(false, FOV, 0, false, None), "", "the start: no line");
+        assert_eq!(status_line(true, FOV, 0, false, None), "orthographic");
+        assert_eq!(status_line(false, 30.0, 0, false, None), "fov 30°");
+        assert_eq!(status_line(false, 45.2, 0, false, None), "", "45.2° shows as the start's");
+        assert_eq!(status_line(false, FOV, 1, false, None), "points 2.5 px");
+        assert_eq!(status_line(false, FOV, -1, false, None), "points 1.6 px");
+        assert_eq!(status_line(false, FOV, 0, true, None), "orbit around a point");
+        assert_eq!(status_line(false, FOV, 0, false, Some(0.5)), "grid 0.5");
+        assert_eq!(
+            status_line(true, 50.0, 2, true, Some(20.0)),
+            "orthographic · fov 50° · points 3.1 px · orbit around a point · grid 20"
+        );
+    }
+
+    #[test]
+    fn grid_steps_compact() {
+        let shown: Vec<String> = [0.001, 0.0002, 0.5, 1.0, 20.0, 500_000.0, 1e6, 2e-5].map(compact).into();
+        assert_eq!(shown, ["0.001", "0.0002", "0.5", "1", "20", "500000", "1e+06", "2e-05"]);
     }
 
     #[test]

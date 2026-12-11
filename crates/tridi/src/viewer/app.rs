@@ -38,7 +38,7 @@ use super::{
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate},
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    overlay::{Click, Look, PanelView, click, draw_marks, draw_normals, note, overlay, picker, picks_panel, row},
+    overlay::{Click, Look, PanelView, click, draw_marks, draw_normals, hint, note, overlay, picker, picks_panel, row, status_line},
     window::{Gl, scale, viewport, with_event_loop},
 };
 use crate::{
@@ -108,6 +108,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         left_press: None,
         last_click: None,
         orbit_at: None,
+        orbit_point: false,
         files,
         theme,
         app_id,
@@ -187,6 +188,9 @@ struct App {
     /// a double click's pixel, physical, from the top left: the next frame
     /// reads the depth there and orbits around what it hits
     orbit_at: Option<(f32, f32)>,
+    /// the view orbits around a double-clicked point, until a view key, R
+    /// or a double click on the background frames the scene again
+    orbit_point: bool,
     /// files not read yet
     pending: usize,
     theme: &'static Theme,
@@ -478,6 +482,7 @@ impl App {
     fn view(&mut self, v: View) {
         self.view = v;
         self.moved = false;
+        self.orbit_point = false;
         self.frame();
     }
 
@@ -621,6 +626,7 @@ impl App {
                 self.fov = apply_view(&mut gl.cam, v, gl.scene.radius());
                 self.ortho = v.4;
                 self.moved = true;
+                self.orbit_point = false;
             }
             None => self.copied = Some((Instant::now(), "not a view".to_owned())),
         }
@@ -914,6 +920,7 @@ impl App {
             gl.window.request_redraw();
         }
         let (visible, legend, help) = (gl.scene.visible(), self.legend, self.help);
+        let state = status_line(self.ortho, self.fov, self.display.size_step, self.orbit_point, gl.scene.grid_size());
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
         let (hover, over) = (row(&self.rows, self.cursor), row(&self.panel_rows, self.cursor));
         let (rows, swatches) = (&mut self.rows, &mut self.swatches);
@@ -923,6 +930,7 @@ impl App {
         let mut shown = None;
         gl.gui.update(&mut events, ms, vp, dpr, |ui| {
             (*rows, *swatches) = overlay(ui, &self.files, visible, &looks, hover, legend, help);
+            hint(ui, &self.files, help, &state);
             if let (Some(i), Some(c)) = (open, color.as_mut()) {
                 shown = picker(ui, rows, i, c);
             }
@@ -967,6 +975,7 @@ impl App {
                     orbit_around(&mut gl.cam, p);
                 }
                 self.moved = true;
+                self.orbit_point = true;
             }
             Some(None) => self.view(View::Iso),
             None => return,

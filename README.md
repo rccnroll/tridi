@@ -290,6 +290,9 @@ legend row is under the mouse, or on all files anywhere else. A click on a
 pick in the panel copies it, a right click takes it off.
 </details>
 
+A dim line bottom left says what differs from the start: orthographic, the
+field of view, the point size, an orbit around a point, the grid's step.
+
 One file is colored by height (Z); several files get one color each. A
 file's own colors always win, and meshes keep their materials. glTF opens
 Y-up, as its standard says; everything else Z-up. The window always
