@@ -109,6 +109,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         last_click: None,
         orbit_at: None,
         orbit_point: false,
+        pick_at: None,
         files,
         theme,
         app_id,
@@ -191,6 +192,10 @@ struct App {
     /// the view orbits around a double-clicked point, until a view key, R
     /// or a double click on the background frames the scene again
     orbit_point: bool,
+    /// a Shift click's pixel that found no cloud point, physical, from the
+    /// top left: the next frame reads the depth there and picks the mesh's
+    /// surface it hits
+    pick_at: Option<(f32, f32)>,
     /// files not read yet
     pending: usize,
     theme: &'static Theme,
@@ -525,7 +530,8 @@ impl App {
     }
 
     /// Shift + click at `at` (logical pixels): the point of a shown cloud
-    /// under it, if any, kept and told on stdout.
+    /// under it, kept and told on stdout; none there, the next frame looks
+    /// for a shown mesh's surface.
     fn pick(&mut self, at: (f32, f32)) {
         let Some(gl) = self.gl.as_ref() else { return };
         let mvp = gl.cam.projection() * gl.cam.view();
@@ -541,19 +547,41 @@ impl App {
             Some((i, c.points.as_slice(), radius))
         });
         let Some((file, i)) = pick::under(clouds, mvp, logical_size(&gl.window), at) else {
+            let dpr = scale(&gl.window);
+            self.pick_at = Some((at.0 * dpr, at.1 * dpr));
             return;
         };
         let Some(c) = self.clouds.get(file).and_then(Option::as_ref) else {
             return;
         };
         let Some(&at) = c.points.get(i) else { return };
-        let p = Pick {
-            file,
-            index: c.file_index(i),
+        self.keep(Pick {
+            file: Some(file),
+            index: Some(c.file_index(i)),
             at: at.into(),
-        };
-        let path = self.paths.get(file).map_or("", String::as_str);
-        tell(&mut *self.out, format_args!("{}", pick::line("picked", &p, path)));
+        });
+    }
+
+    /// The surface point a Shift click found at `at`: a pick if it's on a
+    /// shown mesh, its file the one whose box holds it, if only one does.
+    fn pick_surface(&mut self, at: Vec3) {
+        let Some(gl) = self.gl.as_ref() else { return };
+        let visible = gl.scene.visible();
+        let meshes = self.files.iter().enumerate().filter_map(|(i, f)| match &f.state {
+            State::Shown { layer, caps, bb, .. } if caps.mesh && visible.get(*layer).is_some_and(|v| *v) => Some((i, bb.min(), bb.max())),
+            State::Shown { .. } | State::Loading | State::Failed => None,
+        });
+        if let Some(p) = pick::surface(at, meshes) {
+            self.keep(p);
+        }
+    }
+
+    /// A pick kept, told on stdout.
+    fn keep(&mut self, p: Pick) {
+        tell(
+            &mut *self.out,
+            format_args!("{}", pick::line("picked", &p, pick::path_of(&p, &self.paths))),
+        );
         // the panel shows up with the first pick: no terminal, no stdout
         self.panel |= self.picks.is_empty();
         self.panel_top = None;
@@ -565,8 +593,10 @@ impl App {
         let n = n.unwrap_or(self.picks.len().saturating_sub(1));
         if n < self.picks.len() {
             let p = self.picks.remove(n);
-            let path = self.paths.get(p.file).map_or("", String::as_str);
-            tell(&mut *self.out, format_args!("{}", pick::line("removed", &p, path)));
+            tell(
+                &mut *self.out,
+                format_args!("{}", pick::line("removed", &p, pick::path_of(&p, &self.paths))),
+            );
         }
     }
 
@@ -669,7 +699,9 @@ impl App {
         let Some(gl) = self.gl.as_ref() else { return vec![] };
         let mvp = gl.cam.projection() * gl.cam.view();
         let size = logical_size(&gl.window);
-        let shown = |file: usize| layer(&self.files, file).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v));
+        // a surface pick of no one file shows while anything does
+        let shown =
+            |file: Option<usize>| file.is_none_or(|f| layer(&self.files, f).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)));
         (self.picks.iter().enumerate())
             .filter(|(_, p)| shown(p.file))
             .filter_map(|(n, p)| Some((n + 1, pick::screen(p.at, mvp, size)?)))
@@ -684,13 +716,16 @@ impl App {
         let Some(gl) = self.gl.as_ref().filter(|_| self.panel) else {
             return view;
         };
-        let shown = |file: usize| layer(&self.files, file).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v));
+        let shown =
+            |file: Option<usize>| file.is_none_or(|f| layer(&self.files, f).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)));
         let range = pick::shown(self.picks.len(), self.panel_top, PANEL_ROWS);
         (view.above, view.below) = (range.start, self.picks.len() - range.end);
         for (n, p) in self.picks.iter().enumerate().take(range.end).skip(range.start) {
-            let name = (self.files.len() > 1)
-                .then(|| self.files.get(p.file).map(|f| pick::short_name(&f.name, NAME_MAX)))
-                .flatten();
+            let name = (self.files.len() > 1).then(|| {
+                p.file
+                    .and_then(|f| self.files.get(f))
+                    .map_or_else(String::new, |f| pick::short_name(&f.name, NAME_MAX))
+            });
             let prev = n.checked_sub(1).and_then(|k| self.picks.get(k));
             view.rows.push((n, pick::row(n + 1, p, prev), name, shown(p.file)));
         }
@@ -906,10 +941,13 @@ impl App {
         let shot = mem::take(&mut self.shot).then(|| (screen.read_color::<[u8; 4]>(), vp.width, vp.height));
         // a double click's point, from the depth the scene left (the panels
         // come next); Some(None) on the background
-        let center = (self.orbit_at.take()).map(|px| {
+        let surface = |px| {
             let (px, d) = depth_at(&screen, vp, px)?;
             unproject(&gl.cam, px, d)
-        });
+        };
+        let center = self.orbit_at.take().map(surface);
+        // a Shift click on no cloud point: the surface under it, if any
+        let picked = self.pick_at.take().and_then(surface);
         // N's lines, now that the scene's depth hides what it covers; a
         // moving view's are a stride of the points: the next frame, all
         let files: Vec<FileNormals> = (normals_on.iter())
@@ -961,6 +999,10 @@ impl App {
         if let (Some(i), Some((_, true)), Some(c)) = (self.picker, shown, color) {
             // the scene was drawn before the picker: again, with the new color
             self.picked(i, c);
+            self.request_redraw();
+        }
+        if let Some(p) = picked {
+            self.pick_surface(p);
             self.request_redraw();
         }
         if let Some((pixels, width, height)) = shot {
