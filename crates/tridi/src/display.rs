@@ -10,14 +10,16 @@ use crate::Shade;
 
 // ========================================= Constants ========================================= {{{
 
-/// Point size in logical pixels: the start, the factor of + and -, the bounds.
+/// Point size in logical pixels: the start, and the factor of + and -.
 pub(crate) const POINT_SIZE: f32 = 2.0;
 
 pub(crate) const POINT_STEP: f32 = 1.25;
 
-pub(crate) const POINT_MIN: f32 = 1.0;
+/// The steps of + and - a point size can be from the start, the most that
+/// keep it within 1 to 20 px: about 1.0 px to 18.6 px.
+pub(crate) const STEP_MIN: i32 = -3;
 
-pub(crate) const POINT_MAX: f32 = 20.0;
+pub(crate) const STEP_MAX: i32 = 10;
 
 // }}}
 
@@ -53,7 +55,8 @@ pub(crate) struct Caps {
 /// The all-files value of every setting.
 #[expect(clippy::struct_excessive_bools, reason = "four independent switches, set by four keys")]
 pub(crate) struct Display {
-    pub size: f32,
+    /// the point size, in steps of + and - from the start: see [`point_size`]
+    pub size_step: i32,
     pub color: ColorMode,
     pub wire: bool,
     pub flat: bool,
@@ -64,7 +67,7 @@ pub(crate) struct Display {
 impl Default for Display {
     fn default() -> Self {
         Self {
-            size: POINT_SIZE,
+            size_step: 0,
             color: ColorMode::Auto,
             wire: false,
             flat: false,
@@ -77,7 +80,7 @@ impl Default for Display {
 /// One file's own values, each falling back to [`Display`].
 #[derive(Default)]
 pub(crate) struct Overrides {
-    pub size: Option<f32>,
+    pub size_step: Option<i32>,
     pub color: Option<ColorMode>,
     pub tint: Option<[f32; 3]>,
     pub wire: Option<bool>,
@@ -89,6 +92,7 @@ pub(crate) struct Overrides {
 /// The settings a layer is drawn with: color never `Auto`, never a mode the file lacks.
 #[expect(clippy::struct_excessive_bools, reason = "four independent switches, set by four keys")]
 pub(crate) struct Settings {
+    /// logical pixels
     pub size: f32,
     pub color: ColorMode,
     pub tint: [f32; 3],
@@ -101,6 +105,14 @@ pub(crate) struct Settings {
 // }}}
 
 // ========================================== Rules ============================================ {{{
+
+/// The point size `step` steps of + and - from the start, logical pixels:
+/// `POINT_SIZE` times `POINT_STEP` to the step, held within
+/// `STEP_MIN..=STEP_MAX`. Sizes on one series: two files the same number of
+/// steps apart always compare the same, the same step is the very same size.
+pub(crate) fn point_size(step: i32) -> f32 {
+    POINT_SIZE * POINT_STEP.powi(step.clamp(STEP_MIN, STEP_MAX))
+}
 
 /// The modes a file offers, in the order C steps through them. A mesh has
 /// no ramps and no fields.
@@ -161,7 +173,7 @@ pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3]) -
         c.auto.clone()
     };
     Settings {
-        size: o.size.unwrap_or(all.size),
+        size: point_size(o.size_step.unwrap_or(all.size_step)),
         color,
         tint: o.tint.unwrap_or(tint),
         wire: o.wire.unwrap_or(all.wire),
@@ -271,13 +283,13 @@ mod tests {
     fn override_wins_and_survives_all_files_change() {
         let o = Overrides {
             color: Some(Tint),
-            size: Some(5.0),
+            size_step: Some(5),
             ..Overrides::default()
         };
         let mut all = Display::default();
         all.color = next(&all.color, &modes(&cloud(true, false, &[])));
         let s = settings(&all, &o, &cloud(true, false, &[]), [0.3; 3]);
-        assert_eq!((s.color, s.size, s.tint), (Tint, 5.0, [0.3; 3]));
+        assert_eq!((s.color, s.size, s.tint), (Tint, point_size(5), [0.3; 3]));
     }
 
     #[test]
@@ -300,6 +312,20 @@ mod tests {
         assert_eq!(shade(&Field("intensity".into()), &fields), Shade::Field(1));
         assert_eq!(shade(&Field("label".into()), &fields), Shade::Axis(2));
         assert_eq!(shade(&Axis(0), &fields), Shade::Axis(0));
+    }
+
+    // the steps go as far as 1 to 20 px allow, and no farther
+    #[test]
+    fn point_sizes_within_bounds() {
+        const POINT_MIN: f32 = 1.0;
+        const POINT_MAX: f32 = 20.0;
+        let size = |k: i32| POINT_SIZE * POINT_STEP.powi(k);
+        assert!(size(STEP_MIN) >= POINT_MIN && size(STEP_MIN - 1) < POINT_MIN);
+        assert!(size(STEP_MAX) <= POINT_MAX && size(STEP_MAX + 1) > POINT_MAX);
+        assert_eq!(
+            (point_size(0), point_size(-40), point_size(40)),
+            (POINT_SIZE, size(STEP_MIN), size(STEP_MAX))
+        );
     }
 
     #[test]

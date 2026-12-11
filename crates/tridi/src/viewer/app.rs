@@ -43,7 +43,7 @@ use super::{
 };
 use crate::{
     Cloud, FOV, Input, LoadError, LoadResult, Style, Theme,
-    display::{Caps, ColorMode, Display, Overrides, POINT_MAX, POINT_MIN, POINT_STEP, modes, next, settings, shade, union_modes},
+    display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, modes, next, point_size, settings, shade, union_modes},
     is_gltf,
     pick::{self, Pick},
     up_for,
@@ -139,6 +139,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         cursor: None,
         button: None,
         mods: Modifiers::default(),
+        size_wheel: 0.0,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let ran = with_event_loop(|events| {
@@ -251,6 +252,9 @@ struct App {
     cursor: Option<(f32, f32)>,
     button: Option<MouseButton>,
     mods: Modifiers,
+    /// the point size's wheel turned short of a notch, in notches: a
+    /// touchpad's small turns add up to a step
+    size_wheel: f32,
 }
 
 impl App {
@@ -401,8 +405,8 @@ impl App {
             }
             "[" => self.zoom_fov(-FOV_STEP),
             "]" => self.zoom_fov(FOV_STEP),
-            "+" | "=" => self.resize(POINT_STEP),
-            "-" => self.resize(1.0 / POINT_STEP),
+            "+" | "=" => self.resize(1),
+            "-" => self.resize(-1),
             "escape" if close_picker(&mut self.picker) => {}
             "q" | "escape" => event_loop.exit(),
             "?" | "f1" => self.help = !self.help,
@@ -693,8 +697,8 @@ impl App {
         row(&self.rows, self.cursor).filter(|_| self.legend)
     }
 
-    /// The point size times `by`, under the mouse rule.
-    fn resize(&mut self, by: f32) {
+    /// The point size `by` steps bigger, under the mouse rule.
+    fn resize(&mut self, by: i32) {
         let target = self.target();
         resize(&mut self.display, &mut self.overrides, target, by);
     }
@@ -716,7 +720,7 @@ impl App {
                 let s = settings(all, o, caps, *tint);
                 Some(Look {
                     swatch: (s.color == ColorMode::Tint).then_some(s.tint),
-                    scale: s.size / all.size,
+                    scale: s.size / point_size(all.size_step),
                     mode: legend_mode(all, o, &s.color),
                 })
             })
@@ -1081,7 +1085,8 @@ impl ApplicationHandler<Loaded> for App {
                 // row, that file's: not the view
                 // (`target()`, spelled out: `gl` holds `self` for the view below)
                 if self.mods.alt || (self.legend && row(&self.rows, self.cursor).is_some()) {
-                    self.resize(POINT_STEP.powf(y / WHEEL_NOTCH));
+                    let by = notches(&mut self.size_wheel, y);
+                    self.resize(by);
                     return self.request_redraw();
                 }
                 // Shift + wheel: the field of view, up narrows it as a zoom in
@@ -1150,7 +1155,7 @@ fn file_styles(all: &Display, overrides: &[Overrides], caps: &[Option<&Caps>], t
 /// some solids were in): the all-files settings, its own colors.
 fn base_style(all: &Display, dpr: f32) -> Style {
     Style {
-        size: all.size * dpr,
+        size: point_size(all.size_step) * dpr,
         wire: all.wire,
         flat: all.flat,
         cull: all.cull,
@@ -1231,15 +1236,35 @@ fn legend_mode(all: &Display, o: &Overrides, shown: &ColorMode) -> Option<ColorM
     (*wanted != ColorMode::Auto && shown == wanted).then(|| shown.clone())
 }
 
-/// The point size times `by` (+ and -, Alt + wheel, the wheel on a legend
-/// row), within `POINT_MIN..=POINT_MAX`: the `target` file's, from all
+/// The point size `by` steps bigger (+ and -, Alt + wheel, the wheel on a
+/// legend row), within `STEP_MIN..=STEP_MAX`: the `target` file's, from all
 /// files' size if it has none of its own, or all files'.
-fn resize(all: &mut Display, overrides: &mut [Overrides], target: Option<usize>, by: f32) {
-    let size = match target.and_then(|i| overrides.get_mut(i)) {
-        Some(o) => o.size.get_or_insert(all.size),
-        None => &mut all.size,
+fn resize(all: &mut Display, overrides: &mut [Overrides], target: Option<usize>, by: i32) {
+    let step = match target.and_then(|i| overrides.get_mut(i)) {
+        Some(o) => o.size_step.get_or_insert(all.size_step),
+        None => &mut all.size_step,
     };
-    *size = (*size * by).clamp(POINT_MIN, POINT_MAX);
+    *step = step.saturating_add(by).clamp(STEP_MIN, STEP_MAX);
+}
+
+/// The whole notches in `pending` and a turn of `delta` wheel units, the
+/// rest kept in `pending` for the next turn; a turn the other way starts
+/// over, so a touchpad never stalls nor jumps.
+fn notches(pending: &mut f32, delta: f32) -> i32 {
+    let turn = delta / WHEEL_NOTCH;
+    if *pending * turn < 0.0 {
+        *pending = 0.0;
+    }
+    *pending += turn;
+    let whole = pending.trunc();
+    *pending -= whole;
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "a wheel turn's notches, far below i32's range; a NaN is 0"
+    )]
+    let whole = whole as i32;
+    whole
 }
 
 /// A right click on file `i`'s legend row: back to the all-files settings.
@@ -1472,7 +1497,7 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LIGHT, Shade, display::POINT_SIZE};
+    use crate::{LIGHT, Shade};
 
     // F12's file: in the current directory, or the pictures' from `/`
     #[test]
@@ -1588,7 +1613,7 @@ mod tests {
         let all = Display::default();
         let clean = file_styles(&all, &[Overrides::default()], &caps, &LIGHT, 1.0);
         let mut o = vec![Overrides {
-            size: Some(7.0),
+            size_step: Some(7),
             color: Some(ColorMode::Field("intensity".into())),
             tint: Some([0.1, 0.2, 0.3]),
             ..Overrides::default()
@@ -1601,16 +1626,50 @@ mod tests {
     #[test]
     fn size_on_the_target_from_the_all_files_value() {
         let (mut all, mut o) = (Display::default(), vec![Overrides::default(), Overrides::default()]);
-        resize(&mut all, &mut o, Some(1), POINT_STEP);
-        assert_eq!((all.size, o[0].size, o[1].size), (POINT_SIZE, None, Some(POINT_SIZE * POINT_STEP)));
+        resize(&mut all, &mut o, Some(1), 1);
+        assert_eq!((all.size_step, o[0].size_step, o[1].size_step), (0, None, Some(1)));
         for _ in 0..40 {
-            resize(&mut all, &mut o, None, POINT_STEP);
+            resize(&mut all, &mut o, None, 1);
         }
-        assert_eq!((all.size, o[1].size), (POINT_MAX, Some(POINT_SIZE * POINT_STEP)));
+        assert_eq!((all.size_step, o[1].size_step), (STEP_MAX, Some(1)));
         for _ in 0..40 {
-            resize(&mut all, &mut o, Some(1), 1.0 / POINT_STEP);
+            resize(&mut all, &mut o, Some(1), -1);
         }
-        assert_eq!(o[1].size, Some(POINT_MIN));
+        assert_eq!(o[1].size_step, Some(STEP_MIN));
+    }
+
+    // + then - is the very size it started from; a file sized down to the
+    // bottom and back up is the others' size again, and its row says no ×
+    #[test]
+    fn sizes_come_back_exactly() {
+        let caps = [tinted(&[])];
+        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        let (mut all, mut o) = (Display::default(), vec![Overrides::default()]);
+        let size = |all: &Display, o: &[Overrides]| file_styles(all, o, &caps, &LIGHT, 1.0)[0].unwrap().size;
+        let start = size(&all, &o);
+        resize(&mut all, &mut o, None, 1);
+        resize(&mut all, &mut o, None, -1);
+        assert_eq!(size(&all, &o), start);
+        for _ in 0..40 {
+            resize(&mut all, &mut o, Some(0), -1);
+        }
+        for _ in 0..-STEP_MIN {
+            resize(&mut all, &mut o, Some(0), 1);
+        }
+        assert_eq!(size(&all, &o) / point_size(all.size_step), 1.0);
+    }
+
+    // a touchpad's small turns add up to whole steps, a notch at a time
+    #[test]
+    fn wheel_steps_on_whole_notches() {
+        let mut pending = 0.0;
+        let steps: Vec<i32> = iter::repeat_n(WHEEL_NOTCH / 4.0, 8).map(|d| notches(&mut pending, d)).collect();
+        assert_eq!(steps, [0, 0, 0, 1, 0, 0, 0, 1]);
+        assert_eq!(notches(&mut pending, WHEEL_NOTCH * 3.0), 3);
+        // a turn back starts from nothing: no step owed either way
+        notches(&mut pending, WHEEL_NOTCH * 0.75);
+        assert_eq!(notches(&mut pending, -WHEEL_NOTCH * 0.5), 0);
+        assert_eq!(notches(&mut pending, -WHEEL_NOTCH * 0.5), -1);
     }
 
     #[test]
@@ -1700,7 +1759,7 @@ mod tests {
     fn every_layer_has_a_style() {
         let all = Display {
             wire: true,
-            size: 3.0,
+            size_step: 1,
             ..Display::default()
         };
         let own = Style {
@@ -1709,7 +1768,10 @@ mod tests {
         };
         let styles = layer_styles(2, base_style(&all, 2.0), [(None, None), (Some(1), Some(own))].into_iter());
         assert_eq!(styles.len(), 2);
-        assert_eq!((styles[0].wire, styles[0].size, styles[0].shade), (true, 6.0, Shade::Rgb));
+        assert_eq!(
+            (styles[0].wire, styles[0].size, styles[0].shade),
+            (true, 2.0 * point_size(1), Shade::Rgb)
+        );
         assert_eq!(styles[1], own);
     }
 
@@ -1719,11 +1781,11 @@ mod tests {
         let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
         let all = Display {
             color: ColorMode::Field("intensity".into()),
-            size: 3.0,
+            size_step: 1,
             ..Display::default()
         };
         let s = file_styles(&all, &[Overrides::default()], &caps, &LIGHT, 2.0)[0].unwrap();
-        assert_eq!((s.shade, s.size), (Shade::Field(1), 6.0));
+        assert_eq!((s.shade, s.size), (Shade::Field(1), 2.0 * point_size(1)));
     }
 }
 
