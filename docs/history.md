@@ -7,6 +7,16 @@ changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
 
 ## 3.3.0 (unreleased)
 
+- **The theme follows the desktop, and thumbnails are transparent in mid
+  tones that read on a light and a dark manager.** The viewer is `auto`
+  unless `tridi theme light|dark` pins it. Nautilus's sandbox sees neither
+  the portal nor `~/.config/tridi`, so a thumbnail can't know the theme.
+  Turned down: rewriting the entry and clearing the cache when the theme
+  changed at the next viewer start (thumbnails lag behind); the same with a
+  watcher service always running (to install and uninstall). The first run
+  moves a saved light or dark to auto, once, saying so, and clears the old
+  opaque thumbnails, yazi's included (its cache is named by hash, so all of
+  it goes).
 - **The number keys are views (1 3 7 9), no longer file toggles.** 1-9
   stopped at the 9th file, so with 12 files open the feature looked broken;
   the legend's rows toggle any number of files.

@@ -36,7 +36,7 @@ const DESKTOP: &str = include_str!("../share/applications/io.github.rccnroll.tri
 /// Our extensions: those whose cached thumbnails are ours to clear, and
 /// yazi's previews. Everything we draw, STEP
 /// included, whose 1.0 thumbnails would otherwise stay forever.
-const EXTS: [&str; 12] = [
+pub const EXTS: [&str; 12] = [
     "pcd", "ply", "xyz", "xyzrgb", "pts", "glb", "gltf", "obj", "stl", "off", "step", "stp",
 ];
 
@@ -162,10 +162,7 @@ fn file_managers() {
 /// yazi's previews of our formats, where yazi is installed or
 /// configured: nobody without it gets a yazi.toml.
 fn set_up_yazi() {
-    let Some(dir) = env::var_os("YAZI_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| Some(xdg("XDG_CONFIG_HOME", ".config")?.join("yazi")))
-    else {
+    let Some(dir) = yazi_config_dir() else {
         return;
     };
     if !dir.is_dir() && on_path("yazi").is_none() {
@@ -243,13 +240,20 @@ fn thumb_uri(png: &[u8]) -> Option<String> {
 
 // ========================================== Helpers ========================================== {{{
 
-fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
+pub fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
     env::var_os(var)
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(fallback)))
 }
 
-fn config_file() -> Option<PathBuf> {
+/// yazi's config dir: `$YAZI_CONFIG_HOME`, else `yazi` in the user's config.
+pub fn yazi_config_dir() -> Option<PathBuf> {
+    env::var_os("YAZI_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(xdg("XDG_CONFIG_HOME", ".config")?.join("yazi")))
+}
+
+pub fn config_file() -> Option<PathBuf> {
     Some(xdg("XDG_CONFIG_HOME", ".config")?.join("tridi/theme"))
 }
 
@@ -270,7 +274,7 @@ pub fn write(path: &Path, text: &str) -> eyre::Result<()> {
 // =========================================== Tests =========================================== {{{
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::{
         ffi::OsString,
@@ -281,7 +285,7 @@ mod tests {
     };
     use tridi::DARK;
 
-    fn png(uri: &str) -> Vec<u8> {
+    pub fn png(uri: &str) -> Vec<u8> {
         let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
         let text = [b"Thumb::URI\0".as_slice(), uri.as_bytes()].concat();
         b.extend(u32::try_from(text.len()).unwrap().to_be_bytes());
@@ -369,7 +373,7 @@ mod tests {
     /// and a stub `xdg-mime` first on PATH that records its arguments in
     /// `xdg-mime.log` there: no test touches the real config or mime
     /// defaults. One test at a time: the environment is the process's.
-    fn with_config<T>(f: impl FnOnce(&Path) -> T) -> T {
+    pub fn with_config<T>(f: impl FnOnce(&Path) -> T) -> T {
         static LOCK: Mutex<()> = Mutex::new(());
         let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = env::temp_dir().join(format!("tridi-theme-cfg-{}", process::id()));
@@ -386,13 +390,21 @@ mod tests {
         .unwrap();
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
         let path = env::join_paths(once(bin).chain(env::var_os("PATH").iter().flat_map(env::split_paths))).unwrap();
-        let vars = ["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "YAZI_CONFIG_HOME"];
+        let vars = [
+            "HOME",
+            "PATH",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "YAZI_CONFIG_HOME",
+        ];
         let _restore = Restore(vars.into_iter().map(|k| (k, env::var_os(k))).collect());
         // SAFETY: every test that touches the environment holds LOCK
         unsafe {
             env::set_var("HOME", &dir);
             env::set_var("PATH", path);
             env::set_var("XDG_CONFIG_HOME", &dir);
+            env::set_var("XDG_CACHE_HOME", dir.join("cache"));
             env::set_var("XDG_DATA_HOME", dir.join("data"));
             env::set_var("YAZI_CONFIG_HOME", dir.join("yazi"));
         }

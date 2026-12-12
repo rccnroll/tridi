@@ -39,6 +39,7 @@
 
 mod desktop;
 mod dolphin;
+mod migrate;
 mod thumb;
 mod yazi;
 
@@ -160,7 +161,10 @@ fn main() -> ExitCode {
         // transparent, the same on any theme: an old entry's or yazi rule's
         // `--theme` still parses (it's global) and goes unused
         Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size),
-        Some(Cmd::Theme { name }) => desktop::command(name.as_deref(), &mut out),
+        Some(Cmd::Theme { name }) => {
+            migrate::once(&mut io::stderr());
+            desktop::command(name.as_deref(), &mut out)
+        }
         Some(Cmd::ClearThumbnails { dirs }) => {
             let home = env::var_os("HOME").map(|h| Path::new(&h).join(".cache/thumbnails"));
             let dirs = if dirs.is_empty() { home.into_iter().collect() } else { dirs };
@@ -173,6 +177,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         None => {
+            migrate::once(&mut io::stderr());
             desktop::refresh();
             // each file that failed was logged by the viewer
             let mut viewer = tridi::Viewer::new().files(&cli.files).output(Box::new(io::stdout()));

@@ -87,10 +87,10 @@ Installs tridi, and the package repository that keeps it updated.
   curl -fsSL https://rccnroll.github.io/tridi/install.sh | sh -s -- [options]
 
 Options:
-  --theme auto|light|dark   also set the viewer's theme (default auto: the desktop's)
-  --verbose, -v        show what apt, dnf or pacman print
-  --uninstall          remove tridi, its repository and its key
-  --help, -h           this help
+  --theme auto|light|dark  also set the viewer's theme (auto follows the desktop)
+  --verbose, -v            show what apt, dnf or pacman print
+  --uninstall              remove tridi, its repository and its key
+  --help, -h               this help
 
 Debian 12+, Ubuntu 24.04+, Fedora (also Atomic), Arch and their derivatives, NixOS.
 Other ways to install: $readme
@@ -196,7 +196,7 @@ outro() {
   printf '\n  %b▀█▀ █▀█ █ █▀▄ █%b\n' "$frost" "$reset"
   printf '  %b █  █▀▄ █ █▄▀ █%b\n\n' "$frost" "$reset"
   if [ -z "$theme" ]; then
-    printf '  %-26s %bthumbnails on, once per user%b\n' "tridi theme dark" "$dim" "$reset"
+    printf '  %-26s %bthumbnails and default app on, once per user%b\n' "tridi theme auto" "$dim" "$reset"
   fi
   printf '  %-26s %bopen files together%b\n' "tridi scan.pcd part.step" "$dim" "$reset"
   printf '  %-26s %bthe keys, formats and options%b\n' "tridi --help" "$dim" "$reset"
