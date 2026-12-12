@@ -10,7 +10,8 @@
 local M = {}
 
 local function cache(job)
-	return ya.file_cache { file = job.file, skip = 0 }
+	-- 2: thumbnails without a theme, so 3.2's cached previews (0 light, 1 dark) are never reused
+	return ya.file_cache { file = job.file, skip = 2 }
 end
 
 function M:peek(job)

@@ -15,8 +15,9 @@ changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
   changed at the next viewer start (thumbnails lag behind); the same with a
   watcher service always running (to install and uninstall). The first run
   moves a saved light or dark to auto, once, saying so, and clears the old
-  opaque thumbnails, yazi's included (its cache is named by hash, so all of
-  it goes).
+  opaque thumbnails. yazi's old previews are skipped, not deleted: the
+  plugin's cache key changed (deleting meant emptying a directory the user
+  may have pointed anywhere).
 - **The number keys are views (1 3 7 9), no longer file toggles.** 1-9
   stopped at the 9th file, so with 12 files open the feature looked broken;
   the legend's rows toggle any number of files.

@@ -197,8 +197,9 @@ these formats (`xdg-mime default`), sets up yazi and turns tridi on in
 Dolphin: things a package can't do for its users. When an upgrade adds a
 format, the viewer updates them the next time it opens. The package
 itself clears every user's cached thumbnails of these formats on install
-and upgrade; the first run of 3.3 also clears them, and yazi's previews,
-and moves a saved light or dark to auto.
+and upgrade; the first run of 3.3 also clears them and moves a saved light or dark to
+auto. yazi's old previews are never read again (the plugin's cache key
+changed).
 </details>
 
 <details>
