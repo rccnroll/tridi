@@ -12,8 +12,8 @@ clear_thumbnails() {
 post_install() {
   clear_thumbnails
   cat <<'MSG'
-==> tridi: pick the theme once per user (viewer, thumbnails, default app):
-      tridi theme light     or     tridi theme dark
+==> tridi: turn on thumbnails and the default app, once per user:
+      tridi theme auto     (or light, or dark, for the viewer)
     File managers skip big files (Nautilus over 50 MB); to raise the limit:
       https://github.com/rccnroll/tridi#file-managers
 MSG
@@ -25,7 +25,7 @@ post_upgrade() {
   # to the old name until the user runs it again
   if [ "$(vercmp "$2" 2.6.0)" -lt 0 ]; then
     echo '==> tridi: the app id is now io.github.rccnroll.tridi: run'
-    echo '      tridi theme light     or     tridi theme dark'
+    echo '      tridi theme auto     (or light, or dark, for the viewer)'
     echo '    once per user, or double click stops opening tridi'
   fi
 }

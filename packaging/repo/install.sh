@@ -23,7 +23,7 @@ main() {
   theme='' verbose='' uninstall='' sudo='' log=''
   while [ $# -gt 0 ]; do
     case $1 in
-      --theme) [ $# -gt 1 ] || usage_error "--theme needs light or dark"; theme=$2; shift ;;
+      --theme) [ $# -gt 1 ] || usage_error "--theme needs auto, light or dark"; theme=$2; shift ;;
       --theme=*) theme=${1#--theme=} ;;
       --verbose | -v) verbose=1 ;;
       --uninstall) uninstall=1 ;;
@@ -32,7 +32,7 @@ main() {
     esac
     shift
   done
-  case $theme in '' | light | dark) ;; *) usage_error "--theme is light or dark, not $theme" ;; esac
+  case $theme in "" | auto | light | dark) ;; *) usage_error "--theme is auto, light or dark, not $theme" ;; esac
 
   setup_output
   tmp=$(mktemp -d)
@@ -87,7 +87,7 @@ Installs tridi, and the package repository that keeps it updated.
   curl -fsSL https://rccnroll.github.io/tridi/install.sh | sh -s -- [options]
 
 Options:
-  --theme light|dark   also pick the theme (viewer, thumbnails, default app)
+  --theme auto|light|dark   also set the viewer's theme (default auto: the desktop's)
   --verbose, -v        show what apt, dnf or pacman print
   --uninstall          remove tridi, its repository and its key
   --help, -h           this help
@@ -296,7 +296,7 @@ set_theme() {
     set -- tridi theme "$theme"
   fi
   if "$@" >> "$log" 2>&1; then
-    done_line "Theme set to $theme" "viewer, thumbnails, default app"
+    done_line "Theme set to $theme" "the viewer; thumbnails and default app on"
   else
     warn "tridi theme $theme didn't run; run it yourself once"
   fi

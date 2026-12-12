@@ -51,5 +51,9 @@ podman run --rm -v "$(dirname "$pkg"):/pkg:ro" -v "$here:/test:ro" -v "$repo/tes
     for f in /out/before/*.png; do
         [ \"\$(md5sum < \"\$f\")\" = \"\$(md5sum < \"/out/after/\${f##*/}\")\" ] || { echo \"\${f##*/}: differs after tridi theme auto\"; exit 1; }
     done
+    # transparent: the PNG's colour type (byte 25) is 6, RGBA
+    for f in /out/after/*.png; do
+        [ \"\$(od -An -tu1 -j25 -N1 \"\$f\" | tr -d ' ')\" = 6 ] || { echo \"\${f##*/}: no alpha channel\"; exit 1; }
+    done
     echo 'thumbnails are the same before and after'
 "

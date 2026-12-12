@@ -6,8 +6,8 @@ for d in /home/*/.cache/thumbnails /root/.cache/thumbnails; do
 done
 # $1 is 1 on a first install, 2 and up on an upgrade
 [ "$1" = 1 ] && cat <<'MSG'
-==> tridi: pick the theme once per user (viewer, thumbnails, default app):
-      tridi theme light     or     tridi theme dark
+==> tridi: turn on thumbnails and the default app, once per user:
+      tridi theme auto     (or light, or dark, for the viewer)
     File managers skip big files (Nautilus over 50 MB); to raise the limit:
       https://github.com/rccnroll/tridi#file-managers
 MSG

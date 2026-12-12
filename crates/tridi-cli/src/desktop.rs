@@ -273,7 +273,9 @@ pub fn write(path: &Path, text: &str) -> eyre::Result<()> {
 mod tests {
     use super::*;
     use std::{
-        os::unix::fs::symlink,
+        ffi::OsString,
+        iter::once,
+        os::unix::fs::{PermissionsExt, symlink},
         process,
         sync::{Mutex, PoisonError},
     };
@@ -346,8 +348,27 @@ mod tests {
         assert!(!d.contains("/usr/bin") && !d.contains("--theme"), "{d}");
     }
 
-    /// Runs `f` with the XDG and yazi directories in a fresh temp dir, one
-    /// test at a time: the environment is the process's.
+    /// Puts the environment back when dropped, a panic in the test included.
+    struct Restore(Vec<(&'static str, Option<OsString>)>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                // SAFETY: with_config holds LOCK while this guard lives
+                unsafe {
+                    match v {
+                        Some(v) => env::set_var(k, v),
+                        None => env::remove_var(k),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs `f` with HOME, the XDG and yazi directories in a fresh temp dir,
+    /// and a stub `xdg-mime` first on PATH that records its arguments in
+    /// `xdg-mime.log` there: no test touches the real config or mime
+    /// defaults. One test at a time: the environment is the process's.
     fn with_config<T>(f: impl FnOnce(&Path) -> T) -> T {
         static LOCK: Mutex<()> = Mutex::new(());
         let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
@@ -355,25 +376,27 @@ mod tests {
         if dir.exists() {
             fs::remove_dir_all(&dir).unwrap();
         }
-        fs::create_dir_all(&dir).unwrap();
-        let vars = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "YAZI_CONFIG_HOME"];
-        let old = vars.map(env::var_os);
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("xdg-mime");
+        fs::write(
+            &stub,
+            format!("#!/bin/sh\necho \"$@\" >> '{}'\n", dir.join("xdg-mime.log").display()),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = env::join_paths(once(bin).chain(env::var_os("PATH").iter().flat_map(env::split_paths))).unwrap();
+        let vars = ["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "YAZI_CONFIG_HOME"];
+        let _restore = Restore(vars.into_iter().map(|k| (k, env::var_os(k))).collect());
         // SAFETY: every test that touches the environment holds LOCK
         unsafe {
+            env::set_var("HOME", &dir);
+            env::set_var("PATH", path);
             env::set_var("XDG_CONFIG_HOME", &dir);
             env::set_var("XDG_DATA_HOME", dir.join("data"));
             env::set_var("YAZI_CONFIG_HOME", dir.join("yazi"));
         }
         let r = f(&dir);
-        // SAFETY: as above
-        unsafe {
-            for (k, v) in vars.into_iter().zip(old) {
-                match v {
-                    Some(v) => env::set_var(k, v),
-                    None => env::remove_var(k),
-                }
-            }
-        }
         fs::remove_dir_all(&dir).unwrap();
         r
     }
@@ -397,6 +420,12 @@ mod tests {
             assert!(String::from_utf8(out).unwrap().starts_with("theme auto"));
             assert_eq!(fs::read_to_string(dir.join("tridi/theme")).unwrap(), "auto\n");
             assert!(command(Some("blue"), &mut Vec::new()).is_err());
+            // the stub ran, not the real xdg-mime
+            assert!(
+                fs::read_to_string(dir.join("xdg-mime.log"))
+                    .unwrap()
+                    .starts_with("default io.github.rccnroll.tridi.desktop")
+            );
         });
     }
 
