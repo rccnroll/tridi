@@ -35,14 +35,15 @@ use super::{
         View, apply_view, depth_at, is_double, orbit_around, orbit_step, pan_step, parse_view, set_ortho, step_fov, unproject, view_dir,
         view_text,
     },
-    load::{File, Generation, Loaded, Ready, Source, State, load_all},
+    document::{Document, Entry, done_line},
+    load::{Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate, pans},
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Click, Look, PanelView, click, draw_marks, draw_normals, hint, note, overlay, picker, picks_panel, row, status_line},
     window::{Gl, scale, viewport, visuals, with_event_loop},
 };
 use crate::{
-    Cloud, FOV, Input, LoadError, LoadResult, Style, Theme,
+    FOV, FileId, Input, LoadError, LoadResult, Style, Theme,
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     is_gltf,
     pick::{self, Pick},
@@ -53,10 +54,6 @@ use crate::{
 // }}}
 
 // ========================================= Constants ========================================= {{{
-
-/// A mesh's vertices and their normals; a cloud's normals alone, its
-/// points being in `App::clouds`.
-type VertexNormals = (Vec<[f32; 3]>, Vec<[f32; 3]>);
 
 /// The theme's palette color normals facing away from the eye are drawn in: its orange.
 const WARNING: usize = 4;
@@ -90,33 +87,29 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         out,
     } = v;
     let theme = resolve(forced, if forced.is_none() { read(PORTAL_TIMEOUT) } else { None });
-    let files: Vec<File> = sources
-        .iter()
-        .map(|s| File {
-            name: s.name(),
-            state: State::Loading,
-        })
-        .collect();
-    let paths: Vec<String> = sources.iter().map(Source::given).collect();
     let up = up_for(sources.iter().all(|s| matches!(s, Source::File(p) if is_gltf(p))));
+    let mut doc = Document::new();
+    for s in &sources {
+        doc.add(s.name(), s.given());
+    }
+    // a file's tint is its slot's, taken as it came in: the order they
+    // finish in changes nothing
+    let jobs: Vec<_> = (doc.entries().iter().zip(sources))
+        .map(|(e, s)| (e.id, theme.tint(e.slot), s))
+        .collect();
     let generation = Generation::next();
     let mut app = App {
         generation,
-        pending: files.len(),
-        legend: files.len() > 1,
-        clouds: paths.iter().map(|_| None).collect(),
-        normals: paths.iter().map(|_| (vec![], vec![])).collect(),
+        pending: doc.entries().len(),
+        legend: doc.entries().len() > 1,
         normal_lines: NormalLines::default(),
-        overrides: paths.iter().map(|_| Overrides::default()).collect(),
-        paths,
-        picks: vec![],
+        doc,
         press: None,
         left_press: None,
         last_click: None,
         orbit_at: None,
         orbit_point: false,
         pick_at: None,
-        files,
         theme,
         follow: forced.is_none(),
         app_id,
@@ -164,7 +157,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
                 });
             });
         }
-        load_all(sources, theme, generation, &stop, &events.create_proxy());
+        load_all(jobs, generation, &stop, &events.create_proxy());
         let ran = events.run_app_on_demand(&mut app).map_err(ViewError::EventLoop);
         // the window is gone, however it went: its loaders stop, a STEP helper is killed
         stop.store(true, Ordering::Relaxed);
@@ -185,19 +178,10 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
 struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,
-    files: Vec<File>,
-    /// the files as given (a cloud's name for one from memory): what the pick lines name
-    paths: Vec<String>,
-    /// each file's points, if it's a cloud and shown: what Shift + click picks from
-    clouds: Vec<Option<Cloud>>,
-    /// each file's normals for N: a mesh's vertices and their normals, its
-    /// pieces' appended as they come; a cloud's normals alone, one per point
-    /// of its `clouds` entry
-    normals: Vec<VertexNormals>,
+    /// the files, in legend order, and the points picked on them
+    doc: Document,
     /// N's lines on screen, kept while the view doesn't change
     normal_lines: NormalLines,
-    /// the points picked, in order: Shift + right click takes the last off
-    picks: Vec<Pick>,
     /// the button and where it was pressed with Shift, logical pixels
     press: Option<(MouseButton, (f32, f32))>,
     /// where the left button was pressed without Shift, logical pixels: a
@@ -233,9 +217,6 @@ struct App {
     failed: Vec<(String, LoadError)>,
     /// how every file is drawn, unless its own overrides say otherwise
     display: Display,
-    /// each file's own settings: a display key with the mouse on its legend
-    /// row sets them, a right click on the row clears them
-    overrides: Vec<Overrides>,
     /// I: the legend, on from the start with several files
     legend: bool,
     /// ? or F1: the keys
@@ -256,11 +237,11 @@ struct App {
     /// when the last copy or paste was, and the note that says how it went
     copied: Option<(Instant, String)>,
     /// the legend's rows on screen, logical pixels, and their file: a click toggles it
-    rows: Vec<(egui::Rect, usize)>,
+    rows: Vec<(egui::Rect, FileId)>,
     /// the legend's swatches on screen, logical pixels, and their file: a click opens its picker
-    swatches: Vec<(egui::Rect, usize)>,
+    swatches: Vec<(egui::Rect, FileId)>,
     /// the file whose color picker is open: the mouse goes to egui, not to the view
-    picker: Option<usize>,
+    picker: Option<FileId>,
     /// where the picker was last drawn, logical pixels: a click outside closes it
     picker_rect: Option<egui::Rect>,
     /// the mouse's events for egui while the picker is open, until the next frame
@@ -285,28 +266,22 @@ struct App {
     /// the point size's wheel turned short of a notch, in notches, and the
     /// file it was on (None: all files): a touchpad's small turns add up to
     /// a step
-    size_wheel: (Option<usize>, f32),
+    size_wheel: (Option<FileId>, f32),
     /// the field of view's wheel turned short of a notch, in notches
     fov_wheel: f32,
 }
 
 impl App {
     /// A piece read: into the scene, the window opened if it's the first.
-    fn part(&mut self, event_loop: &ActiveEventLoop, i: usize, r: Ready) {
-        if let (Some(c), Some(slot)) = (r.cloud, self.clouds.get_mut(i)) {
-            *slot = Some(c);
+    fn part(&mut self, event_loop: &ActiveEventLoop, id: FileId, r: Ready) {
+        if let Some(e) = self.doc.get_mut(id) {
+            if let Some(c) = r.cloud {
+                e.cloud = Some(c);
+            }
+            e.normals.0.extend(r.vertices);
+            e.normals.1.extend(r.normals);
         }
-        if let Some((vertices, normals)) = self.normals.get_mut(i) {
-            vertices.extend(r.vertices);
-            normals.extend(r.normals);
-        }
-        let to = match self.files.get(i) {
-            Some(File {
-                state: State::Shown { layer, .. },
-                ..
-            }) => Some(*layer),
-            _ => None,
-        };
+        let to = self.doc.get(id).and_then(layer);
         let layer = match self.show(event_loop, to, r.input) {
             Ok(layer) => layer,
             Err(e) => {
@@ -314,7 +289,7 @@ impl App {
                 return event_loop.exit();
             }
         };
-        if let Some(f) = self.files.get_mut(i) {
+        if let Some(f) = self.doc.get_mut(id) {
             if let State::Shown { count, bb, .. } = &mut f.state {
                 *count += r.count;
                 bb.expand_with_aabb(r.bb);
@@ -323,7 +298,7 @@ impl App {
                     layer,
                     caps: r.caps,
                     // the theme now, which may not be the one it was read under
-                    tint: self.theme.tint(i),
+                    tint: self.theme.tint(f.slot),
                     count: r.count,
                     unit: r.unit,
                     bb: r.bb,
@@ -336,45 +311,24 @@ impl App {
     }
 
     /// A file all in: what it is told on stdout, or why it failed.
-    fn done(&mut self, event_loop: &ActiveEventLoop, i: usize, result: LoadResult<usize>) {
+    fn done(&mut self, event_loop: &ActiveEventLoop, id: FileId, result: LoadResult<usize>) {
         self.pending = self.pending.saturating_sub(1);
-        if let Some(f) = self.files.get_mut(i) {
-            match (result, &mut f.state) {
-                (
-                    Ok(n),
-                    State::Shown {
-                        caps,
-                        tint,
-                        count,
-                        unit,
-                        bb,
-                        loading,
-                        skipped,
-                        ..
-                    },
-                ) => {
-                    (*loading, *skipped) = (false, n);
-                    let e = bb.max() - bb.min();
-                    // the tint, when it's what the points get at the start
-                    let tag = if caps.auto == ColorMode::Tint {
-                        let [red, green, blue] = *tint;
-                        format!("  color [{red:.2}, {green:.2}, {blue:.2}]")
-                    } else {
-                        String::new()
-                    };
-                    let skip = if n > 0 { format!(", {n} solids skipped") } else { String::new() };
-                    tell(
-                        &mut *self.out,
-                        format_args!("{}: {count} {unit}, extent [{:.3}, {:.3}, {:.3}]{tag}{skip}", f.name, e.x, e.y, e.z),
-                    );
+        if let Some(f) = self.doc.get_mut(id) {
+            match result {
+                Ok(n) => {
+                    if let State::Shown { loading, skipped, .. } = &mut f.state {
+                        (*loading, *skipped) = (false, n);
+                    }
+                    // a load that went well sent at least one piece
+                    if let Some(line) = done_line(f, n) {
+                        tell(&mut *self.out, format_args!("{line}"));
+                    }
                 }
-                (Err(e), state) => {
+                Err(e) => {
                     warn!("{}: {}", f.name, chain(&e));
-                    *state = State::Failed;
+                    f.state = State::Failed;
                     self.failed.push((f.name.clone(), e));
                 }
-                // a load that went well sent at least one piece
-                (Ok(_), _) => {}
             }
         }
         if self.pending == 0 && self.gl.is_none() {
@@ -390,7 +344,7 @@ impl App {
     /// (a STEP file's next solid); returns the layer.
     fn show(&mut self, event_loop: &ActiveEventLoop, to: Option<usize>, input: Input) -> ViewResult<usize> {
         let Some(gl) = self.gl.as_mut() else {
-            self.gl = Some(Gl::open(event_loop, &self.files, &self.app_id, self.theme, self.up, input)?);
+            self.gl = Some(Gl::open(event_loop, self.doc.entries(), &self.app_id, self.theme, self.up, input)?);
             return Ok(0);
         };
         let layer = match (to, input) {
@@ -451,7 +405,7 @@ impl App {
             "f12" => self.shot = true,
             "p" => self.panel = !self.panel,
             "delete" => {
-                while !self.picks.is_empty() {
+                while !self.doc.picks.is_empty() {
                     self.unpick(None);
                 }
             }
@@ -466,12 +420,12 @@ impl App {
             }
             "v" if self.mods.ctrl => self.paste(),
             "c" => {
-                let (target, caps) = (self.target(), caps(&self.files));
-                cycle(&mut self.display, &mut self.overrides, &caps, target);
+                let target = self.target();
+                cycle(&mut self.display, &mut self.doc, target);
             }
             // meshes' wireframe, flat shading, back faces, the normals, under the mouse rule
             "w" | "s" | "b" | "n" => {
-                let own = self.target().and_then(|i| self.overrides.get_mut(i));
+                let own = self.target().and_then(|id| self.doc.get_mut(id)).map(|e| &mut e.overrides);
                 let d = &mut self.display;
                 let (all, own) = match c.as_str() {
                     "w" => (&mut d.wire, own.map(|o| &mut o.wire)),
@@ -493,15 +447,15 @@ impl App {
             "a" => {
                 // any on: all off; all off: all on
                 let on = !gl.scene.visible().iter().any(|v| *v);
-                let flip: Vec<usize> = (self.files.iter().enumerate())
-                    .filter(|(_, f)| {
+                let flip: Vec<FileId> = (self.doc.entries().iter())
+                    .filter(|f| {
                         matches!(f.state, State::Shown { layer, .. }
                             if gl.scene.visible().get(layer).is_some_and(|v| *v != on))
                     })
-                    .map(|(i, _)| i)
+                    .map(|f| f.id)
                     .collect();
-                for i in flip {
-                    self.toggle(i);
+                for id in flip {
+                    self.toggle(id);
                 }
             }
             _ => return false,
@@ -547,10 +501,10 @@ impl App {
         }
     }
 
-    /// Turns the i-th file off or on, if it's shown.
-    fn toggle(&mut self, i: usize) {
+    /// Turns the file `id` off or on, if it's shown.
+    fn toggle(&mut self, id: FileId) {
         if let Some(gl) = self.gl.as_mut()
-            && let Some(f) = self.files.get(i)
+            && let Some(f) = self.doc.get(id)
             && let State::Shown { layer, .. } = f.state
             && let Some(on) = gl.scene.toggle(layer)
         {
@@ -575,21 +529,21 @@ impl App {
         let mvp = gl.cam.projection() * gl.cam.view();
         let visible = gl.scene.visible();
         // sizes in logical pixels, as the cursor is
-        let styles = file_styles(&self.display, &self.overrides, &caps(&self.files), self.theme, 1.0);
-        let clouds = self.files.iter().zip(&self.clouds).enumerate().filter_map(|(i, (f, c))| {
+        let styles = file_styles(&self.display, self.doc.entries(), self.theme, 1.0);
+        let clouds = self.doc.entries().iter().zip(&styles).filter_map(|(f, style)| {
             let State::Shown { layer, .. } = f.state else { return None };
-            let c = c.as_ref().filter(|_| visible.get(layer).is_some_and(|v| *v))?;
+            let c = f.cloud.as_ref().filter(|_| visible.get(layer).is_some_and(|v| *v))?;
             // a big point is picked anywhere it's drawn
-            let size = styles.get(i).copied().flatten().map_or(0.0, |s| s.size);
+            let size = style.map_or(0.0, |s| s.size);
             let radius = pick::PICK_RADIUS.max(size / 2.0);
-            Some((i, c.points.as_slice(), radius))
+            Some((f.id, c.points.as_slice(), radius))
         });
         let Some((file, i)) = pick::under(clouds, mvp, logical_size(&gl.window), at) else {
             let dpr = scale(&gl.window);
             self.pick_at = Some((at.0 * dpr, at.1 * dpr));
             return;
         };
-        let Some(c) = self.clouds.get(file).and_then(Option::as_ref) else {
+        let Some(c) = self.doc.get(file).and_then(|f| f.cloud.as_ref()) else {
             return;
         };
         let Some(&at) = c.points.get(i) else { return };
@@ -605,8 +559,10 @@ impl App {
     fn pick_surface(&mut self, at: Vec3) {
         let Some(gl) = self.gl.as_ref() else { return };
         let visible = gl.scene.visible();
-        let meshes = self.files.iter().enumerate().filter_map(|(i, f)| match &f.state {
-            State::Shown { layer, caps, bb, .. } if caps.mesh && visible.get(*layer).is_some_and(|v| *v) => Some((i, bb.min(), bb.max())),
+        let meshes = self.doc.entries().iter().filter_map(|f| match &f.state {
+            State::Shown { layer, caps, bb, .. } if caps.mesh && visible.get(*layer).is_some_and(|v| *v) => {
+                Some((f.id, bb.min(), bb.max()))
+            }
             State::Shown { .. } | State::Loading | State::Failed => None,
         });
         if let Some(p) = pick::surface(at, meshes) {
@@ -618,22 +574,22 @@ impl App {
     fn keep(&mut self, p: Pick) {
         tell(
             &mut *self.out,
-            format_args!("{}", pick::line("picked", &p, pick::path_of(&p, &self.paths))),
+            format_args!("{}", pick::line("picked", &p, pick::path_of(&p, |id| given(&self.doc, id)))),
         );
         // the panel shows up with the first pick: no terminal, no stdout
-        self.panel |= self.picks.is_empty();
+        self.panel |= self.doc.picks.is_empty();
         self.panel_top = None;
-        self.picks.push(p);
+        self.doc.picks.push(p);
     }
 
     /// Pick `n` (0-based) taken off, or the last one, told on stdout.
     fn unpick(&mut self, n: Option<usize>) {
-        let n = n.unwrap_or(self.picks.len().saturating_sub(1));
-        if n < self.picks.len() {
-            let p = self.picks.remove(n);
+        let n = n.unwrap_or(self.doc.picks.len().saturating_sub(1));
+        if n < self.doc.picks.len() {
+            let p = self.doc.picks.remove(n);
             tell(
                 &mut *self.out,
-                format_args!("{}", pick::line("removed", &p, pick::path_of(&p, &self.paths))),
+                format_args!("{}", pick::line("removed", &p, pick::path_of(&p, |id| given(&self.doc, id)))),
             );
         }
     }
@@ -652,13 +608,13 @@ impl App {
     /// panel says how it went for a while.
     fn copy(&mut self, n: Option<usize>) {
         let picks = match n {
-            Some(n) => self.picks.get(n..=n).unwrap_or_default(),
-            None => &self.picks,
+            Some(n) => self.doc.picks.get(n..=n).unwrap_or_default(),
+            None => &self.doc.picks,
         };
         if picks.is_empty() {
             return;
         }
-        let text = pick::copy(picks, &self.paths);
+        let text = pick::copy(picks, |id| given(&self.doc, id));
         let what = if picks.len() == 1 {
             "1 point".to_owned()
         } else {
@@ -738,9 +694,10 @@ impl App {
         let mvp = gl.cam.projection() * gl.cam.view();
         let size = logical_size(&gl.window);
         // a surface pick of no one file always shows
-        let shown =
-            |file: Option<usize>| file.is_none_or(|f| layer(&self.files, f).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)));
-        (self.picks.iter().enumerate())
+        let shown = |file: Option<FileId>| {
+            file.is_none_or(|f| (self.doc.get(f).and_then(layer)).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)))
+        };
+        (self.doc.picks.iter().enumerate())
             .filter(|(_, p)| shown(p.file))
             .filter_map(|(n, p)| Some((n + 1, pick::screen(p.at, mvp, size)?)))
             .collect()
@@ -754,17 +711,19 @@ impl App {
         let Some(gl) = self.gl.as_ref().filter(|_| self.panel) else {
             return view;
         };
-        let shown =
-            |file: Option<usize>| file.is_none_or(|f| layer(&self.files, f).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)));
-        let range = pick::shown(self.picks.len(), self.panel_top, PANEL_ROWS);
-        (view.above, view.below) = (range.start, self.picks.len() - range.end);
-        for (n, p) in self.picks.iter().enumerate().take(range.end).skip(range.start) {
-            let name = (self.files.len() > 1).then(|| {
+        let shown = |file: Option<FileId>| {
+            file.is_none_or(|f| (self.doc.get(f).and_then(layer)).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)))
+        };
+        let picks = &self.doc.picks;
+        let range = pick::shown(picks.len(), self.panel_top, PANEL_ROWS);
+        (view.above, view.below) = (range.start, picks.len() - range.end);
+        for (n, p) in picks.iter().enumerate().take(range.end).skip(range.start) {
+            let name = (self.doc.entries().len() > 1).then(|| {
                 p.file
-                    .and_then(|f| self.files.get(f))
+                    .and_then(|f| self.doc.get(f))
                     .map_or_else(String::new, |f| pick::short_name(&f.name, NAME_MAX))
             });
-            let prev = n.checked_sub(1).and_then(|k| self.picks.get(k));
+            let prev = n.checked_sub(1).and_then(|k| picks.get(k));
             view.rows.push((n, pick::row(n + 1, p, prev), name, shown(p.file)));
         }
         view
@@ -772,14 +731,14 @@ impl App {
 
     /// The file a display key acts on: the one whose legend row is under
     /// the mouse; None, all files, anywhere else or with the legend hidden.
-    fn target(&self) -> Option<usize> {
+    fn target(&self) -> Option<FileId> {
         row(&self.rows, self.cursor).filter(|_| self.legend)
     }
 
     /// The point size `by` steps bigger, under the mouse rule.
     fn resize(&mut self, by: i32) {
         let target = self.target();
-        resize(&mut self.display, &mut self.overrides, target, by);
+        resize(&mut self.display, &mut self.doc, target, by);
     }
 
     /// The wheel turned `y` wheel units on the point size: its whole
@@ -792,31 +751,31 @@ impl App {
 
     /// Each layer's style this frame, sizes in physical pixels at `dpr`.
     fn styles(&self, dpr: f32) -> Vec<Style> {
-        let per_file = file_styles(&self.display, &self.overrides, &caps(&self.files), self.theme, dpr);
+        let per_file = file_styles(&self.display, self.doc.entries(), self.theme, dpr);
         let layers = self.gl.as_ref().map_or(0, |gl| gl.scene.visible().len());
-        let files = (0..self.files.len()).map(|i| layer(&self.files, i));
+        let files = self.doc.entries().iter().map(layer);
         layer_styles(layers, base_style(&self.display, dpr), files.zip(per_file))
     }
 
     /// What each file's legend row says of how it's drawn.
     fn looks(&self) -> Vec<Option<Look>> {
         let all = &self.display;
-        (self.files.iter().zip(&self.overrides))
-            .map(|(f, o)| {
+        (self.doc.entries().iter())
+            .map(|f| {
                 let State::Shown { caps, tint, .. } = &f.state else { return None };
-                let s = settings(all, o, caps, *tint);
+                let s = settings(all, &f.overrides, caps, *tint);
                 Some(Look {
                     swatch: (s.color == ColorMode::Tint).then_some(s.tint),
                     size: legend_size(all, &s),
-                    mode: legend_mode(all, o, &s.color),
+                    mode: legend_mode(all, &f.overrides, &s.color),
                 })
             })
             .collect()
     }
 
-    /// File `i`'s tint, its own or its base one, once it's shown.
-    fn tint(&self, i: usize) -> Option<[f32; 3]> {
-        file_tint(&self.files, &self.overrides, i)
+    /// The file `id`'s tint, its own or its base one, once it's shown.
+    fn tint(&self, id: FileId) -> Option<[f32; 3]> {
+        self.doc.get(id).and_then(file_tint)
     }
 
     /// Another theme, the window open or not: the background, the panels,
@@ -827,7 +786,7 @@ impl App {
         }
         debug!(theme = theme.name, "the desktop switched");
         self.theme = theme;
-        retint(&mut self.files, theme);
+        retint(self.doc.entries_mut(), theme);
         if let Some(gl) = self.gl.as_mut() {
             gl.scene.set_ramp(theme.ramp, theme.scale());
             gl.gui.context().set_visuals(visuals(theme));
@@ -835,26 +794,26 @@ impl App {
         self.request_redraw();
     }
 
-    /// The files N draws the normals of: shown, with normals on and some to draw.
+    /// The files N draws the normals of, by their place in the legend:
+    /// shown, with normals on and some to draw.
     fn normals_on(&self) -> Vec<usize> {
         let Some(gl) = self.gl.as_ref() else { return vec![] };
-        let caps = caps(&self.files);
         let visible = gl.scene.visible();
-        (0..self.files.len())
-            .filter(|&i| {
-                let shown = layer(&self.files, i).is_some_and(|l| visible.get(l).is_some_and(|v| *v));
-                let on = (self.overrides.get(i).zip(caps.get(i).copied().flatten()))
-                    .is_some_and(|(o, c)| settings(&self.display, o, c, [0.0; 3]).normals);
-                shown && on && self.normals.get(i).is_some_and(|(_, n)| !n.is_empty())
+        (self.doc.entries().iter().enumerate())
+            .filter(|(_, f)| {
+                let shown = layer(f).is_some_and(|l| visible.get(l).is_some_and(|v| *v));
+                let on = caps(f).is_some_and(|c| settings(&self.display, &f.overrides, c, [0.0; 3]).normals);
+                shown && on && !f.normals.1.is_empty()
             })
+            .map(|(i, _)| i)
             .collect()
     }
 
-    /// A color picked for file `i`: its tint, and its points (or mesh) in tint mode.
-    fn picked(&mut self, i: usize, tint: [f32; 3]) {
-        if let Some(o) = self.overrides.get_mut(i) {
-            o.tint = Some(tint);
-            o.color = Some(ColorMode::Tint);
+    /// A color picked for the file `id`: its tint, and its points (or mesh) in tint mode.
+    fn picked(&mut self, id: FileId, tint: [f32; 3]) {
+        if let Some(f) = self.doc.get_mut(id) {
+            f.overrides.tint = Some(tint);
+            f.overrides.color = Some(ColorMode::Tint);
         }
     }
 
@@ -880,10 +839,7 @@ impl App {
 
     /// The pointer for where the cursor is: a hand on a legend or pick row.
     fn icon(&self) -> CursorIcon {
-        if row(&self.rows, self.cursor)
-            .or_else(|| row(&self.panel_rows, self.cursor))
-            .is_some()
-        {
+        if row(&self.rows, self.cursor).is_some() || row(&self.panel_rows, self.cursor).is_some() {
             CursorIcon::Pointer
         } else {
             CursorIcon::Default
@@ -970,8 +926,8 @@ impl App {
         let marks = self.marks();
         let normals_on = self.normals_on();
         // a line says its file: its tint, the one its swatch shows in tint mode
-        let line_colors: Vec<[f32; 3]> = (0..self.files.len())
-            .map(|i| self.tint(i).unwrap_or_else(|| self.theme.tint(i)))
+        let line_colors: Vec<[f32; 3]> = (self.doc.entries().iter())
+            .map(|f| file_tint(f).unwrap_or_else(|| self.theme.tint(f.slot)))
             .collect();
         // the palette has six colors: always there
         let away = self.theme.palette.get(WARNING).copied().unwrap_or_default();
@@ -983,7 +939,7 @@ impl App {
         }
         let status = self.copied.as_ref().map(|(_, s)| s.as_str());
         let looks = self.looks();
-        let tint = self.picker.and_then(|i| self.tint(i));
+        let tint = self.picker.and_then(|id| self.tint(id));
         let Some(dpr) = self.gl.as_ref().map(|gl| scale(&gl.window)) else {
             return;
         };
@@ -1010,7 +966,7 @@ impl App {
         // N's lines, now that the scene's depth hides what it covers; a
         // moving view's are a stride of the points: the next frame, all
         let files: Vec<FileNormals> = (normals_on.iter())
-            .filter_map(|&i| file_normals(i, &self.clouds, &self.normals))
+            .filter_map(|&i| Some(file_normals(i, self.doc.entries().get(i)?)))
             .collect();
         let normal_lines = normal_lines(&mut self.normal_lines, &files, gl, &screen, self.ortho);
         if !files.is_empty() && !self.normal_lines.complete() {
@@ -1032,10 +988,10 @@ impl App {
         let (open, mut color) = (self.picker, tint);
         let mut shown = None;
         gl.gui.update(&mut events, ms, vp, dpr, |ui| {
-            (*rows, *swatches) = overlay(ui, &self.files, visible, &looks, hover, legend, help);
-            hint(ui, &self.files, help, &state);
-            if let (Some(i), Some(c)) = (open, color.as_mut()) {
-                shown = picker(ui, rows, i, c);
+            (*rows, *swatches) = overlay(ui, self.doc.entries(), visible, &looks, hover, legend, help);
+            hint(ui, self.doc.entries(), help, &state);
+            if let (Some(id), Some(c)) = (open, color.as_mut()) {
+                shown = picker(ui, rows, id, c);
             }
             (*panel_rows, *panel_rect) = picks_panel(ui, &lines, over, status);
             if let Some(s) = status.filter(|_| lines.rows.is_empty()) {
@@ -1061,9 +1017,9 @@ impl App {
         // no row for the picker's file (the legend hidden): it closes
         self.picker = self.picker.filter(|_| shown.is_some());
         self.picker_rect = shown.map(|(r, _)| r);
-        if let (Some(i), Some((_, true)), Some(c)) = (self.picker, shown, color) {
+        if let (Some(id), Some((_, true)), Some(c)) = (self.picker, shown, color) {
             // the scene was drawn before the picker: again, with the new color
-            self.picked(i, c);
+            self.picked(id, c);
             self.request_redraw();
         }
         if let Some(p) = picked {
@@ -1114,8 +1070,8 @@ impl ApplicationHandler<Loaded> for App {
             return;
         }
         match event {
-            Loaded::Part { i, ready, .. } => self.part(event_loop, i, *ready),
-            Loaded::Done { i, result, .. } => self.done(event_loop, i, result),
+            Loaded::Part { id, ready, .. } => self.part(event_loop, id, *ready),
+            Loaded::Done { id, result, .. } => self.done(event_loop, id, result),
             Loaded::Scheme(scheme) if self.follow => self.set_theme(theme_of(Some(scheme))),
             // a forced theme stays
             Loaded::Scheme(_) => {}
@@ -1159,9 +1115,9 @@ impl ApplicationHandler<Loaded> for App {
                 // all-files settings; none moves the view
                 if let Some(c) = click(&self.rows, &self.swatches, self.cursor).filter(|_| pressed) {
                     match (b, c) {
-                        (Some(MouseButton::Left), Click::Swatch(i)) => self.picker = Some(i),
-                        (Some(MouseButton::Left), Click::Row(i)) => self.toggle(i),
-                        (Some(MouseButton::Right), Click::Swatch(i) | Click::Row(i)) => reset(&mut self.overrides, i),
+                        (Some(MouseButton::Left), Click::Swatch(id)) => self.picker = Some(id),
+                        (Some(MouseButton::Left), Click::Row(id)) => self.toggle(id),
+                        (Some(MouseButton::Right), Click::Swatch(id) | Click::Row(id)) => reset(&mut self.doc, id),
                         _ => {}
                     }
                     self.button = None;
@@ -1204,7 +1160,7 @@ impl ApplicationHandler<Loaded> for App {
                 let y = wheel(delta, dpr);
                 // the wheel on the picks panel scrolls it, a row a step
                 if row(&self.panel_rows, self.cursor).is_some() {
-                    self.panel_top = pick::scroll(self.picks.len(), self.panel_top, PANEL_ROWS, y > 0.0);
+                    self.panel_top = pick::scroll(self.doc.picks.len(), self.panel_top, PANEL_ROWS, y > 0.0);
                     return self.request_redraw();
                 }
                 // Alt + wheel sizes the points, and so does the wheel on a legend
@@ -1254,40 +1210,37 @@ fn resolve(forced: Option<&'static Theme>, scheme: Option<u32>) -> &'static Them
 
 /// Each shown file's base tint from `theme`; a color picked is an override,
 /// left alone.
-fn retint(files: &mut [File], theme: &Theme) {
-    for (i, f) in files.iter_mut().enumerate() {
+fn retint(files: &mut [Entry], theme: &Theme) {
+    for f in files {
         if let State::Shown { tint, .. } = &mut f.state {
-            *tint = theme.tint(i);
+            *tint = theme.tint(f.slot);
         }
     }
 }
 
-/// File `i`'s tint, its own or its base one, once it's shown.
-fn file_tint(files: &[File], overrides: &[Overrides], i: usize) -> Option<[f32; 3]> {
-    let State::Shown { tint, .. } = &files.get(i)?.state else {
+/// A file's tint, its own or its base one, once it's shown.
+fn file_tint(f: &Entry) -> Option<[f32; 3]> {
+    let State::Shown { tint, .. } = &f.state else {
         return None;
     };
-    Some(overrides.get(i)?.tint.unwrap_or(*tint))
+    Some(f.overrides.tint.unwrap_or(*tint))
 }
 
-/// What each file can show, None while it isn't (loading, failed).
-fn caps(files: &[File]) -> Vec<Option<&Caps>> {
-    files
-        .iter()
-        .map(|f| match &f.state {
-            State::Shown { caps, .. } => Some(caps),
-            State::Loading | State::Failed => None,
-        })
-        .collect()
+/// What a file can show, None while it isn't (loading, failed).
+fn caps(f: &Entry) -> Option<&Caps> {
+    match &f.state {
+        State::Shown { caps, .. } => Some(caps),
+        State::Loading | State::Failed => None,
+    }
 }
 
-/// Each file's style, in file order (None while it isn't shown): its
-/// settings over `all`, its tint `theme.tint(i)`, sizes times `dpr`.
-fn file_styles(all: &Display, overrides: &[Overrides], caps: &[Option<&Caps>], theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
-    (caps.iter().zip(overrides).enumerate())
-        .map(|(i, (c, o))| {
-            let c = (*c)?;
-            let s = settings(all, o, c, theme.tint(i));
+/// Each file's style, in legend order (None while it isn't shown): its
+/// settings over `all`, its tint `theme.tint(slot)`, sizes times `dpr`.
+fn file_styles(all: &Display, files: &[Entry], theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
+    (files.iter())
+        .map(|f| {
+            let c = caps(f)?;
+            let s = settings(all, &f.overrides, c, theme.tint(f.slot));
             Some(Style {
                 size: s.size * dpr,
                 shade: shade(&s.color, &c.fields),
@@ -1341,35 +1294,35 @@ fn flip(all: &mut bool, own: Option<&mut Option<bool>>) {
 /// skipped, so every press shows; auto never is, so C always comes back to
 /// the startup look. A file not shown yet has no modes:
 /// nothing changes.
-fn cycle(all: &mut Display, overrides: &mut [Overrides], caps: &[Option<&Caps>], target: Option<usize>) {
+fn cycle(all: &mut Display, doc: &mut Document, target: Option<FileId>) {
     // the colors every shown file gets: what a step must change
-    let colors = |all: &Display, overrides: &[Overrides]| -> Vec<ColorMode> {
-        (caps.iter().zip(overrides))
-            .filter_map(|(c, o)| Some(settings(all, o, (*c)?, [0.0; 3]).color))
+    let colors = |all: &Display, doc: &Document| -> Vec<ColorMode> {
+        (doc.entries().iter())
+            .filter_map(|f| Some(settings(all, &f.overrides, caps(f)?, [0.0; 3]).color))
             .collect()
     };
-    let before = colors(all, overrides);
-    let Some(i) = target else {
-        let among = union_modes(caps.iter().flatten().copied());
+    let before = colors(all, doc);
+    let Some(id) = target else {
+        let among = union_modes(doc.entries().iter().filter_map(caps));
         for _ in 0..among.len() {
             all.color = next(&all.color, &among);
-            if all.color == ColorMode::Auto || colors(all, overrides) != before {
+            if all.color == ColorMode::Auto || colors(all, doc) != before {
                 break;
             }
         }
         return;
     };
-    let Some(Some(c)) = caps.get(i) else { return };
+    let Some(f) = doc.get(id) else { return };
+    let Some(c) = caps(f) else { return };
     let among = modes(c);
-    let Some(o) = overrides.get(i) else { return };
-    let wanted = o.color.as_ref().unwrap_or(&all.color);
+    let wanted = f.overrides.color.as_ref().unwrap_or(&all.color);
     let mut m = if among.contains(wanted) { wanted.clone() } else { ColorMode::Auto };
     for _ in 0..among.len() {
         m = next(&m, &among);
-        if let Some(o) = overrides.get_mut(i) {
-            o.color = Some(m.clone());
+        if let Some(f) = doc.get_mut(id) {
+            f.overrides.color = Some(m.clone());
         }
-        if m == ColorMode::Auto || colors(all, overrides) != before {
+        if m == ColorMode::Auto || colors(all, doc) != before {
             break;
         }
     }
@@ -1397,9 +1350,9 @@ fn legend_mode(all: &Display, o: &Overrides, shown: &ColorMode) -> Option<ColorM
 /// legend row), within `STEP_MIN..=STEP_MAX`: the `target` file's, from the
 /// size it's drawn at, kept as steps from all files'; or all files', each
 /// file's steps from theirs kept.
-fn resize(all: &mut Display, overrides: &mut [Overrides], target: Option<usize>, by: i32) {
+fn resize(all: &mut Display, doc: &mut Document, target: Option<FileId>, by: i32) {
     let within = |k: i32| k.clamp(STEP_MIN, STEP_MAX);
-    match target.and_then(|i| overrides.get_mut(i)) {
+    match target.and_then(|id| doc.get_mut(id)).map(|f| &mut f.overrides) {
         Some(o) => {
             let drawn = within(all.size_step.saturating_add(o.size_offset.unwrap_or(0)));
             o.size_offset = Some(within(drawn.saturating_add(by)) - all.size_step);
@@ -1421,7 +1374,7 @@ fn wheel_fov(fov: f32, pending: &mut f32, delta: f32) -> f32 {
 /// The point size's whole steps for a wheel turn of `delta` on `target`
 /// (a legend row's file, or None for all files), `pending` the turn left
 /// short of a notch and the target it was on: another target starts over.
-fn size_notches(pending: &mut (Option<usize>, f32), target: Option<usize>, delta: f32) -> i32 {
+fn size_notches(pending: &mut (Option<FileId>, f32), target: Option<FileId>, delta: f32) -> i32 {
     if pending.0 != target {
         *pending = (target, 0.0);
     }
@@ -1455,10 +1408,10 @@ fn notches(pending: &mut f32, delta: f32) -> i32 {
     whole
 }
 
-/// A right click on file `i`'s legend row: back to the all-files settings.
-fn reset(overrides: &mut [Overrides], i: usize) {
-    if let Some(o) = overrides.get_mut(i) {
-        *o = Overrides::default();
+/// A right click on the file `id`'s legend row: back to the all-files settings.
+fn reset(doc: &mut Document, id: FileId) {
+    if let Some(f) = doc.get_mut(id) {
+        f.overrides = Overrides::default();
     }
 }
 
@@ -1568,7 +1521,7 @@ fn local_now() -> (i32, u32, u32, u32, u32, u32) {
 }
 
 /// Esc: closes the color picker if it's open (true); else it quits.
-fn close_picker(picker: &mut Option<usize>) -> bool {
+fn close_picker(picker: &mut Option<FileId>) -> bool {
     picker.take().is_some()
 }
 
@@ -1615,12 +1568,12 @@ fn mouse_button(b: WinitButton) -> Option<MouseButton> {
     }
 }
 
-/// File `i`'s normals for N: its points (a cloud's, kept for picking; a
-/// mesh's vertices) and their normals.
-fn file_normals<'a>(i: usize, clouds: &'a [Option<Cloud>], normals: &'a [VertexNormals]) -> Option<FileNormals<'a>> {
-    let (vertices, normals) = normals.get(i)?;
-    let points = clouds.get(i).and_then(Option::as_ref).map_or(vertices, |c| &c.points);
-    Some((i, points.as_slice(), normals.as_slice()))
+/// The normals for N of `f`, the `i`-th file in the legend: its points (a
+/// cloud's, kept for picking; a mesh's vertices) and their normals.
+fn file_normals(i: usize, f: &Entry) -> FileNormals<'_> {
+    let (vertices, normals) = &f.normals;
+    let points = f.cloud.as_ref().map_or(vertices, |c| &c.points);
+    (i, points.as_slice(), normals.as_slice())
 }
 
 /// N's lines of `files` as `gl`'s camera sees them, the depth buffer read
@@ -1650,9 +1603,9 @@ fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], gl: &Gl, screen:
     cache.lines(key, files, &sight, depth).to_vec()
 }
 
-/// The scene's layer of the i-th file, once shown: files come in as they're read.
-fn layer(files: &[File], i: usize) -> Option<usize> {
-    match files.get(i)?.state {
+/// The scene's layer of a file, once shown: files come in as they're read.
+fn layer(f: &Entry) -> Option<usize> {
+    match f.state {
         State::Shown { layer, .. } => Some(layer),
         State::Loading | State::Failed => None,
     }
@@ -1668,6 +1621,11 @@ fn logical_size(w: &Window) -> (f32, f32) {
 fn tell(out: &mut dyn Write, line: fmt::Arguments) {
     #[expect(clippy::let_underscore_must_use, reason = "a closed stdout (a pipe to head) is no reason to stop")]
     let _ = writeln!(out, "{line}");
+}
+
+/// What a pick's line names of the file `id`: its path as given.
+fn given(doc: &Document, id: FileId) -> Option<&str> {
+    doc.get(id).map(|f| f.given.as_str())
 }
 
 /// An error and its causes on one line, "a: b: c", as the binary prints them.
@@ -1704,7 +1662,7 @@ mod tests {
 
     #[test]
     fn esc_closes_the_picker_before_it_quits() {
-        let mut picker = Some(1);
+        let mut picker = Some(FileId(1));
         assert!(close_picker(&mut picker), "the first Esc closes the picker");
         assert_eq!(picker, None);
         assert!(!close_picker(&mut picker), "the next one quits");
@@ -1773,6 +1731,34 @@ mod tests {
         }
     }
 
+    /// A document of files shown with these caps, each on its own layer
+    /// and with its slot's tint.
+    fn shown(caps: Vec<Caps>) -> (Document, Vec<FileId>) {
+        let mut doc = Document::new();
+        let ids = (caps.into_iter().enumerate())
+            .map(|(i, caps)| {
+                let id = doc.add(format!("f{i}"), format!("f{i}"));
+                doc.get_mut(id).unwrap().state = State::Shown {
+                    layer: i,
+                    caps,
+                    tint: LIGHT.tint(i),
+                    count: 1,
+                    unit: "points",
+                    bb: AxisAlignedBoundingBox::EMPTY,
+                    loading: false,
+                    skipped: 0,
+                };
+                id
+            })
+            .collect();
+        (doc, ids)
+    }
+
+    /// The i-th file's overrides.
+    fn own(doc: &Document, i: usize) -> &Overrides {
+        &doc.entries()[i].overrides
+    }
+
     #[test]
     fn forced_theme_wins() {
         assert_eq!(resolve(Some(&LIGHT), Some(1)).name, LIGHT.name);
@@ -1783,106 +1769,91 @@ mod tests {
     // a switch while a file has a picked color: it keeps it, the rest follow
     #[test]
     fn switch_keeps_picked_colors() {
-        let shown = |i| File {
-            name: format!("f{i}"),
-            state: State::Shown {
-                layer: i,
-                caps: tinted(&[]),
-                tint: LIGHT.tint(i),
-                count: 1,
-                unit: "points",
-                bb: AxisAlignedBoundingBox::EMPTY,
-                loading: false,
-                skipped: 0,
-            },
-        };
-        let mut files = vec![shown(0), shown(1)];
+        let (mut doc, _) = shown(vec![tinted(&[]), tinted(&[])]);
         let picked = [0.1, 0.2, 0.3];
-        let mut o = vec![Overrides::default(), Overrides::default()];
-        o[0].tint = Some(picked);
-        o[0].color = Some(ColorMode::Tint);
-        retint(&mut files, &DARK);
-        assert_eq!(file_tint(&files, &o, 0), Some(picked));
-        assert_eq!(file_tint(&files, &o, 1), Some(DARK.tint(1)));
+        let o = &mut doc.entries_mut()[0].overrides;
+        o.tint = Some(picked);
+        o.color = Some(ColorMode::Tint);
+        retint(doc.entries_mut(), &DARK);
+        assert_eq!(file_tint(&doc.entries()[0]), Some(picked));
+        assert_eq!(file_tint(&doc.entries()[1]), Some(DARK.tint(1)));
         assert_ne!(DARK.tint(1), LIGHT.tint(1), "the themes' tints differ");
-        let styles = file_styles(&Display::default(), &o, &caps(&files), &DARK, 1.0);
+        let styles = file_styles(&Display::default(), doc.entries(), &DARK, 1.0);
         let drawn: Vec<[f32; 3]> = styles.iter().map(|s| s.unwrap().tint).collect();
         assert_eq!(drawn, [picked, DARK.tint(1)]);
     }
 
     #[test]
     fn display_for_many_files() {
-        let caps: Vec<Caps> = iter::repeat_with(|| tinted(&[])).take(12).collect();
-        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
-        let (mut all, mut o) = (Display::default(), vec![]);
-        o.resize_with(12, Overrides::default);
-        let before = file_styles(&all, &o, &caps, &LIGHT, 1.0);
+        let (mut doc, ids) = shown(iter::repeat_with(|| tinted(&[])).take(12).collect());
+        let mut all = Display::default();
+        let before = file_styles(&all, doc.entries(), &LIGHT, 1.0);
         let tints: Vec<[f32; 3]> = before.iter().map(|s| s.unwrap().tint).collect();
         assert!(tints.iter().enumerate().all(|(i, t)| !tints[..i].contains(t)), "{tints:?}");
         assert!(before.iter().all(|s| s.unwrap().shade == Shade::Tint));
-        cycle(&mut all, &mut o, &caps, Some(10));
-        let after = file_styles(&all, &o, &caps, &LIGHT, 1.0);
+        cycle(&mut all, &mut doc, Some(ids[10]));
+        let after = file_styles(&all, doc.entries(), &LIGHT, 1.0);
         for (i, (b, a)) in before.iter().zip(&after).enumerate() {
             assert_eq!(i == 10, b != a, "file {i}");
         }
         // C on all files clears no override: file 10 keeps its own mode
-        let ten = o[10].color.clone();
-        cycle(&mut all, &mut o, &caps, None);
+        let ten = own(&doc, 10).color.clone();
+        cycle(&mut all, &mut doc, None);
         // and skips tint, which every other file shows already
-        assert_eq!((o[10].color.clone(), all.color.clone()), (ten, ColorMode::Axis(0)));
+        assert_eq!((own(&doc, 10).color.clone(), all.color.clone()), (ten, ColorMode::Axis(0)));
     }
 
     #[test]
     fn right_click_resets_every_override() {
-        let caps = [tinted(&["intensity"])];
-        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        let (mut doc, ids) = shown(vec![tinted(&["intensity"])]);
         let all = Display::default();
-        let clean = file_styles(&all, &[Overrides::default()], &caps, &LIGHT, 1.0);
-        let mut o = vec![Overrides {
+        let clean = file_styles(&all, doc.entries(), &LIGHT, 1.0);
+        doc.entries_mut()[0].overrides = Overrides {
             size_offset: Some(7),
             color: Some(ColorMode::Field("intensity".into())),
             tint: Some([0.1, 0.2, 0.3]),
             ..Overrides::default()
-        }];
-        assert_ne!(file_styles(&all, &o, &caps, &LIGHT, 1.0), clean);
-        reset(&mut o, 0);
-        assert_eq!(file_styles(&all, &o, &caps, &LIGHT, 1.0), clean);
+        };
+        assert_ne!(file_styles(&all, doc.entries(), &LIGHT, 1.0), clean);
+        reset(&mut doc, ids[0]);
+        assert_eq!(file_styles(&all, doc.entries(), &LIGHT, 1.0), clean);
     }
 
     #[test]
     fn size_on_the_target_from_the_all_files_value() {
-        let (mut all, mut o) = (Display::default(), vec![Overrides::default(), Overrides::default()]);
-        resize(&mut all, &mut o, Some(1), 1);
-        assert_eq!((all.size_step, o[0].size_offset, o[1].size_offset), (0, None, Some(1)));
+        let ((mut doc, ids), mut all) = (shown(vec![tinted(&[]), tinted(&[])]), Display::default());
+        resize(&mut all, &mut doc, Some(ids[1]), 1);
+        assert_eq!(
+            (all.size_step, own(&doc, 0).size_offset, own(&doc, 1).size_offset),
+            (0, None, Some(1))
+        );
         for _ in 0..40 {
-            resize(&mut all, &mut o, None, 1);
+            resize(&mut all, &mut doc, None, 1);
         }
-        assert_eq!((all.size_step, o[1].size_offset), (STEP_MAX, Some(1)));
+        assert_eq!((all.size_step, own(&doc, 1).size_offset), (STEP_MAX, Some(1)));
         for _ in 0..40 {
-            resize(&mut all, &mut o, Some(1), -1);
+            resize(&mut all, &mut doc, Some(ids[1]), -1);
         }
-        assert_eq!(o[1].size_offset, Some(STEP_MIN - STEP_MAX));
+        assert_eq!(own(&doc, 1).size_offset, Some(STEP_MIN - STEP_MAX));
     }
 
     // + then - is the very size it started from; a file sized down to the
     // bottom and back up is the others' size again, and its row says no ×
     #[test]
     fn sizes_come_back_exactly() {
-        let caps = [tinted(&[])];
-        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
-        let (mut all, mut o) = (Display::default(), vec![Overrides::default()]);
-        let size = |all: &Display, o: &[Overrides]| file_styles(all, o, &caps, &LIGHT, 1.0)[0].unwrap().size;
-        let start = size(&all, &o);
-        resize(&mut all, &mut o, None, 1);
-        resize(&mut all, &mut o, None, -1);
-        assert_eq!(size(&all, &o), start);
+        let ((mut doc, ids), mut all) = (shown(vec![tinted(&[])]), Display::default());
+        let size = |all: &Display, doc: &Document| file_styles(all, doc.entries(), &LIGHT, 1.0)[0].unwrap().size;
+        let start = size(&all, &doc);
+        resize(&mut all, &mut doc, None, 1);
+        resize(&mut all, &mut doc, None, -1);
+        assert_eq!(size(&all, &doc), start);
         for _ in 0..40 {
-            resize(&mut all, &mut o, Some(0), -1);
+            resize(&mut all, &mut doc, Some(ids[0]), -1);
         }
         for _ in 0..-STEP_MIN {
-            resize(&mut all, &mut o, Some(0), 1);
+            resize(&mut all, &mut doc, Some(ids[0]), 1);
         }
-        assert_eq!(size(&all, &o) / point_size(all.size_step), 1.0);
+        assert_eq!(size(&all, &doc) / point_size(all.size_step), 1.0);
     }
 
     // the legend says a file's own size in px, as drawn, and only when it
@@ -1890,49 +1861,48 @@ mod tests {
     #[test]
     fn legend_says_a_files_own_size_in_px() {
         let caps = tinted(&[]);
-        let (mut all, mut o) = (
+        let ((mut doc, ids), mut all) = (
+            shown(vec![tinted(&[])]),
             Display {
                 size_step: 1,
                 ..Display::default()
             },
-            vec![Overrides::default()],
         );
-        let said = |all: &Display, o: &[Overrides]| legend_size(all, &settings(all, &o[0], &caps, [0.0; 3]));
-        assert_eq!(said(&all, &o), None);
+        let said = |all: &Display, doc: &Document| legend_size(all, &settings(all, own(doc, 0), &caps, [0.0; 3]));
+        assert_eq!(said(&all, &doc), None);
         for _ in 0..40 {
-            resize(&mut all, &mut o, Some(0), -1);
+            resize(&mut all, &mut doc, Some(ids[0]), -1);
         }
-        assert_eq!(said(&all, &o), Some(point_size(STEP_MIN)));
+        assert_eq!(said(&all, &doc), Some(point_size(STEP_MIN)));
         // all files down to the bound too: the same size, nothing to say
         for _ in 0..40 {
-            resize(&mut all, &mut o, None, -1);
+            resize(&mut all, &mut doc, None, -1);
         }
-        assert_eq!(said(&all, &o), None);
+        assert_eq!(said(&all, &doc), None);
     }
 
     // a file's own size is steps from all files': it follows them, and at
     // the top, where the bound eats its steps, is drawn at all files' size
     #[test]
     fn a_files_size_follows_all_files() {
-        let caps = [tinted(&[])];
-        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
-        let (mut all, mut o) = (Display::default(), vec![Overrides::default()]);
-        let ratio = |all: &Display, o: &[Overrides]| file_styles(all, o, &caps, &LIGHT, 1.0)[0].unwrap().size / point_size(all.size_step);
-        resize(&mut all, &mut o, Some(0), 2);
+        let ((mut doc, ids), mut all) = (shown(vec![tinted(&[])]), Display::default());
+        let ratio =
+            |all: &Display, doc: &Document| file_styles(all, doc.entries(), &LIGHT, 1.0)[0].unwrap().size / point_size(all.size_step);
+        resize(&mut all, &mut doc, Some(ids[0]), 2);
         for _ in 0..3 {
-            resize(&mut all, &mut o, None, 1);
+            resize(&mut all, &mut doc, None, 1);
         }
-        assert_eq!(ratio(&all, &o), point_size(5) / point_size(3));
-        assert!((ratio(&all, &o) - POINT_STEP.powi(2)).abs() < 1e-5);
+        assert_eq!(ratio(&all, &doc), point_size(5) / point_size(3));
+        assert!((ratio(&all, &doc) - POINT_STEP.powi(2)).abs() < 1e-5);
         for _ in 0..40 {
-            resize(&mut all, &mut o, None, 1);
+            resize(&mut all, &mut doc, None, 1);
         }
-        assert_eq!(ratio(&all, &o), 1.0, "at the top both are drawn at the bound");
+        assert_eq!(ratio(&all, &doc), 1.0, "at the top both are drawn at the bound");
         // - on the row from what it shows, + back: the others' size exactly
-        resize(&mut all, &mut o, Some(0), -1);
-        assert_eq!(ratio(&all, &o), point_size(STEP_MAX - 1) / point_size(STEP_MAX));
-        resize(&mut all, &mut o, Some(0), 1);
-        assert_eq!(ratio(&all, &o), 1.0);
+        resize(&mut all, &mut doc, Some(ids[0]), -1);
+        assert_eq!(ratio(&all, &doc), point_size(STEP_MAX - 1) / point_size(STEP_MAX));
+        resize(&mut all, &mut doc, Some(ids[0]), 1);
+        assert_eq!(ratio(&all, &doc), 1.0);
     }
 
     // a touchpad's small turns add up to whole steps, a notch at a time
@@ -1984,33 +1954,32 @@ mod tests {
     #[test]
     fn wheel_leftover_stays_with_its_target() {
         let mut pending = (None, 0.0);
-        assert_eq!(size_notches(&mut pending, Some(1), WHEEL_NOTCH * 0.75), 0);
-        assert_eq!(size_notches(&mut pending, Some(2), WHEEL_NOTCH * 0.5), 0);
+        assert_eq!(size_notches(&mut pending, Some(FileId(1)), WHEEL_NOTCH * 0.75), 0);
+        assert_eq!(size_notches(&mut pending, Some(FileId(2)), WHEEL_NOTCH * 0.5), 0);
         assert_eq!(size_notches(&mut pending, None, WHEEL_NOTCH * 0.5), 0);
         assert_eq!(size_notches(&mut pending, None, WHEEL_NOTCH * 0.5), 1);
     }
 
     #[test]
     fn c_on_a_file_starts_from_what_it_shows() {
-        let caps = [tinted(&[])];
-        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        let (mut doc, ids) = shown(vec![tinted(&[])]);
         // all files on a field this file lacks: it shows auto (its tint), so
         // C goes on from auto, past tint, which looks the same
         let mut all = Display {
             color: ColorMode::Field("intensity".into()),
             ..Display::default()
         };
-        let mut o = vec![Overrides::default()];
-        cycle(&mut all, &mut o, &caps, Some(0));
-        assert_eq!(o[0].color, Some(ColorMode::Axis(0)));
+        cycle(&mut all, &mut doc, Some(ids[0]));
+        assert_eq!(own(&doc, 0).color, Some(ColorMode::Axis(0)));
         // around, back to auto
         for _ in 0..3 {
-            cycle(&mut all, &mut o, &caps, Some(0));
+            cycle(&mut all, &mut doc, Some(ids[0]));
         }
-        assert_eq!(o[0].color, Some(ColorMode::Auto));
+        assert_eq!(own(&doc, 0).color, Some(ColorMode::Auto));
         // a file still loading has no modes: C on it does nothing
-        cycle(&mut all, &mut o, &[None], Some(0));
-        assert_eq!(o[0].color, Some(ColorMode::Auto));
+        doc.entries_mut()[0].state = State::Loading;
+        cycle(&mut all, &mut doc, Some(ids[0]));
+        assert_eq!(own(&doc, 0).color, Some(ColorMode::Auto));
     }
 
     // a file C left on auto, while all files are on another mode: its row
@@ -2040,11 +2009,10 @@ mod tests {
             auto: ColorMode::Height,
             ..tinted(&[])
         };
-        let caps = [Some(&z)];
         let presses = modes(&z).len();
-        let (mut all, mut o) = (Display::default(), vec![Overrides::default()]);
+        let ((mut doc, ids), mut all) = (shown(vec![z]), Display::default());
         let seen: Vec<ColorMode> = iter::repeat_with(|| {
-            cycle(&mut all, &mut o, &caps, None);
+            cycle(&mut all, &mut doc, None);
             all.color.clone()
         })
         .take(presses)
@@ -2054,8 +2022,8 @@ mod tests {
             "all files: {seen:?}"
         );
         let seen: Vec<ColorMode> = iter::repeat_with(|| {
-            cycle(&mut all, &mut o, &caps, Some(0));
-            o[0].color.clone().unwrap()
+            cycle(&mut all, &mut doc, Some(ids[0]));
+            own(&doc, 0).color.clone().unwrap()
         })
         .take(presses)
         .collect();
@@ -2102,14 +2070,13 @@ mod tests {
 
     #[test]
     fn field_shade_is_the_index_in_the_file() {
-        let caps = [tinted(&["z_score", "intensity"])];
-        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        let (doc, _) = shown(vec![tinted(&["z_score", "intensity"])]);
         let all = Display {
             color: ColorMode::Field("intensity".into()),
             size_step: 1,
             ..Display::default()
         };
-        let s = file_styles(&all, &[Overrides::default()], &caps, &LIGHT, 2.0)[0].unwrap();
+        let s = file_styles(&all, doc.entries(), &LIGHT, 2.0)[0].unwrap();
         assert_eq!((s.shade, s.size), (Shade::Field(1), 2.0 * point_size(1)));
     }
 }

@@ -6,6 +6,7 @@
 
 mod app;
 mod camera;
+mod document;
 mod load;
 mod navigate;
 mod normals;

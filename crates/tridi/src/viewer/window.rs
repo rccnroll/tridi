@@ -28,10 +28,7 @@ use winit::{
     window::Window,
 };
 
-use super::{
-    ViewError, ViewResult,
-    load::{File, Loaded},
-};
+use super::{ViewError, ViewResult, document::Entry, load::Loaded};
 use crate::{Input, RenderError, Scene, Theme, quiet_stderr};
 
 // }}}
@@ -95,7 +92,7 @@ impl Gl {
     /// Opens the window with the first file read.
     pub(crate) fn open(
         event_loop: &ActiveEventLoop,
-        files: &[File],
+        files: &[Entry],
         app_id: &str,
         theme: &Theme,
         up: Vec3,

@@ -8,6 +8,8 @@
 use std::ops::Range;
 use three_d::{InnerSpace, Mat4, Vec3};
 
+use crate::FileId;
+
 // }}}
 
 // ========================================= Constants ========================================= {{{
@@ -27,12 +29,11 @@ pub const PICK_RADIUS: f32 = 6.0;
 /// pick still lands on it: the depth buffer's precision.
 const BOX_SLACK: f32 = 1e-3;
 
-/// A picked point: its file (place on the command line), its record in
-/// that file, and where it is. A mesh's surface has no record, and its file
+/// A picked point: its file, its record in that file, and where it is. A mesh's surface has no record, and its file
 /// is None when the meshes' boxes there overlap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pick {
-    pub file: Option<usize>,
+    pub file: Option<FileId>,
     pub index: Option<usize>,
     pub at: Vec3,
 }
@@ -46,16 +47,16 @@ pub fn line(event: &str, p: &Pick, path: &str) -> String {
     if path.is_empty() { l } else { format!("{l} {path}") }
 }
 
-/// The path a pick's line names: its file's among `paths`, the files as
-/// given on the command line; empty without a file.
-pub fn path_of<'a>(p: &Pick, paths: &'a [String]) -> &'a str {
-    p.file.and_then(|f| paths.get(f)).map_or("", String::as_str)
+/// The path a pick's line names: its file's, as `given` says (the path as
+/// given on the command line); empty without a file, or one `given` doesn't know.
+pub fn path_of<'a, F: Fn(FileId) -> Option<&'a str>>(p: &Pick, given: F) -> &'a str {
+    p.file.and_then(given).unwrap_or("")
 }
 
-/// What the clipboard gets: each pick's stdout line, in pick order, `paths`
-/// the files as given on the command line.
-pub fn copy(picks: &[Pick], paths: &[String]) -> String {
-    picks.iter().map(|p| line("picked", p, path_of(p, paths)) + "\n").collect()
+/// What the clipboard gets: each pick's stdout line, in pick order, `given`
+/// each file's path as given on the command line.
+pub fn copy<'a, F: Fn(FileId) -> Option<&'a str>>(picks: &[Pick], given: F) -> String {
+    picks.iter().map(|p| line("picked", p, path_of(p, &given)) + "\n").collect()
 }
 
 /// Shift + click on no cloud point, `at` the surface under the cursor: no
@@ -63,7 +64,7 @@ pub fn copy(picks: &[Pick], paths: &[String]) -> String {
 /// a pick without an index, its file the mesh whose box holds it when only
 /// one does. `meshes` are the shown meshes, each file with its box's min
 /// and max corners.
-pub fn surface<I: IntoIterator<Item = (usize, Vec3, Vec3)>>(at: Vec3, meshes: I) -> Option<Pick> {
+pub fn surface<I: IntoIterator<Item = (FileId, Vec3, Vec3)>>(at: Vec3, meshes: I) -> Option<Pick> {
     let mut holding = meshes.into_iter().filter(|(_, lo, hi)| {
         let slack = (hi - lo).magnitude() * BOX_SLACK + f32::EPSILON;
         (0..3).all(|k| at[k] >= lo[k] - slack && at[k] <= hi[k] + slack)
@@ -162,12 +163,12 @@ pub fn nearest(points: &[[f32; 3]], mvp: Mat4, size: (f32, f32), cursor: (f32, f
 /// The point under `cursor` among several files' clouds, each with its
 /// pick radius: the closest to the eye wins. Returns the file and the
 /// point's place in its cloud.
-pub fn under<'a, I: IntoIterator<Item = (usize, &'a [[f32; 3]], f32)>>(
+pub fn under<'a, I: IntoIterator<Item = (FileId, &'a [[f32; 3]], f32)>>(
     clouds: I,
     mvp: Mat4,
     size: (f32, f32),
     cursor: (f32, f32),
-) -> Option<(usize, usize)> {
+) -> Option<(FileId, usize)> {
     clouds
         .into_iter()
         .filter_map(|(file, points, radius)| nearest(points, mvp, size, cursor, radius).map(|(i, z)| (file, i, z)))
@@ -237,10 +238,15 @@ mod tests {
         assert!(screen(vec3(0.0, 0.0, 100.0), mvp(), SIZE).is_none());
     }
 
+    /// What `path_of` and `copy` are given: each file's path, by id.
+    fn named<'a>(paths: &'a [(FileId, &'a str)]) -> impl Fn(FileId) -> Option<&'a str> {
+        |id| paths.iter().find(|(f, _)| *f == id).map(|(_, p)| *p)
+    }
+
     #[test]
     fn the_line_ends_with_the_whole_path() {
         let p = Pick {
-            file: Some(0),
+            file: Some(FileId(0)),
             index: Some(48213),
             at: vec3(1.234, -0.45, 2.1),
         };
@@ -255,27 +261,27 @@ mod tests {
     #[test]
     fn a_surface_pick_has_no_index() {
         let p = Pick {
-            file: Some(1),
+            file: Some(FileId(1)),
             index: None,
             at: vec3(1.5, 0.0, -2.0),
         };
         assert_eq!(line("picked", &p, "part.stl"), "picked #- 1.5 0 -2 part.stl");
         assert_eq!(row(1, &p, None)[1], "–");
-        let paths = ["a.pcd".to_owned(), "part.stl".to_owned()];
+        let paths = [(FileId(0), "a.pcd"), (FileId(1), "part.stl")];
         let lost = Pick { file: None, ..p };
-        assert_eq!(copy(&[p, lost], &paths), "picked #- 1.5 0 -2 part.stl\npicked #- 1.5 0 -2\n");
+        assert_eq!(copy(&[p, lost], named(&paths)), "picked #- 1.5 0 -2 part.stl\npicked #- 1.5 0 -2\n");
     }
 
     // the surface's mesh: the one box that holds it; two that overlap
     // there, no file; none, no pick
     #[test]
     fn surface_picks_the_mesh_whose_box_holds_it() {
-        let a = (2, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
-        let b = (5, vec3(0.5, 0.0, 0.0), vec3(2.0, 1.0, 1.0));
-        let file = |at, meshes: &[(usize, Vec3, Vec3)]| surface(at, meshes.iter().copied()).map(|p| p.file);
-        assert_eq!(file(vec3(0.2, 0.5, 1.0), &[a, b]), Some(Some(2)));
+        let a = (FileId(2), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+        let b = (FileId(5), vec3(0.5, 0.0, 0.0), vec3(2.0, 1.0, 1.0));
+        let file = |at, meshes: &[(FileId, Vec3, Vec3)]| surface(at, meshes.iter().copied()).map(|p| p.file);
+        assert_eq!(file(vec3(0.2, 0.5, 1.0), &[a, b]), Some(Some(FileId(2))));
         // just past the top face, within the depth's precision
-        assert_eq!(file(vec3(1.8, 0.5, 1.0001), &[a, b]), Some(Some(5)));
+        assert_eq!(file(vec3(1.8, 0.5, 1.0001), &[a, b]), Some(Some(FileId(5))));
         assert_eq!(file(vec3(0.7, 0.5, 0.5), &[a, b]), Some(None));
         assert_eq!(file(vec3(3.0, 0.5, 0.5), &[a, b]), None);
         assert_eq!(file(vec3(0.2, 0.5, 0.5), &[]), None);
@@ -289,8 +295,8 @@ mod tests {
     fn across_files_the_front_most_wins() {
         let back = [[0.0, 0.0, -1.0]];
         let front = [[5.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
-        let clouds = [(0, &back[..], PICK_RADIUS), (3, &front[..], PICK_RADIUS)];
-        assert_eq!(under(clouds, mvp(), SIZE, CENTER), Some((3, 1)));
+        let clouds = [(FileId(0), &back[..], PICK_RADIUS), (FileId(3), &front[..], PICK_RADIUS)];
+        assert_eq!(under(clouds, mvp(), SIZE, CENTER), Some((FileId(3), 1)));
     }
 
     #[test]
@@ -302,24 +308,46 @@ mod tests {
     #[test]
     fn copy_is_the_stdout_lines_in_pick_order() {
         let a = Pick {
-            file: Some(1),
+            file: Some(FileId(1)),
             index: Some(7),
             at: vec3(1.0, 2.0, 3.0),
         };
         let b = Pick {
-            file: Some(0),
+            file: Some(FileId(0)),
             index: Some(0),
             at: vec3(0.5, 0.0, -1.0),
         };
-        let paths = ["a.pcd".to_owned(), "dir/b c.pcd".to_owned()];
-        assert_eq!(copy(&[a, b], &paths), "picked #7 1 2 3 dir/b c.pcd\npicked #0 0.5 0 -1 a.pcd\n");
-        assert_eq!(copy(&[], &paths), "");
+        let paths = [(FileId(0), "a.pcd"), (FileId(1), "dir/b c.pcd")];
+        assert_eq!(
+            copy(&[a, b], named(&paths)),
+            "picked #7 1 2 3 dir/b c.pcd\npicked #0 0.5 0 -1 a.pcd\n"
+        );
+        assert_eq!(copy(&[], named(&paths)), "");
+    }
+
+    // a pick names its file by id, not by place: a file taken out before it
+    // leaves its line alone
+    #[test]
+    fn the_line_names_its_file_by_id() {
+        let p = Pick {
+            file: Some(FileId(1)),
+            index: Some(4),
+            at: vec3(1.0, 0.0, 0.0),
+        };
+        let all = [(FileId(0), "a.pcd"), (FileId(1), "b.pcd")];
+        assert_eq!(path_of(&p, named(&all)), "b.pcd");
+        // a taken out: b is first now, and still b
+        let without_a = [(FileId(1), "b.pcd")];
+        assert_eq!(path_of(&p, named(&without_a)), "b.pcd");
+        assert_eq!(line("picked", &p, path_of(&p, named(&without_a))), "picked #4 1 0 0 b.pcd");
+        // b taken out: no path
+        assert_eq!(path_of(&p, named(&all[..1])), "");
     }
 
     #[test]
     fn a_row_shows_number_index_coordinates_and_name() {
         let p = Pick {
-            file: Some(0),
+            file: Some(FileId(0)),
             index: Some(52313),
             at: vec3(1024.087, 3681.835, 1257.451),
         };
@@ -329,12 +357,12 @@ mod tests {
     #[test]
     fn a_row_says_how_far_its_pick_is_from_the_one_before() {
         let a = Pick {
-            file: Some(0),
+            file: Some(FileId(0)),
             index: Some(1),
             at: vec3(0.0, 0.0, 0.0),
         };
         let b = Pick {
-            file: Some(1),
+            file: Some(FileId(1)),
             index: Some(2),
             at: vec3(3.0, 4.0, 0.0),
         };

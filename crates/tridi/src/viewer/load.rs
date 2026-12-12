@@ -17,7 +17,7 @@ use three_d_asset::Geometry;
 use winit::event_loop::EventLoopProxy;
 
 use crate::{
-    Cloud, Input, Item, LoadResult, PointsIn, Purpose, Theme, auto_mode,
+    Cloud, FileId, Input, Item, LoadResult, PointsIn, Purpose, auto_mode,
     display::{Caps, ColorMode},
     load, own_colors, split_normals, triangles,
 };
@@ -48,12 +48,6 @@ impl Source {
             Self::Cloud { name, .. } => name.clone(),
         }
     }
-}
-
-/// A file to show, as the legend shows it.
-pub(crate) struct File {
-    pub(crate) name: String,
-    pub(crate) state: State,
 }
 
 pub(crate) enum State {
@@ -106,18 +100,18 @@ impl Generation {
 
 /// What a loader thread sends the event loop.
 pub(crate) enum Loaded {
-    /// the i-th file, or one of its solids if it's STEP; boxed, as it's
+    /// the file `id`, or one of its solids if it's STEP; boxed, as it's
     /// much bigger than `Done`
     Part {
         generation: Generation,
-        i: usize,
+        id: FileId,
         ready: Box<Ready>,
     },
-    /// the i-th file is all in: how many solids were given up on, or why
+    /// the file `id` is all in: how many solids were given up on, or why
     /// nothing came
     Done {
         generation: Generation,
-        i: usize,
+        id: FileId,
         result: LoadResult<usize>,
     },
     /// the portal's new `color-scheme`, for every window: one that follows
@@ -136,32 +130,31 @@ impl Loaded {
 }
 
 /// Hands the clouds to the event loop at once and reads the files on as many
-/// threads as there are cores, each sent to the event loop as it's ready. A
-/// file's tint is its place on the command line, so it doesn't change with
-/// the order they finish in. Once `stop` is set (the window closed) each
-/// thread ends: before its next file, or within a STEP file, whose helper is
-/// killed.
+/// threads as there are cores, each sent to the event loop as it's ready.
+/// `jobs` are each file's id, its base tint (the caller's, so it doesn't
+/// change with the order they finish in) and where it comes from. Once
+/// `stop` is set (the window closed) each thread ends: before its next
+/// file, or within a STEP file, whose helper is killed.
 pub(crate) fn load_all(
-    sources: Vec<Source>,
-    theme: &'static Theme,
+    jobs: Vec<(FileId, [f32; 3], Source)>,
     generation: Generation,
     stop: &Arc<AtomicBool>,
     proxy: &EventLoopProxy<Loaded>,
 ) {
-    let several = sources.len() > 1;
+    let several = jobs.len() > 1;
     let mut files = vec![];
-    for (i, source) in sources.into_iter().enumerate() {
+    for (id, tint, source) in jobs {
         match source {
-            Source::File(p) => files.push((i, p)),
+            Source::File(p) => files.push((id, tint, p)),
             Source::Cloud { cloud, .. } => {
-                let ready = Box::new(ready(Item::Cloud(cloud, vec![]), theme.tint(i), several));
+                let ready = Box::new(ready(Item::Cloud(cloud, vec![]), tint, several));
                 // the event loop is gone: nobody to show it to
-                if proxy.send_event(Loaded::Part { generation, i, ready }).is_err() {
+                if proxy.send_event(Loaded::Part { generation, id, ready }).is_err() {
                     return;
                 }
                 let done = Loaded::Done {
                     generation,
-                    i,
+                    id,
                     result: Ok(0),
                 };
                 if proxy.send_event(done).is_err() {
@@ -170,17 +163,17 @@ pub(crate) fn load_all(
             }
         }
     }
-    let files: Arc<[(usize, PathBuf)]> = files.into();
+    let files: Arc<[(FileId, [f32; 3], PathBuf)]> = files.into();
     let next = Arc::new(AtomicUsize::new(0));
     let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get).min(files.len());
     for _ in 0..workers {
         let (files, next, stop, proxy) = (Arc::clone(&files), Arc::clone(&next), Arc::clone(stop), proxy.clone());
         thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let Some((i, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                let Some((id, tint, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
                     break;
                 };
-                let (i, tint) = (*i, theme.tint(*i));
+                let (id, tint) = (*id, *tint);
                 let result = load(p, crate::MESH, Purpose::View, &|| stop.load(Ordering::Relaxed), &mut |item| {
                     // the window closed, the helper not killed yet: nobody to show it to
                     if stop.load(Ordering::Relaxed) {
@@ -189,7 +182,7 @@ pub(crate) fn load_all(
                     #[expect(clippy::let_underscore_must_use, reason = "a closed window is found out below")]
                     let _ = proxy.send_event(Loaded::Part {
                         generation,
-                        i,
+                        id,
                         ready: Box::new(ready(item, tint, several)),
                     });
                 });
@@ -199,7 +192,7 @@ pub(crate) fn load_all(
                     break;
                 }
                 // the event loop is gone (the thread that ran it ended)
-                if proxy.send_event(Loaded::Done { generation, i, result }).is_err() {
+                if proxy.send_event(Loaded::Done { generation, id, result }).is_err() {
                     break;
                 }
             }
@@ -335,7 +328,7 @@ mod tests {
         assert!(
             Loaded::Done {
                 generation: ours,
-                i: 0,
+                id: FileId(0),
                 result: Ok(0)
             }
             .is_for(ours)
@@ -343,7 +336,7 @@ mod tests {
         assert!(
             !Loaded::Done {
                 generation: old,
-                i: 0,
+                id: FileId(0),
                 result: Ok(0)
             }
             .is_for(ours)
