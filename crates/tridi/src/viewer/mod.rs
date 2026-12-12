@@ -46,7 +46,7 @@ Window:
     1 3 7 9               front, right, top, iso view
     H J K L               orbit a step (shift: pan)
     O                     orthographic or perspective
-    R                     reset the view
+    R                     reset the view and field of view
     Ctrl+C, Ctrl+V        copy the view, paste one
     X, G                  axis triad, ground grid
   Display
@@ -367,7 +367,17 @@ mod tests {
             KEYS.starts_with("Window:") && KEYS.ends_with("quit") && KEYS.contains("? or F1"),
             "{KEYS}"
         );
-        for k in ["1 3 7 9", "O ", "H J K L", "C ", "N ", "F12", "F11", "Ctrl+V"] {
+        for k in [
+            "1 3 7 9",
+            "O ",
+            "H J K L",
+            "C ",
+            "N ",
+            "F12",
+            "F11",
+            "Ctrl+V",
+            "reset the view and field of view",
+        ] {
             assert!(KEYS.contains(k), "{k}");
         }
         // the files are the legend's: the number keys are views

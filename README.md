@@ -268,7 +268,7 @@ Keys (the number row: no keypad needed):
 | `O` | orthographic or perspective |
 | `H` `J` `K` `L` | orbit a step left, down, up, right (with Shift: pan) |
 | `[` `]` | field of view |
-| `R` | reset the view |
+| `R` | reset the view and the field of view (orthographic stays) |
 | `+` `-` | point size |
 | `C` | next color mode among the file's: auto, RGB, tint, normals, X, Y, Z, then each numeric field (intensity, …) |
 | `W` `S` `B` | meshes: wireframe, flat or smooth, back faces |

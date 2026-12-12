@@ -389,8 +389,8 @@ impl App {
         let Some(c) = key_name(key) else { return false };
         let shift = self.mods.shift;
         match c.as_str() {
-            // R is the reset, 9 the iso view: the same, the default camera
-            "r" | "9" => self.view(View::Iso),
+            "r" => self.reset_view(),
+            "9" => self.view(View::Iso),
             "1" => self.view(View::Front),
             "3" => self.view(View::Right),
             "7" => self.view(View::Top),
@@ -492,6 +492,12 @@ impl App {
         self.moved = false;
         self.orbit_point = false;
         self.frame();
+    }
+
+    /// R: the start's view and field of view; orthographic stays as O left it.
+    fn reset_view(&mut self) {
+        self.fov = FOV;
+        self.view(View::Iso);
     }
 
     /// The camera on the current view, framing every shown file.
@@ -1032,7 +1038,7 @@ impl App {
     }
 
     /// A double click on `at`, the scene's point under it: around it from
-    /// now on, or on the background (None) the default view, as R.
+    /// now on, or on the background (None) the start's view, as R.
     fn double_clicked(&mut self, at: Option<Vec3>) {
         match at {
             Some(p) => {
@@ -1042,7 +1048,7 @@ impl App {
                 self.moved = true;
                 self.orbit_point = true;
             }
-            None => self.view(View::Iso),
+            None => self.reset_view(),
         }
         self.request_redraw();
     }
