@@ -50,8 +50,8 @@ tridi scan.pcd part.step             # open files together
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/media/files.gif" alt="Four tiles turned off and on"><br>
-      <b>Many files at once.</b> One color each and a legend; a click on a row turns a file off and on.
+      <img src="docs/media/files.gif" alt="Four tiles, one color each: A turns them all off and on, C colors them by X, Y and Z and back"><br>
+      <b>Many files at once.</b> One color each and a legend; a click on a row turns a file off and on, C colors them by X, Y, Z or a field.
     </td>
     <td width="50%" valign="top">
       <img src="docs/media/legend.gif" alt="The wheel on a legend row changes one tile's point size, clicks on the rows turn tiles off and on"><br>
