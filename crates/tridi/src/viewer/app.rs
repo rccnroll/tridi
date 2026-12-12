@@ -1311,14 +1311,18 @@ fn legend_mode(all: &Display, o: &Overrides, shown: &ColorMode) -> Option<ColorM
 }
 
 /// The point size `by` steps bigger (+ and -, Alt + wheel, the wheel on a
-/// legend row), within `STEP_MIN..=STEP_MAX`: the `target` file's, from all
-/// files' size if it has none of its own, or all files'.
+/// legend row), within `STEP_MIN..=STEP_MAX`: the `target` file's, from the
+/// size it's drawn at, kept as steps from all files'; or all files', each
+/// file's steps from theirs kept.
 fn resize(all: &mut Display, overrides: &mut [Overrides], target: Option<usize>, by: i32) {
-    let step = match target.and_then(|i| overrides.get_mut(i)) {
-        Some(o) => o.size_step.get_or_insert(all.size_step),
-        None => &mut all.size_step,
-    };
-    *step = step.saturating_add(by).clamp(STEP_MIN, STEP_MAX);
+    let within = |k: i32| k.clamp(STEP_MIN, STEP_MAX);
+    match target.and_then(|i| overrides.get_mut(i)) {
+        Some(o) => {
+            let drawn = within(all.size_step.saturating_add(o.size_offset.unwrap_or(0)));
+            o.size_offset = Some(within(drawn.saturating_add(by)) - all.size_step);
+        }
+        None => all.size_step = within(all.size_step.saturating_add(by)),
+    }
 }
 
 /// The point size's whole steps for a wheel turn of `delta` on `target`
@@ -1588,7 +1592,7 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LIGHT, Shade};
+    use crate::{LIGHT, Shade, display::POINT_STEP};
 
     // F12's file: in the current directory, or the pictures' from `/`
     #[test]
@@ -1704,7 +1708,7 @@ mod tests {
         let all = Display::default();
         let clean = file_styles(&all, &[Overrides::default()], &caps, &LIGHT, 1.0);
         let mut o = vec![Overrides {
-            size_step: Some(7),
+            size_offset: Some(7),
             color: Some(ColorMode::Field("intensity".into())),
             tint: Some([0.1, 0.2, 0.3]),
             ..Overrides::default()
@@ -1718,15 +1722,15 @@ mod tests {
     fn size_on_the_target_from_the_all_files_value() {
         let (mut all, mut o) = (Display::default(), vec![Overrides::default(), Overrides::default()]);
         resize(&mut all, &mut o, Some(1), 1);
-        assert_eq!((all.size_step, o[0].size_step, o[1].size_step), (0, None, Some(1)));
+        assert_eq!((all.size_step, o[0].size_offset, o[1].size_offset), (0, None, Some(1)));
         for _ in 0..40 {
             resize(&mut all, &mut o, None, 1);
         }
-        assert_eq!((all.size_step, o[1].size_step), (STEP_MAX, Some(1)));
+        assert_eq!((all.size_step, o[1].size_offset), (STEP_MAX, Some(1)));
         for _ in 0..40 {
             resize(&mut all, &mut o, Some(1), -1);
         }
-        assert_eq!(o[1].size_step, Some(STEP_MIN));
+        assert_eq!(o[1].size_offset, Some(STEP_MIN - STEP_MAX));
     }
 
     // + then - is the very size it started from; a file sized down to the
@@ -1748,6 +1752,31 @@ mod tests {
             resize(&mut all, &mut o, Some(0), 1);
         }
         assert_eq!(size(&all, &o) / point_size(all.size_step), 1.0);
+    }
+
+    // a file's own size is steps from all files': it follows them, and at
+    // the top, where the bound eats its steps, says the ratio it's drawn at
+    #[test]
+    fn a_files_size_follows_all_files() {
+        let caps = [tinted(&[])];
+        let caps: Vec<Option<&Caps>> = caps.iter().map(Some).collect();
+        let (mut all, mut o) = (Display::default(), vec![Overrides::default()]);
+        let ratio = |all: &Display, o: &[Overrides]| file_styles(all, o, &caps, &LIGHT, 1.0)[0].unwrap().size / point_size(all.size_step);
+        resize(&mut all, &mut o, Some(0), 2);
+        for _ in 0..3 {
+            resize(&mut all, &mut o, None, 1);
+        }
+        assert_eq!(ratio(&all, &o), point_size(5) / point_size(3));
+        assert!((ratio(&all, &o) - POINT_STEP.powi(2)).abs() < 1e-5);
+        for _ in 0..40 {
+            resize(&mut all, &mut o, None, 1);
+        }
+        assert_eq!(ratio(&all, &o), 1.0, "at the top both are drawn at the bound");
+        // - on the row from what it shows, + back: the others' size exactly
+        resize(&mut all, &mut o, Some(0), -1);
+        assert_eq!(ratio(&all, &o), point_size(STEP_MAX - 1) / point_size(STEP_MAX));
+        resize(&mut all, &mut o, Some(0), 1);
+        assert_eq!(ratio(&all, &o), 1.0);
     }
 
     // a touchpad's small turns add up to whole steps, a notch at a time

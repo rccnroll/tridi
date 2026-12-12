@@ -52,7 +52,7 @@ pub(crate) type Hits = Vec<(egui::Rect, usize)>;
 pub(crate) struct Look {
     /// the swatch: the tint while the points (or the mesh) show it
     pub(crate) swatch: Option<[f32; 3]>,
-    /// its point size against all files', 1.0 without its own
+    /// its point size against all files', as drawn: 1.0 without its own, or when the bounds eat its steps
     pub(crate) scale: f32,
     /// its color mode, when it isn't auto; auto, when it keeps that against all files' mode
     pub(crate) mode: Option<ColorMode>,

@@ -83,7 +83,9 @@ impl Default for Display {
 /// One file's own values, each falling back to [`Display`].
 #[derive(Default)]
 pub(crate) struct Overrides {
-    pub size_step: Option<i32>,
+    /// the point size in steps from all files' (`Display::size_step`), so
+    /// it follows theirs
+    pub size_offset: Option<i32>,
     pub color: Option<ColorMode>,
     pub tint: Option<[f32; 3]>,
     pub wire: Option<bool>,
@@ -176,7 +178,7 @@ pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3]) -
         c.auto.clone()
     };
     Settings {
-        size: point_size(o.size_step.unwrap_or(all.size_step)),
+        size: point_size(all.size_step.saturating_add(o.size_offset.unwrap_or(0))),
         color,
         tint: o.tint.unwrap_or(tint),
         wire: o.wire.unwrap_or(all.wire),
@@ -286,7 +288,7 @@ mod tests {
     fn override_wins_and_survives_all_files_change() {
         let o = Overrides {
             color: Some(Tint),
-            size_step: Some(5),
+            size_offset: Some(5),
             ..Overrides::default()
         };
         let mut all = Display::default();
