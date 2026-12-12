@@ -6,15 +6,19 @@
 use std::{cell::RefCell, convert::Infallible};
 use three_d::{
     AmbientLight, AxisAlignedBoundingBox, Blend, Camera, ClearState, Context, CpuModel, Cull, DepthTest, DepthTexture2D, DirectionalLight,
-    Geometry, HasContext, InnerSpace, Interpolation, Mat4, Model, PhysicalMaterial, Program, RenderStates, RenderTarget, Srgba, Texture2D,
-    Vec2, Vec3, VertexBuffer, Viewer, Viewport, Wrapping, WriteMask, context, degrees, vec2, vec3,
+    HasContext, InnerSpace, Interpolation, Mat4, Model, PhysicalMaterial, Program, RenderStates, RenderTarget, Srgba, Texture2D, Vec2,
+    Vec3, VertexBuffer, Viewer, Viewport, Wrapping, WriteMask, context, vec2,
 };
 
 use three_d_asset::{Geometry as Shape, Indices, ProjectionType};
 
 use crate::{
     color::{field_range, range},
-    render::{RenderError, RenderResult, px_f32},
+    render::{
+        RenderError, RenderResult,
+        framing::{bounds, view_height},
+        px_f32,
+    },
 };
 
 // }}}
@@ -214,26 +218,6 @@ impl Default for Style {
 
 // =========================================== Scene =========================================== {{{
 
-/// The default camera's side, from the scene's center: three-quarter from
-/// the front-right, above, for a scene whose up axis is `up`.
-pub(crate) fn iso_dir(up: Vec3) -> Vec3 {
-    if up.y > 0.5 { vec3(1.0, 0.8, 1.0) } else { vec3(1.0, -1.0, 0.8) }.normalize()
-}
-
-/// The height `cam` shows at its target, in the scene's units: what the
-/// grid's step follows as the view zooms, what a pixel of drag or a pan
-/// step moves.
-pub(crate) fn view_height(cam: &Camera) -> f32 {
-    let d = (cam.position() - cam.target()).magnitude();
-    match *cam.projection_type() {
-        // three-d scales an orthographic height by the distance to the target
-        ProjectionType::Orthographic { height } => d * height,
-        ProjectionType::Perspective { field_of_view_y } | ProjectionType::Planar { field_of_view_y } => {
-            2.0 * d * (field_of_view_y.0 / 2.0).tan()
-        }
-    }
-}
-
 /// The grid's lines each way from the target for a view `aspect` (width
 /// over height): enough to the sides of a wide one, never past
 /// `GRID_REACH_MAX`.
@@ -294,12 +278,11 @@ pub struct Scene {
     /// the points' own color and depth textures, kept while the size holds
     edl_targets: RefCell<Option<(u32, u32, Texture2D, DepthTexture2D)>>,
     layers: Vec<Layer>,
-    visible: Vec<bool>,
     /// the theme's ramp, low end to high
     ramp: [Vec3; 2],
     /// the theme's scale, low end to high
     scale: [Vec3; 5],
-    /// the triad, when asked for: remade as layers come in
+    /// the triad, when asked for: remade as the bounds change
     with_axes: bool,
     axes: Option<(VertexBuffer<Vec3>, VertexBuffer<Vec3>)>,
     /// the grid, when asked for: its lines around the origin for one step
@@ -310,14 +293,17 @@ pub struct Scene {
     with_grid: bool,
     grid: RefCell<Option<GridLines>>,
     line: Option<Program>,
-    bb: AxisAlignedBoundingBox,
+    /// the files' box, as the viewer's document or a thumbnail's inputs
+    /// give it: where the triad sits and the grid's plane
+    bounds: AxisAlignedBoundingBox,
     /// +Z for scans and CAD, +Y when every file is glTF (its convention)
     up: Vec3,
 }
 
 impl Scene {
-    /// With `axes`, the triad sits at the min corner of the bbox (size 20% of
-    /// the largest extent, like 1.0). `ramp` and `scale` are the theme's.
+    /// With `axes`, the triad sits at the min corner of the bounds (size 20%
+    /// of the largest extent, like 1.0), its inputs' until `set_bounds`
+    /// says otherwise. `ramp` and `scale` are the theme's.
     pub fn new(ctx: &Context, inputs: Vec<Input>, axes: bool, up: Vec3, ramp: [[f32; 3]; 2], scale: [[f32; 3]; 5]) -> RenderResult<Scene> {
         // SAFETY: a state flag on the context the caller made current
         unsafe { ctx.enable(context::PROGRAM_POINT_SIZE) };
@@ -334,7 +320,6 @@ impl Scene {
             edl_targets: RefCell::default(),
             edl_tri: VertexBuffer::new_with_data(ctx, &[vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(0.0, 2.0)]),
             layers: vec![],
-            visible: vec![],
             ramp: ramp.map(Vec3::from),
             scale: scale.map(Vec3::from),
             with_axes: axes,
@@ -342,16 +327,19 @@ impl Scene {
             with_grid: false,
             grid: RefCell::default(),
             line: None,
-            bb: AxisAlignedBoundingBox::EMPTY,
+            bounds: AxisAlignedBoundingBox::EMPTY,
             up,
         };
+        let mut bb = AxisAlignedBoundingBox::EMPTY;
         for i in inputs {
+            bb.expand_with_aabb(bounds(&i));
             scene.add(i)?;
         }
+        scene.set_bounds(bb);
         Ok(scene)
     }
 
-    /// Adds a file's layer, visible; returns its index for `toggle`.
+    /// Adds a file's layer; returns its index, the place of its style in `render`'s.
     pub fn add(&mut self, input: Input) -> RenderResult<usize> {
         let layer = match input {
             Input::Points(input) => {
@@ -360,7 +348,6 @@ impl Scene {
                 let n = i32::try_from(count).map_err(|_err| RenderError::TooManyPoints { count })?;
                 let axes = [0, 1, 2].map(|a| range(input.points.iter().filter_map(|p| p.get(a).copied())));
                 let p: Vec<Vec3> = input.points.into_iter().map(Vec3::from).collect();
-                self.bb.expand(&p);
                 // a column shorter than the points would have GL read past its end
                 let vec3s = |v: Option<Vec<[f32; 3]>>| {
                     let v = v.filter(|v| v.len() == count)?;
@@ -393,7 +380,7 @@ impl Scene {
                 })
             }
             Input::Mesh(m) => {
-                let smooth = vec![self.model(&m)?];
+                let smooth = vec![upload(&self.ctx, &m)?];
                 Layer::Mesh(RefCell::new(Mesh {
                     cpu: vec![m],
                     smooth,
@@ -402,15 +389,13 @@ impl Scene {
             }
         };
         self.layers.push(layer);
-        self.visible.push(true);
-        self.place();
         Ok(self.layers.len() - 1)
     }
 
     /// Adds a mesh to layer `i`: a STEP file's solids, as they come. A
     /// layer of points takes none.
     pub fn add_to(&mut self, i: usize, m: CpuModel) -> RenderResult<()> {
-        let smooth = self.model(&m)?;
+        let smooth = upload(&self.ctx, &m)?;
         let ctx = self.ctx.clone();
         if let Some(Layer::Mesh(mesh)) = self.layers.get_mut(i) {
             let mesh = mesh.get_mut();
@@ -420,18 +405,27 @@ impl Scene {
             }
             mesh.smooth.push(smooth);
             mesh.cpu.push(m);
-            self.place();
         }
         Ok(())
     }
 
-    /// The mesh on the GPU, the bbox grown to hold it.
-    fn model(&mut self, m: &CpuModel) -> RenderResult<Piece> {
-        let piece = upload(&self.ctx, m)?;
-        for part in piece.0.iter() {
-            self.bb.expand_with_aabb(part.aabb());
-        }
-        Ok(piece)
+    /// The files' box: the triad goes to its min corner, the grid to its
+    /// lowest point along the up axis.
+    pub fn set_bounds(&mut self, bb: AxisAlignedBoundingBox) {
+        self.bounds = bb;
+        self.place();
+    }
+
+    /// The files' box, as `set_bounds` last said.
+    #[cfg_attr(not(feature = "thumbnail"), expect(dead_code, reason = "a thumbnail frames its scene by it"))]
+    pub fn bounds(&self) -> AxisAlignedBoundingBox {
+        self.bounds
+    }
+
+    /// The scene's up axis.
+    #[cfg_attr(not(feature = "thumbnail"), expect(dead_code, reason = "a thumbnail frames its scene by it"))]
+    pub fn up(&self) -> Vec3 {
+        self.up
     }
 
     /// Another theme's ramp and scale, from the next frame on.
@@ -457,7 +451,7 @@ impl Scene {
         self.with_grid = on && self.line.is_some();
     }
 
-    /// The triad where the bbox says, if asked for.
+    /// The triad where the bounds say, if asked for.
     fn place(&mut self) {
         self.place_axes();
     }
@@ -466,7 +460,7 @@ impl Scene {
     /// units, while it's shown: it follows the zoom, 8 to 19 squares across
     /// the view's height at the target.
     pub fn grid_size(&self, cam: &Camera) -> Option<f32> {
-        (self.with_grid && !self.bb.is_empty()).then(|| grid_step(view_height(cam)))
+        (self.with_grid && !self.bounds.is_empty()).then(|| grid_step(view_height(cam)))
     }
 
     /// The grid's two axes: the plane across the up axis.
@@ -479,7 +473,7 @@ impl Scene {
     }
 
     /// Draws the grid through `cam`, `mvp` its matrix: in the plane through
-    /// the bbox's lowest point along the up axis, `grid_reach` lines each
+    /// the bounds' lowest point along the up axis, `grid_reach` lines each
     /// way from the multiple of the step nearest the target. The lines are
     /// made around the origin, again only when the step or the reach
     /// changes, and moved under the target.
@@ -503,7 +497,7 @@ impl Scene {
         let Some((_, _, pos, n)) = &*grid else { return };
         let target = cam.target();
         let snap = |d: Vec3| d * ((target.dot(d) / step).round() * step);
-        let at = self.up * self.bb.min().dot(self.up) + snap(a) + snap(b);
+        let at = self.up * self.bounds.min().dot(self.up) + snap(a) + snap(b);
         line.use_uniform("mvp", mvp * Mat4::from_translation(at));
         line.use_uniform("rgba", self.ramp[0].extend(GRID_ALPHA));
         line.use_vertex_attribute("pos", pos);
@@ -519,12 +513,12 @@ impl Scene {
         });
     }
 
-    /// The triad at the bbox's min corner, if asked for.
+    /// The triad at the bounds' min corner, if asked for.
     fn place_axes(&mut self) {
         let ctx = &self.ctx;
         self.axes = None;
         if self.with_axes {
-            let (lo, ext) = (self.bb.min(), self.bb.max() - self.bb.min());
+            let (lo, ext) = (self.bounds.min(), self.bounds.max() - self.bounds.min());
             let size = match ext.x.max(ext.y).max(ext.z) * 0.2 {
                 s if s > 0.0 => s,
                 _ => 0.1,
@@ -538,57 +532,9 @@ impl Scene {
         }
     }
 
-    /// Half the diagonal of everything drawn: the scene's size.
-    #[must_use]
-    pub fn radius(&self) -> f32 {
-        ((self.bb.max() - self.bb.min()).magnitude() * 0.5).max(1e-3)
-    }
-
-    /// Turns layer `i` (the i-th file read) off or on; returns whether it's
-    /// now visible, None if there's no such layer.
-    pub fn toggle(&mut self, i: usize) -> Option<bool> {
-        let v = self.visible.get_mut(i)?;
-        *v = !*v;
-        Some(*v)
-    }
-
-    /// Which layers are on, in file order.
-    pub fn visible(&self) -> &[bool] {
-        &self.visible
-    }
-
-    /// Three-quarter view from the front-right, above, as close as it can be
-    /// with all eight bbox corners on screen (and a small margin).
-    pub fn camera(&self, vp: Viewport) -> Camera {
-        self.camera_along(vp, iso_dir(self.up), self.up, FOV)
-    }
-
-    /// The camera on the side `dir` points to from the scene's center (a
-    /// unit vector), `cam_up` up and `fov` degrees of field of view, as
-    /// close as it can be with all eight bbox corners on screen (and a small
-    /// margin).
-    pub fn camera_along(&self, vp: Viewport, dir: Vec3, cam_up: Vec3, fov: f32) -> Camera {
-        let right = cam_up.cross(dir).normalize();
-        let up = dir.cross(right);
-        let ty = (fov.to_radians() / 2.0).tan() / 1.08;
-        let tx = ty * px_f32(vp.width) / px_f32(vp.height.max(1));
-        let (lo, hi, radius) = (self.bb.min(), self.bb.max(), self.radius());
-        let center = (lo + hi) * 0.5;
-        let mut d = radius * 0.1;
-        for i in 0..8 {
-            let pick = |bit: usize, lo: f32, hi: f32| if i & bit == 0 { lo } else { hi };
-            let v = vec3(pick(1, lo.x, hi.x), pick(2, lo.y, hi.y), pick(4, lo.z, hi.z)) - center;
-            // the corner is at depth d - v·dir from the camera
-            let z = v.dot(dir);
-            d = d.max(z + v.dot(right).abs() / tx).max(z + v.dot(up).abs() / ty);
-        }
-        Camera::new_perspective(vp, center + dir * d, center, cam_up, degrees(fov), radius * 0.01, d + radius * 20.0)
-    }
-
-    /// Draws the shown layers, layer i with `styles[i]` (the default style
-    /// past the end), the triad and the grid.
-    pub fn render(&self, target: &RenderTarget, cam: &Camera, styles: &[Style]) {
-        let style = |i: usize| styles.get(i).copied().unwrap_or_default();
+    /// Draws layer i with `styles[i]`, none where that's None or past the
+    /// end; then the triad and the grid.
+    pub fn render(&self, target: &RenderTarget, cam: &Camera, styles: &[Option<Style>]) {
         // headlight from above-left of the camera: faces turned different ways
         // get different shades (white parts would read flat with the light
         // straight from the eye), and nothing facing us is ever in the dark
@@ -596,13 +542,13 @@ impl Scene {
         let ambient = AmbientLight::new(ctx, 0.35, Srgba::WHITE);
         let (view, up) = (cam.view_direction(), cam.up());
         let key = DirectionalLight::new(ctx, 1.6, Srgba::WHITE, view - up * 0.5 + view.cross(up) * 0.35);
-        for (i, l) in self.shown() {
+        for (l, style) in shown(&self.layers, styles) {
             if let Layer::Mesh(mesh) = l {
-                mesh.borrow_mut().draw(ctx, target, cam, &[&ambient, &key], style(i));
+                mesh.borrow_mut().draw(ctx, target, cam, &[&ambient, &key], style);
             }
         }
-        if self.shown().any(|(_, l)| matches!(l, Layer::Points(_))) {
-            self.render_points(target, cam, &style);
+        if shown(&self.layers, styles).any(|(l, _)| matches!(l, Layer::Points(_))) {
+            self.render_points(target, cam, styles);
         }
         let prog = &self.program;
         let mvp = cam.projection() * cam.view();
@@ -627,19 +573,9 @@ impl Scene {
         });
     }
 
-    /// The shown layers and their index.
-    fn shown(&self) -> impl Iterator<Item = (usize, &Layer)> {
-        self.layers
-            .iter()
-            .zip(&self.visible)
-            .enumerate()
-            .filter(|(_, (_, v))| **v)
-            .map(|(i, (l, _))| (i, l))
-    }
-
     /// The shown clouds into their own color and depth textures, then onto
     /// `target` with eye-dome lighting.
-    fn render_points(&self, target: &RenderTarget, cam: &Camera, style: &dyn Fn(usize) -> Style) {
+    fn render_points(&self, target: &RenderTarget, cam: &Camera, styles: &[Option<Style>]) {
         let ctx = &self.ctx;
         let vp = cam.viewport();
         let mut cache = self.edl_targets.borrow_mut();
@@ -672,9 +608,9 @@ impl Scene {
                 prog.use_uniform("rampA", ramp_a);
                 prog.use_uniform("rampB", ramp_b);
                 prog.use_uniform_array("scale", &self.scale);
-                for (i, l) in self.shown() {
+                for (l, style) in shown(&self.layers, styles) {
                     if let Layer::Points(points) = l {
-                        points.draw(prog, ctx, own.viewport(), style(i));
+                        points.draw(prog, ctx, own.viewport(), style);
                     }
                 }
                 Ok(())
@@ -708,6 +644,11 @@ impl Scene {
 // }}}
 
 // =========================================== Layer =========================================== {{{
+
+/// The layers drawn, each with its style: those `styles` has one for.
+fn shown<'a>(layers: &'a [Layer], styles: &'a [Option<Style>]) -> impl Iterator<Item = (&'a Layer, Style)> {
+    layers.iter().zip(styles).filter_map(|(l, s)| Some((l, (*s)?)))
+}
 
 enum Layer {
     Points(Points),
@@ -883,7 +824,7 @@ impl Points {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use three_d::CpuMaterial;
+    use three_d::{CpuMaterial, vec3};
     use three_d_asset::{Positions, Primitive, TriMesh};
 
     // a wide window gets lines out to its sides, within the cap
@@ -904,25 +845,6 @@ mod tests {
     fn grid_step_follows_the_view() {
         let steps = [1500.0, 900.0, 350.0, 150.0].map(grid_step);
         assert_eq!(steps, [100.0, 50.0, 20.0, 10.0]);
-    }
-
-    // the height at the target: 2 d tan(fov / 2) in perspective, d times
-    // three-d's height in orthographic
-    #[test]
-    fn view_height_at_the_target() {
-        let vp = Viewport::new_at_origo(100, 100);
-        let mut cam = Camera::new_perspective(
-            vp,
-            vec3(0.0, 0.0, 10.0),
-            vec3(0.0, 0.0, 0.0),
-            Vec3::unit_y(),
-            degrees(90.0),
-            0.1,
-            100.0,
-        );
-        assert!((view_height(&cam) - 20.0).abs() < 1e-4, "{}", view_height(&cam));
-        cam.set_orthographic_projection(0.5, 0.1, 100.0);
-        assert!((view_height(&cam) - 5.0).abs() < 1e-4, "{}", view_height(&cam));
     }
 
     #[test]
@@ -992,7 +914,7 @@ mod tests {
         use super::*;
         use crate::{
             Item, Purpose, load,
-            render::{headless, offscreen},
+            render::{framing::iso, headless, offscreen},
             test_support::llvmpipe,
         };
         use std::path::Path;
@@ -1076,7 +998,7 @@ mod tests {
             )
             .unwrap();
             let without = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
-            let cam = scene.camera(Viewport::new_at_origo(64, 64));
+            let cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(64, 64));
             assert_eq!(scene.grid_size(&cam), None);
             scene.set_grid(true);
             assert_eq!(scene.grid_size(&cam), Some(grid_step(view_height(&cam))));

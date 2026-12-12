@@ -4,7 +4,7 @@
 
 use three_d::{ClearState, Context, DepthTexture2D, Interpolation, RenderTarget, Texture2D, Viewport, Wrapping};
 
-use crate::render::{Scene, Style, px_f32};
+use crate::render::{Scene, Style, framing::iso, px_f32};
 
 // }}}
 
@@ -28,7 +28,7 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: Option<[f32; 3]>, 
         Wrapping::ClampToEdge,
     );
     let depth = DepthTexture2D::new::<f32>(ctx, big, big, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
-    let cam = scene.camera(Viewport::new_at_origo(big, big));
+    let cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(big, big));
     let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
     let [r, g, b, a] = bg.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
     target.clear(ClearState::color_and_depth(r, g, b, a, 1.0));
@@ -36,7 +36,7 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: Option<[f32; 3]>, 
     // between points, and eye-dome lighting outlines each one
     let psize = (px_f32(big) / 128.0).max(2.0);
     let solid = bg.is_none();
-    let styles: Vec<Style> = styles.iter().map(|s| Style { size: psize, solid, ..*s }).collect();
+    let styles: Vec<Option<Style>> = styles.iter().map(|s| Some(Style { size: psize, solid, ..*s })).collect();
     scene.render(&target, &cam, &styles);
     // three-d's read_color already returns the top row first: no flip
     let mut pixels = target.read_color::<[u8; 4]>();
@@ -305,7 +305,8 @@ mod tests {
         let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
         let [r, g, b] = bg;
         target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
-        scene.render(&target, cam, styles);
+        let styles: Vec<Option<Style>> = styles.iter().copied().map(Some).collect();
+        scene.render(&target, cam, &styles);
         target.read_color::<[u8; 4]>().into_iter().flatten().collect()
     }
 
@@ -373,7 +374,7 @@ mod tests {
             let (px, _) = img.as_chunks::<4>();
             px.iter().filter(|p| p[2] < 200 || p[0] > 60).map(|p| u64::from(255 - p[0])).sum()
         };
-        let mut cam = scene.camera(Viewport::new_at_origo(256, 256));
+        let mut cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(256, 256));
         let persp = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
         let (near, far) = (cam.z_near(), cam.z_far());
         cam.set_orthographic_projection(2.0 * (crate::FOV.to_radians() / 2.0).tan(), near, far);

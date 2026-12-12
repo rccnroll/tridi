@@ -31,12 +31,10 @@ use winit::{
 use super::{
     Shown, ViewError, ViewResult, Viewer,
     action::{
-        Action, Panels, base_style, caps, close_picker, cycle, file_styles, file_tint, flip_switch, layer_styles, legend_mode, legend_size,
-        reset, resize, retint,
+        Action, Panels, base_style, caps, close_picker, cycle, file_styles, file_tint, flip_all, flip_switch, layer_styles, legend_mode,
+        legend_size, reset, resize, retint,
     },
-    camera::{
-        View, apply_view, depth_at, orbit_around, orbit_step, pan_step, parse_view, set_ortho, step_fov, unproject, view_dir, view_text,
-    },
+    camera::{View, apply_view, depth_at, orbit_around, orbit_step, pan_step, parse_view, set_ortho, step_fov, unproject, view_text},
     document::{Document, Entry, done_line},
     input::{self, mouse_button, wheel, wheel_either},
     load::{Generation, Loaded, Ready, Source, State, load_all},
@@ -51,6 +49,7 @@ use crate::{
     display::{ColorMode, settings},
     is_gltf,
     pick::{self, Pick},
+    render::framing::radius,
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
     up_for,
 };
@@ -206,8 +205,9 @@ impl App {
             }
             e.normals.0.extend(r.vertices);
             e.normals.1.extend(r.normals);
+            e.bounds.expand_with_aabb(r.bounds);
         }
-        let to = self.doc.get(id).and_then(layer);
+        let to = self.doc.get(id).and_then(|e| e.layer);
         let layer = match self.show(event_loop, to, r.input) {
             Ok(layer) => layer,
             Err(e) => {
@@ -216,12 +216,12 @@ impl App {
             }
         };
         if let Some(f) = self.doc.get_mut(id) {
+            f.layer = Some(layer);
             if let State::Shown { count, bb, .. } = &mut f.state {
                 *count += r.count;
                 bb.expand_with_aabb(r.bb);
             } else {
                 f.state = State::Shown {
-                    layer,
                     caps: r.caps,
                     // the theme now, which may not be the one it was read under
                     tint: self.theme.tint(f.slot),
@@ -267,25 +267,31 @@ impl App {
     }
 
     /// Puts a piece in the scene, in layer `to` if its file has one already
-    /// (a STEP file's next solid); returns the layer.
+    /// (a STEP file's next solid), the window opened with the first; the
+    /// scene's bounds and, unless the user moved it, the view follow the
+    /// document's, the piece's already in. Returns the layer.
     fn show(&mut self, event_loop: &ActiveEventLoop, to: Option<usize>, input: Input) -> ViewResult<usize> {
-        let Some(gl) = self.gl.as_mut() else {
+        let layer = if let Some(gl) = self.gl.as_mut() {
+            match (to, input) {
+                (Some(layer), Input::Mesh(m)) => {
+                    gl.scene.add_to(layer, m)?;
+                    layer
+                }
+                // only meshes come in pieces
+                (_, input) => gl.scene.add(input)?,
+            }
+        } else {
             let gl = Gl::open(event_loop, self.doc.entries(), &self.app_id, self.theme, self.view.up, input)?;
             fit_window(&mut self.view, &gl.window);
-            self.view.cam = gl.scene.camera(self.view.viewport);
             self.gl = Some(gl);
-            return Ok(0);
+            0
         };
-        let layer = match (to, input) {
-            (Some(layer), Input::Mesh(m)) => {
-                gl.scene.add_to(layer, m)?;
-                layer
-            }
-            // only meshes come in pieces
-            (_, input) => gl.scene.add(input)?,
-        };
+        let bounds = self.doc.bounds();
+        if let Some(gl) = self.gl.as_mut() {
+            gl.scene.set_bounds(bounds);
+        }
         if !self.view.moved {
-            self.frame();
+            self.view.frame(&bounds);
         }
         Ok(layer)
     }
@@ -336,9 +342,10 @@ impl App {
             }
             Action::Paste => self.paste(event_loop),
             Action::SetCamera(v) => {
-                if let Some(gl) = self.gl.as_ref() {
+                if self.gl.is_some() {
+                    let r = radius(&self.doc.bounds());
                     let view = &mut self.view;
-                    view.fov = apply_view(&mut view.cam, v, gl.scene.radius());
+                    view.fov = apply_view(&mut view.cam, v, r);
                     view.ortho = v.4;
                     view.moved = true;
                     view.orbit_point = false;
@@ -394,25 +401,18 @@ impl App {
 
     /// A mouse drag or wheel turn on the view: orbit, pan or zoom.
     fn navigate(&mut self, mut e: Event) {
-        let Some(gl) = self.gl.as_ref() else { return };
+        if self.gl.is_none() {
+            return;
+        }
         let v = &mut self.view;
         v.moved = true;
-        let r = gl.scene.radius();
+        let r = radius(&self.doc.bounds());
         navigate(&mut v.cam, slice::from_mut(&mut e), v.dpr, r * ZOOM_MIN, r * ZOOM_MAX, v.up);
     }
 
     /// A: any on, all off; all off, all on.
     fn toggle_all(&mut self) {
-        let Some(gl) = self.gl.as_ref() else { return };
-        let on = !gl.scene.visible().iter().any(|v| *v);
-        let flip: Vec<FileId> = (self.doc.entries().iter())
-            .filter(|f| {
-                matches!(f.state, State::Shown { layer, .. }
-                    if gl.scene.visible().get(layer).is_some_and(|v| *v != on))
-            })
-            .map(|f| f.id)
-            .collect();
-        for id in flip {
+        for id in flip_all(self.doc.entries()) {
             self.toggle(id);
         }
     }
@@ -423,24 +423,16 @@ impl App {
         self.view.view = v;
         self.view.moved = false;
         self.view.orbit_point = false;
-        self.frame();
+        // nothing to frame before the first piece
+        if self.gl.is_some() {
+            self.view.frame(&self.doc.bounds());
+        }
     }
 
     /// R: the start's view and field of view; orthographic stays as O left it.
     fn reset_view(&mut self) {
         self.view.fov = FOV;
         self.set_view(View::Iso);
-    }
-
-    /// The camera on the current view, framing every shown file.
-    fn frame(&mut self) {
-        let Some(gl) = self.gl.as_ref() else { return };
-        let v = &mut self.view;
-        let (dir, cam_up) = view_dir(v.view, v.up);
-        v.cam = gl.scene.camera_along(v.viewport, dir, cam_up, v.fov);
-        if v.ortho {
-            set_ortho(&mut v.cam, true, v.fov);
-        }
     }
 
     /// The field of view `steps` of `FOV_STEP` wider, within bounds, the view kept.
@@ -457,12 +449,11 @@ impl App {
 
     /// Turns the file `id` off or on, if it's shown.
     fn toggle(&mut self, id: FileId) {
-        if let Some(gl) = self.gl.as_mut()
-            && let Some(f) = self.doc.get(id)
-            && let State::Shown { layer, .. } = f.state
-            && let Some(on) = gl.scene.toggle(layer)
+        if let Some(f) = self.doc.get_mut(id)
+            && matches!(f.state, State::Shown { .. })
         {
-            tell(&mut *self.out, format_args!("{}: {}", f.name, if on { "on" } else { "off" }));
+            f.visible = !f.visible;
+            tell(&mut *self.out, format_args!("{}: {}", f.name, if f.visible { "on" } else { "off" }));
         }
     }
 
@@ -470,14 +461,14 @@ impl App {
     /// under it, kept and told on stdout; none there, the next frame looks
     /// for a shown mesh's surface.
     fn pick(&mut self, at: (f32, f32)) {
-        let Some(gl) = self.gl.as_ref() else { return };
+        if self.gl.is_none() {
+            return;
+        }
         let mvp = self.view.cam.projection() * self.view.cam.view();
-        let visible = gl.scene.visible();
         // sizes in logical pixels, as the cursor is
         let styles = file_styles(&self.view.display, self.doc.entries(), self.theme, 1.0);
         let clouds = self.doc.entries().iter().zip(&styles).filter_map(|(f, style)| {
-            let State::Shown { layer, .. } = f.state else { return None };
-            let c = f.cloud.as_ref().filter(|_| visible.get(layer).is_some_and(|v| *v))?;
+            let c = f.cloud.as_ref().filter(|_| on(f))?;
             // a big point is picked anywhere it's drawn
             let size = style.map_or(0.0, |s| s.size);
             let radius = pick::PICK_RADIUS.max(size / 2.0);
@@ -502,12 +493,11 @@ impl App {
     /// The surface point a Shift click found at `at`: a pick if it's on a
     /// shown mesh, its file the one whose box holds it, if only one does.
     fn pick_surface(&mut self, at: Vec3) {
-        let Some(gl) = self.gl.as_ref() else { return };
-        let visible = gl.scene.visible();
+        if self.gl.is_none() {
+            return;
+        }
         let meshes = self.doc.entries().iter().filter_map(|f| match &f.state {
-            State::Shown { layer, caps, bb, .. } if caps.mesh && visible.get(*layer).is_some_and(|v| *v) => {
-                Some((f.id, bb.min(), bb.max()))
-            }
+            State::Shown { caps, bb, .. } if caps.mesh && f.visible => Some((f.id, bb.min(), bb.max())),
             State::Shown { .. } | State::Loading | State::Failed => None,
         });
         if let Some(p) = pick::surface(at, meshes) {
@@ -622,13 +612,13 @@ impl App {
     /// Where the picks are on screen, numbered from 1: those of shown files,
     /// in view.
     fn marks(&self) -> Vec<(usize, (f32, f32))> {
-        let Some(gl) = self.gl.as_ref() else { return vec![] };
+        if self.gl.is_none() {
+            return vec![];
+        }
         let mvp = self.view.cam.projection() * self.view.cam.view();
         let size = self.view.logical;
         // a surface pick of no one file always shows
-        let shown = |file: Option<FileId>| {
-            file.is_none_or(|f| (self.doc.get(f).and_then(layer)).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)))
-        };
+        let shown = |file: Option<FileId>| file.is_none_or(|f| self.doc.get(f).is_some_and(on));
         (self.doc.picks.iter().enumerate())
             .filter(|(_, p)| shown(p.file))
             .filter_map(|(n, p)| Some((n + 1, pick::screen(p.at, mvp, size)?)))
@@ -640,12 +630,10 @@ impl App {
     /// several files, and whether that file is shown.
     fn panel_view(&self) -> PanelView {
         let mut view = PanelView::default();
-        let Some(gl) = self.gl.as_ref().filter(|_| self.panels.picks) else {
+        if self.gl.is_none() || !self.panels.picks {
             return view;
-        };
-        let shown = |file: Option<FileId>| {
-            file.is_none_or(|f| (self.doc.get(f).and_then(layer)).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)))
-        };
+        }
+        let shown = |file: Option<FileId>| file.is_none_or(|f| self.doc.get(f).is_some_and(on));
         let picks = &self.doc.picks;
         let range = pick::shown(picks.len(), self.panels.top, PANEL_ROWS);
         (view.above, view.below) = (range.start, picks.len() - range.end);
@@ -661,12 +649,12 @@ impl App {
         view
     }
 
-    /// Each layer's style this frame, sizes in physical pixels at `dpr`.
-    fn styles(&self, dpr: f32) -> Vec<Style> {
+    /// Each layer's style this frame, None for one not drawn, sizes in
+    /// physical pixels at `dpr`.
+    fn styles(&self, dpr: f32) -> Vec<Option<Style>> {
         let per_file = file_styles(&self.view.display, self.doc.entries(), self.theme, dpr);
-        let layers = self.gl.as_ref().map_or(0, |gl| gl.scene.visible().len());
-        let files = self.doc.entries().iter().map(layer);
-        layer_styles(layers, base_style(&self.view.display, dpr), files.zip(per_file))
+        let files = (self.doc.entries().iter().zip(per_file)).map(|(f, s)| (f.layer, f.visible, s));
+        layer_styles(base_style(&self.view.display, dpr), files)
     }
 
     /// What each file's legend row says of how it's drawn.
@@ -709,13 +697,13 @@ impl App {
     /// The files N draws the normals of, by their place in the legend:
     /// shown, with normals on and some to draw.
     fn normals_on(&self) -> Vec<usize> {
-        let Some(gl) = self.gl.as_ref() else { return vec![] };
-        let visible = gl.scene.visible();
+        if self.gl.is_none() {
+            return vec![];
+        }
         (self.doc.entries().iter().enumerate())
             .filter(|(_, f)| {
-                let shown = layer(f).is_some_and(|l| visible.get(l).is_some_and(|v| *v));
-                let on = caps(f).is_some_and(|c| settings(&self.view.display, &f.overrides, c, [0.0; 3]).normals);
-                shown && on && !f.normals.1.is_empty()
+                let wanted = caps(f).is_some_and(|c| settings(&self.view.display, &f.overrides, c, [0.0; 3]).normals);
+                on(f) && wanted && !f.normals.1.is_empty()
             })
             .map(|(i, _)| i)
             .collect()
@@ -790,11 +778,14 @@ impl App {
         let files: Vec<FileNormals> = (normals_on.iter())
             .filter_map(|&i| Some(file_normals(i, self.doc.entries().get(i)?)))
             .collect();
-        let normal_lines = normal_lines(&mut self.normal_lines, &files, &self.view, gl.scene.visible(), &screen);
+        // each file's switch, once it has a layer: one turned on or off,
+        // or a new one, changes what covers the points
+        let visible: Vec<Option<bool>> = self.doc.entries().iter().map(|f| f.layer.map(|_| f.visible)).collect();
+        let normal_lines = normal_lines(&mut self.normal_lines, &files, &self.view, &visible, &screen);
         if !files.is_empty() && !self.normal_lines.complete() {
             gl.window.request_redraw();
         }
-        let (visible, legend, help) = (gl.scene.visible(), self.panels.legend, self.panels.help);
+        let (legend, help) = (self.panels.legend, self.panels.help);
         let v = &self.view;
         let state = status_line(v.ortho, v.fov, v.display.size_step, v.orbit_point, gl.scene.grid_size(&v.cam));
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
@@ -806,7 +797,7 @@ impl App {
         let (open, mut color) = (self.panels.picker, tint);
         let mut shown = None;
         gl.gui.update(&mut events, ms, vp, dpr, |ui| {
-            (*rows, *swatches) = overlay(ui, self.doc.entries(), visible, &looks, hover, legend, help);
+            (*rows, *swatches) = overlay(ui, self.doc.entries(), &looks, hover, legend, help);
             hint(ui, self.doc.entries(), help, &state);
             if let (Some(id), Some(c)) = (open, color.as_mut()) {
                 shown = picker(ui, rows, id, c);
@@ -1023,10 +1014,16 @@ fn file_normals(i: usize, f: &Entry) -> FileNormals<'_> {
     (i, points.as_slice(), normals.as_slice())
 }
 
-/// N's lines of `files` as the view's camera sees them, `visible` the
-/// layers shown, the depth buffer read from `screen` (the scene drawn) only
-/// when they're recomputed.
-fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], view: &ViewState, visible: &[bool], screen: &RenderTarget) -> Vec<Line> {
+/// N's lines of `files` as the view's camera sees them, `visible` each
+/// file's switch once it has a layer, the depth buffer read from `screen`
+/// (the scene drawn) only when they're recomputed.
+fn normal_lines(
+    cache: &mut NormalLines,
+    files: &[FileNormals],
+    view: &ViewState,
+    visible: &[Option<bool>],
+    screen: &RenderTarget,
+) -> Vec<Line> {
     if files.is_empty() {
         return vec![];
     }
@@ -1052,12 +1049,9 @@ fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], view: &ViewState
     cache.lines(key, files, &sight, depth).to_vec()
 }
 
-/// The scene's layer of a file, once shown: files come in as they're read.
-fn layer(f: &Entry) -> Option<usize> {
-    match f.state {
-        State::Shown { layer, .. } => Some(layer),
-        State::Loading | State::Failed => None,
-    }
+/// Whether a file is shown and turned on: what picks and N look at.
+fn on(f: &Entry) -> bool {
+    matches!(f.state, State::Shown { .. }) && f.visible
 }
 
 /// The view told the window's size and scale as they are now.

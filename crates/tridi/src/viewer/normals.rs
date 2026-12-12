@@ -129,10 +129,11 @@ impl NormalLines {
 }
 
 /// What the lines depend on, hashed: the camera matrix, the window's size,
-/// which of the scene's layers are `visible` (any of them, normals or not,
-/// may cover the points: the depth buffer changes), and each file with
-/// normals on (its place, its points so far: a STEP file's next solid adds some).
-pub(crate) fn key(mvp: Mat4, size: (f32, f32), visible: &[bool], files: impl Iterator<Item = (usize, usize)>) -> u64 {
+/// each file's `visible` (None until its first piece is drawn; any file,
+/// normals or not, may cover the points: the depth buffer changes), and
+/// each file with normals on (its place, its points so far: a STEP file's
+/// next solid adds some).
+pub(crate) fn key(mvp: Mat4, size: (f32, f32), visible: &[Option<bool>], files: impl Iterator<Item = (usize, usize)>) -> u64 {
     let mut h = DefaultHasher::new();
     let m: &[f32; 16] = mvp.as_ref();
     for v in m.iter().chain([&size.0, &size.1]) {
@@ -421,10 +422,12 @@ mod tests {
         let (mvp, eye, _) = cam(10.0, (400, 300));
         let files = || [(0, 1)].into_iter();
         let (both, cad_hidden) = (
-            key(mvp, (400.0, 300.0), &[true, true], files()),
-            key(mvp, (400.0, 300.0), &[true, false], files()),
+            key(mvp, (400.0, 300.0), &[Some(true), Some(true)], files()),
+            key(mvp, (400.0, 300.0), &[Some(true), Some(false)], files()),
         );
         assert_ne!(both, cad_hidden);
+        // the second file's first piece drawn: it may cover the points too
+        assert_ne!(key(mvp, (400.0, 300.0), &[Some(true), None], files()), both);
         let (pts, up) = ([[0.0; 3]], [[0.0, 1.0, 0.0]]);
         let mut n = NormalLines::default();
         n.lines(both, &[(0, &pts, &up)], &sight(mvp, eye, (400.0, 300.0)), || None);

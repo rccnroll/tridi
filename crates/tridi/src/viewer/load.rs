@@ -19,7 +19,9 @@ use winit::event_loop::EventLoopProxy;
 use crate::{
     Cloud, FileId, Input, Item, LoadResult, PointsIn, Purpose, auto_mode,
     display::{Caps, ColorMode},
-    load, own_colors, split_normals, triangles,
+    load, own_colors,
+    render::framing::bounds,
+    split_normals, triangles,
 };
 
 // }}}
@@ -53,11 +55,10 @@ impl Source {
 pub(crate) enum State {
     Loading,
     Failed,
-    /// its layer in the scene, what it can show, its base tint, how many
+    /// what it can show, its base tint, how many
     /// points or triangles so far and their bbox; `loading` until the last
     /// of a STEP file's solids is in, then how many were given up on
     Shown {
-        layer: usize,
         caps: Caps,
         tint: [f32; 3],
         count: usize,
@@ -76,7 +77,11 @@ pub(crate) struct Ready {
     pub(crate) caps: Caps,
     pub(crate) count: usize,
     pub(crate) unit: &'static str,
+    /// the tight box of its points or placed vertices: the extent stdout
+    /// says, what a surface pick's file is found by
     pub(crate) bb: AxisAlignedBoundingBox,
+    /// its box as the scene places it: what the view frames
+    pub(crate) bounds: AxisAlignedBoundingBox,
     /// a cloud's points kept for picking, with their records in the file
     pub(crate) cloud: Option<Cloud>,
     /// N's lines: a mesh's vertices, placed, and their normals; a cloud's
@@ -203,12 +208,13 @@ pub(crate) fn load_all(
 /// Makes what was read ready for the scene, with what its file can show;
 /// `tint` is its file's base tint, `several` whether other files are open.
 fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
-    match item {
+    let mut ready = match item {
         Item::Cloud(c, fields) => {
             let own = own_colors(&c, several.then_some(tint)).is_some();
             let (normals, fields) = split_normals(fields);
             Ready {
                 bb: bbox(c.points.iter().copied().map(Vec3::from)),
+                bounds: AxisAlignedBoundingBox::EMPTY,
                 caps: Caps {
                     mesh: false,
                     rgb: c.colors.is_some(),
@@ -251,6 +257,7 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                         Geometry::Points(_) => vec![],
                     }
                 })),
+                bounds: AxisAlignedBoundingBox::EMPTY,
                 // its own colors or material; its vertex normals shade it
                 caps: Caps {
                     mesh: true,
@@ -265,7 +272,10 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                 input: Input::Mesh(m),
             }
         }
-    }
+    };
+    // the box the scene places it in, once `input` has it all
+    ready.bounds = bounds(&ready.input);
+    ready
 }
 
 /// A mesh's vertices where it places them and their normals, the ones

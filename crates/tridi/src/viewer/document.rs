@@ -3,7 +3,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{Mat4, SquareMatrix};
+use three_d::{AxisAlignedBoundingBox, Mat4, SquareMatrix};
 
 use super::load::State;
 use crate::{
@@ -28,6 +28,14 @@ pub(crate) struct Entry {
     /// the path as given, or a cloud's name: what the pick lines name
     pub(crate) given: String,
     pub(crate) state: State,
+    /// its layer in the GPU scene, from its first piece on: kept if it
+    /// fails later, its solids still drawn
+    pub(crate) layer: Option<usize>,
+    /// drawn, or turned off with its legend row, its digit or A
+    pub(crate) visible: bool,
+    /// its pieces' box as the scene places them, grown by each: what the
+    /// view frames, kept if it fails later
+    pub(crate) bounds: AxisAlignedBoundingBox,
     /// its points, if it's a cloud and shown: what Shift + click picks from
     pub(crate) cloud: Option<Cloud>,
     /// its normals for N: a mesh's vertices and their normals, its pieces'
@@ -40,7 +48,6 @@ pub(crate) struct Entry {
     /// a file taken out recolors no other
     pub(crate) slot: usize,
     /// where it's placed in the scene: the identity for now
-    #[cfg_attr(not(test), expect(dead_code, reason = "live updates read it"))]
     pub(crate) transform: Mat4,
 }
 
@@ -74,6 +81,9 @@ impl Document {
             name,
             given,
             state: State::Loading,
+            layer: None,
+            visible: true,
+            bounds: AxisAlignedBoundingBox::EMPTY,
             cloud: None,
             normals: (vec![], vec![]),
             overrides: Overrides::default(),
@@ -111,6 +121,21 @@ impl Document {
 
     pub(crate) fn entries_mut(&mut self) -> &mut [Entry] {
         &mut self.entries
+    }
+
+    /// The box of every file with a piece in, each where it's placed: a
+    /// hidden one too, and one that failed after some solids, so turning a
+    /// file off moves neither the framing nor the triad nor the grid.
+    pub(crate) fn bounds(&self) -> AxisAlignedBoundingBox {
+        let mut bb = AxisAlignedBoundingBox::EMPTY;
+        for e in &self.entries {
+            let mut b = e.bounds;
+            if e.transform != Mat4::identity() {
+                b.transform(e.transform);
+            }
+            bb.expand_with_aabb(b);
+        }
+        bb
     }
 }
 
@@ -167,7 +192,6 @@ mod tests {
 
     fn shown(auto: ColorMode, count: usize, unit: &'static str, max: [f32; 3], tint: [f32; 3]) -> State {
         State::Shown {
-            layer: 0,
             caps: Caps {
                 mesh: unit == "triangles",
                 rgb: false,

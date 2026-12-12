@@ -10,7 +10,7 @@ use three_d_asset::ProjectionType;
 
 use crate::{
     px_f32,
-    render::{iso_dir, view_height},
+    render::framing::{iso_dir, view_height},
 };
 
 // }}}
@@ -550,7 +550,7 @@ mod tests {
     #[test]
     fn depth_read_unprojects_on_llvmpipe() {
         use crate::{
-            render::{Input, PointsIn, Shade, Style, headless},
+            render::{Input, PointsIn, Shade, Style, framing::iso, headless},
             test_support::llvmpipe,
         };
         use three_d::{ClearState, DepthTexture2D, Interpolation, Texture2D, Wrapping};
@@ -584,12 +584,12 @@ mod tests {
             Wrapping::ClampToEdge,
         );
         let depth = DepthTexture2D::new::<f32>(&ctx, size, size, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
-        let mut cam = scene.camera(vp);
+        let mut cam = iso(&scene.bounds(), scene.up(), vp);
         for ortho in [false, true] {
             set_ortho(&mut cam, ortho, FOV);
             let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
             target.clear(ClearState::color_and_depth(0.0, 0.0, 0.0, 1.0, 1.0));
-            scene.render(&target, &cam, &[style]);
+            scene.render(&target, &cam, &[Some(style)]);
             let (px, d) = depth_at(&target, vp, (128.0, 128.0)).expect("no point around the center");
             let p = unproject(&cam, px, d).unwrap();
             assert!(p.z.abs() < 0.02 && p.x.abs() < 0.08 && p.y.abs() < 0.08, "ortho {ortho}: {p:?}");

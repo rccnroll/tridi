@@ -6,7 +6,7 @@ use three_d::{Camera, Event, InnerSpace, MetricSpace, MouseButton, Vec3};
 
 use super::camera::orbit;
 use crate::px_f32;
-use crate::render::view_height;
+use crate::render::framing::view_height;
 
 // }}}
 

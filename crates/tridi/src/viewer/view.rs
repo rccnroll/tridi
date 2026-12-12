@@ -3,10 +3,10 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{Camera, Vec3, Viewport, degrees, vec3};
+use three_d::{AxisAlignedBoundingBox, Camera, Vec3, Viewport, degrees, vec3};
 
-use super::camera::View;
-use crate::{FOV, display::Display};
+use super::camera::{View, set_ortho, view_dir};
+use crate::{FOV, display::Display, render::framing::fit};
 
 // }}}
 
@@ -79,6 +79,16 @@ impl ViewState {
         (self.viewport, self.dpr, self.logical) = (viewport, dpr, logical);
         self.cam.set_viewport(viewport);
     }
+
+    /// The camera on the current view, framing `bounds`, ortho and field
+    /// of view as they are.
+    pub(crate) fn frame(&mut self, bounds: &AxisAlignedBoundingBox) {
+        let (dir, cam_up) = view_dir(self.view, self.up);
+        self.cam = fit(bounds, self.viewport, dir, cam_up, self.fov);
+        if self.ortho {
+            set_ortho(&mut self.cam, true, self.fov);
+        }
+    }
 }
 
 // }}}
@@ -88,7 +98,7 @@ impl ViewState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::ColorMode;
+    use crate::{display::ColorMode, viewer::document::Document};
 
     #[test]
     fn view_state_starts_as_today() {
@@ -106,6 +116,30 @@ mod tests {
         assert!((v.dpr - 2.0).abs() < f32::EPSILON);
         assert_eq!(v.logical, (800.0, 450.0));
         assert_eq!(v.cam.viewport(), vp);
+    }
+
+    // a hidden file still counts in the bounds: R and the views frame as
+    // with it shown
+    #[test]
+    fn hidden_files_still_frame() {
+        let mut doc = Document::new();
+        let ids = [0.0_f32, 2.0].map(|at| {
+            let id = doc.add(format!("{at}"), format!("{at}"));
+            let corners = [vec3(at, at, at), vec3(at + 1.0, at + 1.0, at + 1.0)];
+            doc.get_mut(id).unwrap().bounds = AxisAlignedBoundingBox::new_with_positions(&corners);
+            id
+        });
+        let framed = |doc: &Document| {
+            let mut v = ViewState::new(Vec3::unit_z());
+            v.set_window(Viewport::new_at_origo(800, 600), 1.0, (800.0, 600.0));
+            v.frame(&doc.bounds());
+            (v.cam.position(), v.cam.target(), v.cam.z_near(), v.cam.z_far())
+        };
+        let shown = framed(&doc);
+        doc.get_mut(ids[1]).unwrap().visible = false;
+        let bb = doc.bounds();
+        assert_eq!((bb.min(), bb.max()), (vec3(0.0, 0.0, 0.0), vec3(3.0, 3.0, 3.0)));
+        assert_eq!(framed(&doc), shown);
     }
 }
 

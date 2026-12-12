@@ -84,7 +84,6 @@ pub(crate) fn mode_label(m: &ColorMode) -> &str {
 pub(crate) fn overlay(
     ui: &egui::Ui,
     files: &[Entry],
-    visible: &[bool],
     looks: &[Option<Look>],
     hover: Option<FileId>,
     legend: bool,
@@ -122,7 +121,6 @@ pub(crate) fn overlay(
                 let look = looks.get(i).and_then(Option::as_ref);
                 let (on, tint, count) = match &f.state {
                     State::Shown {
-                        layer,
                         count,
                         unit,
                         loading,
@@ -138,8 +136,11 @@ pub(crate) fn overlay(
                         let colors = look
                             .and_then(|l| l.mode.as_ref())
                             .map_or_else(String::new, |m| format!(", {}", mode_label(m)));
-                        let on = visible.get(*layer).copied().unwrap_or(true);
-                        (on, look.and_then(|l| l.swatch), format!("{count} {unit}{size}{colors}{more}"))
+                        (
+                            f.visible,
+                            look.and_then(|l| l.swatch),
+                            format!("{count} {unit}{size}{colors}{more}"),
+                        )
                     }
                     State::Loading => (false, None, "loading…".to_owned()),
                     State::Failed => (false, None, "failed".to_owned()),

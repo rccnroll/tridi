@@ -203,16 +203,34 @@ pub(crate) fn base_style(all: &Display, dpr: f32) -> Style {
     }
 }
 
-/// Each of the scene's `layers` styles: a shown file's own on its layer,
-/// `base` on any other. `files` is each file's layer and style, if shown.
-pub(crate) fn layer_styles(layers: usize, base: Style, files: impl Iterator<Item = (Option<usize>, Option<Style>)>) -> Vec<Style> {
-    let mut styles = vec![base; layers];
-    for (layer, s) in files {
-        if let (Some(slot), Some(s)) = (layer.and_then(|l| styles.get_mut(l)), s) {
-            *slot = s;
+/// Each of the scene's layers' style, None for one not drawn: a visible
+/// file's own once shown, `base` while it isn't (a STEP file that failed
+/// after some solids were in); a hidden file's None. `files` is each
+/// file's layer, whether it's visible, and its style if shown.
+pub(crate) fn layer_styles(base: Style, files: impl Iterator<Item = (Option<usize>, bool, Option<Style>)>) -> Vec<Option<Style>> {
+    let mut styles = vec![];
+    for (layer, visible, own) in files {
+        let Some(layer) = layer else { continue };
+        if styles.len() <= layer {
+            styles.resize(layer + 1, None);
+        }
+        if let Some(slot) = styles.get_mut(layer) {
+            *slot = visible.then(|| own.unwrap_or(base));
         }
     }
     styles
+}
+
+/// A: the shown files to turn off or on, in legend order: all off while
+/// any file drawn is on, else all on. A file is drawn once it has a layer,
+/// so one that failed after some solids counts, and one loading or failed
+/// with nothing in doesn't.
+pub(crate) fn flip_all(files: &[Entry]) -> Vec<FileId> {
+    let on = !files.iter().any(|f| f.layer.is_some() && f.visible);
+    (files.iter())
+        .filter(|f| matches!(f.state, State::Shown { .. }) && f.visible != on)
+        .map(|f| f.id)
+        .collect()
 }
 
 /// W, S, B, N: the `switch` flipped on the `target` file, else on all files.
@@ -326,7 +344,7 @@ mod tests {
     use super::*;
     use crate::{DARK, LIGHT, Shade, display::POINT_STEP};
     use std::iter;
-    use three_d::AxisAlignedBoundingBox;
+    use three_d::{AxisAlignedBoundingBox, vec3};
 
     #[test]
     fn esc_closes_the_picker_before_it_quits() {
@@ -353,8 +371,9 @@ mod tests {
         let ids = (caps.into_iter().enumerate())
             .map(|(i, caps)| {
                 let id = doc.add(format!("f{i}"), format!("f{i}"));
-                doc.get_mut(id).unwrap().state = State::Shown {
-                    layer: i,
+                let e = doc.get_mut(id).unwrap();
+                e.layer = Some(i);
+                e.state = State::Shown {
                     caps,
                     tint: LIGHT.tint(i),
                     count: 1,
@@ -630,13 +649,65 @@ mod tests {
             shade: Shade::Tint,
             ..Style::default()
         };
-        let styles = layer_styles(2, base_style(&all, 2.0), [(None, None), (Some(1), Some(own))].into_iter());
-        assert_eq!(styles.len(), 2);
-        assert_eq!(
-            (styles[0].wire, styles[0].size, styles[0].shade),
-            (true, 2.0 * point_size(1), Shade::Rgb)
+        let styles = layer_styles(
+            base_style(&all, 2.0),
+            [(None, true, None), (Some(1), true, Some(own)), (Some(0), true, None)].into_iter(),
         );
-        assert_eq!(styles[1], own);
+        assert_eq!(styles.len(), 2);
+        let base = styles[0].unwrap();
+        assert_eq!((base.wire, base.size, base.shade), (true, 2.0 * point_size(1), Shade::Rgb));
+        assert_eq!(styles[1], Some(own));
+    }
+
+    // a hidden file's layer: no style, not drawn
+    #[test]
+    fn a_hidden_file_is_not_drawn() {
+        let (mut doc, ids) = shown(vec![tinted(&[]), tinted(&[])]);
+        doc.get_mut(ids[1]).unwrap().visible = false;
+        let all = Display::default();
+        let per_file = file_styles(&all, doc.entries(), &LIGHT, 1.0);
+        let files = doc.entries().iter().zip(per_file).map(|(f, s)| (f.layer, f.visible, s));
+        let styles = layer_styles(base_style(&all, 1.0), files);
+        assert_eq!(styles.len(), 2);
+        assert!(styles[0].is_some(), "the visible one is drawn");
+        assert_eq!(styles[1], None);
+    }
+
+    // a STEP file that failed after some solids: in the bounds, drawn in
+    // the all-files style, and on for A
+    #[test]
+    fn failed_files_solids_stay() {
+        let (mut doc, ids) = shown(vec![tinted(&[]), tinted(&[])]);
+        let unit = |at: f32| AxisAlignedBoundingBox::new_with_positions(&[vec3(at, at, at), vec3(at + 1.0, at + 1.0, at + 1.0)]);
+        doc.get_mut(ids[0]).unwrap().bounds = unit(0.0);
+        let failed = doc.get_mut(ids[1]).unwrap();
+        (failed.bounds, failed.state) = (unit(2.0), State::Failed);
+        let bb = doc.bounds();
+        assert_eq!((bb.min(), bb.max()), (vec3(0.0, 0.0, 0.0), vec3(3.0, 3.0, 3.0)));
+        let all = Display::default();
+        let per_file = file_styles(&all, doc.entries(), &LIGHT, 1.0);
+        let files = doc.entries().iter().zip(per_file).map(|(f, s)| (f.layer, f.visible, s));
+        assert_eq!(layer_styles(base_style(&all, 1.0), files)[1], Some(base_style(&all, 1.0)));
+        // the shown file off, the failed one's solids still on: A turns
+        // the rest off, which they are, so nothing flips
+        doc.get_mut(ids[0]).unwrap().visible = false;
+        assert_eq!(flip_all(doc.entries()), []);
+    }
+
+    // a file loading or failed with nothing in has no layer: it isn't on
+    // for A, which turns the hidden ones back on
+    #[test]
+    fn files_without_a_layer_are_not_on() {
+        let (mut doc, ids) = shown(vec![tinted(&[])]);
+        doc.get_mut(ids[0]).unwrap().visible = false;
+        let loading = doc.add("loading".to_owned(), "loading".to_owned());
+        let failed = doc.add("failed".to_owned(), "failed".to_owned());
+        doc.get_mut(failed).unwrap().state = State::Failed;
+        assert!(doc.get(loading).is_some_and(|f| f.visible && f.layer.is_none()));
+        assert_eq!(flip_all(doc.entries()), [ids[0]]);
+        // all on: A turns the shown one off
+        doc.get_mut(ids[0]).unwrap().visible = true;
+        assert_eq!(flip_all(doc.entries()), [ids[0]]);
     }
 
     #[test]
