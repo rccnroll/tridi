@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        Arc,
+        Arc, Once,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -39,13 +39,14 @@ use super::{
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate, pans},
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Click, Look, PanelView, click, draw_marks, draw_normals, hint, note, overlay, picker, picks_panel, row, status_line},
-    window::{Gl, scale, viewport, with_event_loop},
+    window::{Gl, scale, viewport, visuals, with_event_loop},
 };
 use crate::{
     Cloud, FOV, Input, LoadError, LoadResult, Style, Theme,
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     is_gltf,
     pick::{self, Pick},
+    scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
     up_for,
 };
 
@@ -59,6 +60,10 @@ type VertexNormals = (Vec<[f32; 3]>, Vec<[f32; 3]>);
 
 /// The theme's palette color normals facing away from the eye are drawn in: its orange.
 const WARNING: usize = 4;
+
+/// The desktop's `color-scheme` is watched from the first window that
+/// follows it on, by one thread for the process's one event loop.
+static WATCHING: Once = Once::new();
 
 /// How long the note of a copy, a paste or a screenshot stays.
 const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -76,14 +81,15 @@ const NAME_MAX: usize = 28;
 /// Opens the files in one window and blocks until it's closed. The files
 /// load in parallel and show up as they're read, a STEP file solid by solid:
 /// the window opens with the first piece, so a slow file holds back nothing
-/// but itself.
+/// but itself. No theme forced, it's the desktop's, followed while open.
 pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     let Viewer {
         sources,
-        theme,
+        theme: forced,
         app_id,
         out,
     } = v;
+    let theme = resolve(forced, if forced.is_none() { read(PORTAL_TIMEOUT) } else { None });
     let files: Vec<File> = sources
         .iter()
         .map(|s| File {
@@ -112,6 +118,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         pick_at: None,
         files,
         theme,
+        follow: forced.is_none(),
         app_id,
         up,
         out,
@@ -146,6 +153,17 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     };
     let stop = Arc::new(AtomicBool::new(false));
     let ran = with_event_loop(|events| {
+        if app.follow {
+            WATCHING.call_once(|| {
+                let proxy = events.create_proxy();
+                watch(move |scheme| {
+                    // the event loop is gone: nobody to switch
+                    if proxy.send_event(Loaded::Scheme(scheme)).is_err() {
+                        debug!("color scheme {scheme}: no event loop");
+                    }
+                });
+            });
+        }
         load_all(sources, theme, generation, &stop, &events.create_proxy());
         let ran = events.run_app_on_demand(&mut app).map_err(ViewError::EventLoop);
         // the window is gone, however it went: its loaders stop, a STEP helper is killed
@@ -200,6 +218,8 @@ struct App {
     /// files not read yet
     pending: usize,
     theme: &'static Theme,
+    /// no theme forced: the desktop's is followed
+    follow: bool,
     /// the Wayland `app_id` the dock groups the window by
     #[expect(clippy::struct_field_names, reason = "winit and the builder call it app_id")]
     app_id: String,
@@ -302,7 +322,8 @@ impl App {
                 f.state = State::Shown {
                     layer,
                     caps: r.caps,
-                    tint: r.tint,
+                    // the theme now, which may not be the one it was read under
+                    tint: self.theme.tint(i),
                     count: r.count,
                     unit: r.unit,
                     bb: r.bb,
@@ -795,10 +816,23 @@ impl App {
 
     /// File `i`'s tint, its own or its base one, once it's shown.
     fn tint(&self, i: usize) -> Option<[f32; 3]> {
-        let State::Shown { tint, .. } = &self.files.get(i)?.state else {
-            return None;
-        };
-        Some(self.overrides.get(i)?.tint.unwrap_or(*tint))
+        file_tint(&self.files, &self.overrides, i)
+    }
+
+    /// Another theme, the window open or not: the background, the panels,
+    /// the ramp and the files' tints follow; a color the user picked stays.
+    fn set_theme(&mut self, theme: &'static Theme) {
+        if theme.name == self.theme.name {
+            return;
+        }
+        debug!(theme = theme.name, "the desktop switched");
+        self.theme = theme;
+        retint(&mut self.files, theme);
+        if let Some(gl) = self.gl.as_mut() {
+            gl.scene.set_ramp(theme.ramp, theme.scale());
+            gl.gui.context().set_visuals(visuals(theme));
+        }
+        self.request_redraw();
     }
 
     /// The files N draws the normals of: shown, with normals on and some to draw.
@@ -1082,6 +1116,9 @@ impl ApplicationHandler<Loaded> for App {
         match event {
             Loaded::Part { i, ready, .. } => self.part(event_loop, i, *ready),
             Loaded::Done { i, result, .. } => self.done(event_loop, i, result),
+            Loaded::Scheme(scheme) if self.follow => self.set_theme(theme_of(Some(scheme))),
+            // a forced theme stays
+            Loaded::Scheme(_) => {}
         }
     }
 
@@ -1209,6 +1246,29 @@ impl ApplicationHandler<Loaded> for App {
 // }}}
 
 // ========================================== Display ========================================== {{{
+
+/// The window's theme: the one forced, else the desktop's `scheme`.
+fn resolve(forced: Option<&'static Theme>, scheme: Option<u32>) -> &'static Theme {
+    forced.unwrap_or_else(|| theme_of(scheme))
+}
+
+/// Each shown file's base tint from `theme`; a color picked is an override,
+/// left alone.
+fn retint(files: &mut [File], theme: &Theme) {
+    for (i, f) in files.iter_mut().enumerate() {
+        if let State::Shown { tint, .. } = &mut f.state {
+            *tint = theme.tint(i);
+        }
+    }
+}
+
+/// File `i`'s tint, its own or its base one, once it's shown.
+fn file_tint(files: &[File], overrides: &[Overrides], i: usize) -> Option<[f32; 3]> {
+    let State::Shown { tint, .. } = &files.get(i)?.state else {
+        return None;
+    };
+    Some(overrides.get(i)?.tint.unwrap_or(*tint))
+}
 
 /// What each file can show, None while it isn't (loading, failed).
 fn caps(files: &[File]) -> Vec<Option<&Caps>> {
@@ -1625,7 +1685,8 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LIGHT, Shade, display::POINT_STEP, viewer::camera::FOV_STEP};
+    use crate::{DARK, LIGHT, Shade, display::POINT_STEP, viewer::camera::FOV_STEP};
+    use three_d::AxisAlignedBoundingBox;
 
     // F12's file: in the current directory, or the pictures' from `/`
     #[test]
@@ -1710,6 +1771,43 @@ mod tests {
             fields: fields.iter().map(|s| (*s).to_owned()).collect(),
             auto: ColorMode::Tint,
         }
+    }
+
+    #[test]
+    fn forced_theme_wins() {
+        assert_eq!(resolve(Some(&LIGHT), Some(1)).name, LIGHT.name);
+        assert_eq!(resolve(None, Some(1)).name, DARK.name);
+        assert_eq!(resolve(None, None).name, LIGHT.name);
+    }
+
+    // a switch while a file has a picked color: it keeps it, the rest follow
+    #[test]
+    fn switch_keeps_picked_colors() {
+        let shown = |i| File {
+            name: format!("f{i}"),
+            state: State::Shown {
+                layer: i,
+                caps: tinted(&[]),
+                tint: LIGHT.tint(i),
+                count: 1,
+                unit: "points",
+                bb: AxisAlignedBoundingBox::EMPTY,
+                loading: false,
+                skipped: 0,
+            },
+        };
+        let mut files = vec![shown(0), shown(1)];
+        let picked = [0.1, 0.2, 0.3];
+        let mut o = vec![Overrides::default(), Overrides::default()];
+        o[0].tint = Some(picked);
+        o[0].color = Some(ColorMode::Tint);
+        retint(&mut files, &DARK);
+        assert_eq!(file_tint(&files, &o, 0), Some(picked));
+        assert_eq!(file_tint(&files, &o, 1), Some(DARK.tint(1)));
+        assert_ne!(DARK.tint(1), LIGHT.tint(1), "the themes' tints differ");
+        let styles = file_styles(&Display::default(), &o, &caps(&files), &DARK, 1.0);
+        let drawn: Vec<[f32; 3]> = styles.iter().map(|s| s.unwrap().tint).collect();
+        assert_eq!(drawn, [picked, DARK.tint(1)]);
     }
 
     #[test]

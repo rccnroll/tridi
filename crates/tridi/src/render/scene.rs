@@ -434,6 +434,12 @@ impl Scene {
         Ok(piece)
     }
 
+    /// Another theme's ramp and scale, from the next frame on.
+    pub fn set_ramp(&mut self, ramp: [[f32; 3]; 2], scale: [[f32; 3]; 5]) {
+        self.ramp = ramp.map(Vec3::from);
+        self.scale = scale.map(Vec3::from);
+    }
+
     /// X: the triad on or off.
     pub fn set_axes(&mut self, on: bool) {
         self.with_axes = on;

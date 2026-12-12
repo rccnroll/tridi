@@ -155,11 +155,7 @@ impl Gl {
         let scene = Scene::new(&context, vec![input], true, up, theme.ramp, theme.scale())?;
         let cam = scene.camera(viewport(&window));
         let gui = GUI::new(&context);
-        gui.context().set_visuals(if theme.is_dark() {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        });
+        gui.context().set_visuals(visuals(theme));
         Ok(Self {
             scene,
             gui,
@@ -186,6 +182,15 @@ pub(crate) fn scale(w: &Window) -> f32 {
     )]
     let s = w.scale_factor() as f32;
     s
+}
+
+/// egui's look for the theme: dark panels on a dark background.
+pub(crate) fn visuals(theme: &Theme) -> egui::Visuals {
+    if theme.is_dark() {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    }
 }
 
 pub(crate) fn viewport(w: &Window) -> Viewport {

@@ -3,8 +3,6 @@
 //! Every failure (no bus, no portal, a slow answer) is a `None` and a
 //! `debug!` line, never an error.
 
-#![expect(dead_code, reason = "the viewer takes it up in the next change")]
-
 // ========================================== Imports ========================================== {{{
 
 use std::{
@@ -104,8 +102,8 @@ fn scheme_of(value: &Variant<'_>) -> Option<u32> {
 // ========================================= The watcher ======================================= {{{
 
 /// Calls `on_change` with the new value each time the portal reports a
-/// `color-scheme` change, on a thread named `tridi-scheme`. Without a bus or
-/// a portal the thread ends quietly.
+/// `color-scheme` change, on a thread named `tridi-scheme`. Without a bus
+/// the thread ends quietly; with a bus but no portal it waits for one.
 pub(crate) fn watch(on_change: impl Fn(u32) + Send + 'static) {
     let spawned = thread::Builder::new().name("tridi-scheme".into()).spawn(move || {
         if let Err(e) = zbus::block_on(follow(on_change)) {
@@ -188,7 +186,10 @@ mod tests {
     #[test]
     #[ignore = "runs in a child process with no bus"]
     fn no_bus_child() {
-        assert!(env::var_os(CHILD).is_some(), "only the parent test runs this");
+        // `--include-ignored` runs it on its own, with the real bus: nothing to check
+        if env::var_os(CHILD).is_none() {
+            return;
+        }
         let start = Instant::now();
         assert_eq!(read(PORTAL_TIMEOUT), None);
         assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
