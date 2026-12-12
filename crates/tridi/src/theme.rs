@@ -37,14 +37,15 @@ pub const DARK: Theme = Theme {
 };
 
 /// The scale of the X, Y and Z modes and of the fields, low to high, for a
-/// light background: Nord's hues from a deep blue through teal and green to
-/// an amber, each lighter than the one before and all dark enough to read.
+/// light background: Nord's hues, saturated and mid-tone, from blue through
+/// teal and green to amber, each lighter than the one before, all dark
+/// enough to read and none so dark that small points read black.
 const LIGHT_SCALE: [[f32; 3]; 5] = [
-    [0.18, 0.22, 0.38], // nord0's blue, deeper
-    [0.25, 0.40, 0.58], // nord10, darkened
-    [0.20, 0.51, 0.55], // nord7, darkened
-    [0.40, 0.58, 0.32], // nord14, darkened
-    [0.80, 0.58, 0.22], // nord13 toward nord12, darkened
+    [0.22, 0.45, 0.80], // nord10, saturated
+    [0.08, 0.58, 0.66], // nord8 toward nord7, deeper
+    [0.28, 0.64, 0.34], // nord14, deeper
+    [0.62, 0.66, 0.18], // nord14 toward nord13
+    [0.95, 0.64, 0.15], // nord13 toward nord12
 ];
 
 /// The same for a dark background: from nord10 blue up to nord13 yellow,
@@ -246,13 +247,15 @@ mod tests {
     }
 
     // the scale reads as low to high: lighter at every stop, each told
-    // from the next, none lost on the background
+    // from the next, none lost on the background, none near black
     #[test]
     fn scale_lighter_at_every_stop_and_readable() {
         for t in THEMES {
             let s = t.scale();
             let far = |c: [f32; 3]| (mean(c) - mean(t.bg)).abs() > 0.2;
             assert!(s.iter().all(|&c| far(c)), "{}: a stop too close to the background", t.name);
+            // small points darken at their edges: no stop near black
+            assert!(luminance(s[0]) > 0.15, "{}: the low end is near black", t.name);
             let d = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>().sqrt();
             for (i, w) in s.windows(2).enumerate() {
                 assert!(luminance(w[1]) > luminance(w[0]), "{}: stop {} no lighter than {i}", t.name, i + 1);
