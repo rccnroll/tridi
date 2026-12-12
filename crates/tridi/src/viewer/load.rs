@@ -179,7 +179,7 @@ pub(crate) fn load_all(
                     break;
                 };
                 let (i, tint) = (*i, theme.tint(*i));
-                let result = load(p, theme.mesh, Purpose::View, &|| stop.load(Ordering::Relaxed), &mut |item| {
+                let result = load(p, crate::MESH, Purpose::View, &|| stop.load(Ordering::Relaxed), &mut |item| {
                     // the window closed, the helper not killed yet: nobody to show it to
                     if stop.load(Ordering::Relaxed) {
                         return;

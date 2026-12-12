@@ -3,6 +3,15 @@
 
 // ========================================= Constants ========================================= {{{
 
+/// The color of meshes without a material, a mid-tone that reads on both the
+/// light and the dark background, so it never depends on the theme.
+pub const MESH: [f32; 3] = [0.55, 0.585, 0.645];
+
+/// The thumbnails' height ramp, low to high: mid-tones that read on both the
+/// light and the dark background, since a thumbnail is transparent.
+#[cfg_attr(not(test), expect(dead_code, reason = "the thumbnails will draw with it"))]
+pub(crate) const THUMB_RAMP: [[f32; 3]; 2] = [[0.255, 0.335, 0.44], [0.45, 0.63, 0.745]];
+
 /// The default: Nord snow storm background, everything else dark.
 pub const LIGHT: Theme = Theme {
     name: "light",
@@ -17,7 +26,7 @@ pub const LIGHT: Theme = Theme {
         [0.72, 0.42, 0.26], // orange
         [0.20, 0.51, 0.55], // teal
     ],
-    mesh: [0.25, 0.30, 0.38], // 1.0's CAD_GREY
+    mesh: MESH,
 };
 
 /// Nord polar night background (1.0's thumbnails), everything else light.
@@ -33,7 +42,7 @@ pub const DARK: Theme = Theme {
         [0.82, 0.53, 0.44], // nord12 orange
         [0.56, 0.74, 0.73], // nord7 teal
     ],
-    mesh: [0.85, 0.87, 0.91], // nord4
+    mesh: MESH,
 };
 
 /// The scale of the X, Y and Z modes and of the fields, low to high, for a
@@ -216,6 +225,19 @@ mod tests {
             assert!(t.palette.iter().all(|&c| far(c)), "{}: tint too close to the background", t.name);
             assert!(far(t.mesh), "{}: mesh color too close to the background", t.name);
         }
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp_const, reason = "the very same constant, bit for bit")]
+    fn mid_tones_read_on_both() {
+        let far_from = |c: [f32; 3], bg: [f32; 3]| (mean(c) - mean(bg)).abs() > 0.2;
+        for (name, c) in [("MESH", MESH), ("ramp low", THUMB_RAMP[0]), ("ramp high", THUMB_RAMP[1])] {
+            for bg in [[250. / 255.; 3], [36. / 255.; 3]] {
+                assert!(far_from(c, bg), "{name} too close to a background of {}", bg[0]);
+            }
+        }
+        assert_eq!(LIGHT.mesh, MESH);
+        assert_eq!(DARK.mesh, MESH);
     }
 
     #[test]
