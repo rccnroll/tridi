@@ -41,6 +41,14 @@ pub(crate) fn theme_of(scheme: Option<u32>) -> &'static Theme {
     if scheme == Some(1) { &DARK } else { &LIGHT }
 }
 
+/// The theme the desktop asks for now: what a viewer with no forced theme
+/// opens with. Waits up to [`PORTAL_TIMEOUT`] for the portal; light when it
+/// doesn't answer.
+#[must_use]
+pub fn desktop_theme() -> &'static Theme {
+    theme_of(read(PORTAL_TIMEOUT))
+}
+
 /// The portal's `color-scheme`, `None` on any failure or after `timeout`.
 pub(crate) fn read(timeout: Duration) -> Option<u32> {
     read_with(timeout, portal_call)

@@ -1,8 +1,8 @@
 #!/bin/sh
 # Dolphin's thumbnails of our formats, without a desktop: in a container,
-# KIO is asked for them the way Dolphin asks (preview.cpp), with the theme
-# light, then dark after `tridi theme dark`, which must also add ours to a
-# Previews list saved in dolphinrc.
+# KIO is asked for them the way Dolphin asks (preview.cpp), before and after
+# `tridi theme auto`, which must also add ours to a Previews list saved in
+# dolphinrc. Thumbnails have no theme, so both runs must give the same PNGs.
 #   packaging/kde/test/run.sh kf5 packaging/deb/tridi_*.deb      Kubuntu 24.04: the KDE 5 plugin
 #   packaging/kde/test/run.sh kf6 packaging/arch/tridi-*.pkg.tar.zst   KDE 6: the .thumbnailer entry
 # The thumbnails land in packaging/kde/test/out/ (ignored).
@@ -40,16 +40,16 @@ podman run --rm -v "$(dirname "$pkg"):/pkg:ro" -v "$here:/test:ro" -v "$repo/tes
     cmake --build /tmp/preview >/dev/null
     export QT_QPA_PLATFORM=offscreen
     files='/data/cube.step /data/assembly.step /data/rgb_ascii.pcd /data/open3d_box.glb'
-    mkdir -p /out/light /out/dark
-    /tmp/preview/preview /out/light \$files
+    mkdir -p /out/before /out/after
+    /tmp/preview/preview /out/before \$files
     # a Previews list saved before tridi was installed: tridi theme adds ours
     mkdir -p ~/.config
     printf '[PreviewSettings]\nPlugins=imagethumbnail\n' > ~/.config/dolphinrc
-    tridi theme dark
+    tridi theme auto
     grep -x 'Plugins=imagethumbnail,tridithumbnail,tridi' ~/.config/dolphinrc
-    /tmp/preview/preview /out/dark \$files
-    for f in /out/light/*.png; do
-        [ \"\$(md5sum < \"\$f\")\" = \"\$(md5sum < \"/out/dark/\${f##*/}\")\" ] && { echo \"\${f##*/}: same light and dark\"; exit 1; }
+    /tmp/preview/preview /out/after \$files
+    for f in /out/before/*.png; do
+        [ \"\$(md5sum < \"\$f\")\" = \"\$(md5sum < \"/out/after/\${f##*/}\")\" ] || { echo \"\${f##*/}: differs after tridi theme auto\"; exit 1; }
     done
-    echo 'light and dark differ'
+    echo 'thumbnails are the same before and after'
 "

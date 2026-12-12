@@ -38,6 +38,7 @@ mod viewer;
 
 pub use model::LoadError;
 pub use render::RenderError;
+pub use scheme::desktop_theme;
 pub use theme::{DARK, LIGHT, MESH, THEMES, Theme};
 #[cfg(feature = "thumbnail")]
 #[doc(hidden)]
