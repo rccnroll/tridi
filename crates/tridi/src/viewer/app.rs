@@ -515,7 +515,12 @@ impl App {
 
     /// The field of view `steps` of `FOV_STEP` wider, within bounds, the view kept.
     fn zoom_fov(&mut self, steps: i32) {
-        self.fov = step_fov(self.fov, steps);
+        self.set_fov(step_fov(self.fov, steps));
+    }
+
+    /// The field of view `fov` degrees, the view kept.
+    fn set_fov(&mut self, fov: f32) {
+        self.fov = fov;
         if let Some(gl) = self.gl.as_mut() {
             set_ortho(&mut gl.cam, self.ortho, self.fov);
         }
@@ -1174,8 +1179,8 @@ impl ApplicationHandler<Loaded> for App {
                 }
                 // Shift + wheel: the field of view, up narrows it as a zoom in
                 if self.mods.shift {
-                    let steps = notches(&mut self.fov_wheel, -wheel_either(delta, dpr));
-                    self.zoom_fov(steps);
+                    let fov = wheel_fov(self.fov, &mut self.fov_wheel, -wheel_either(delta, dpr));
+                    self.set_fov(fov);
                     return self.request_redraw();
                 }
                 events.push(Event::MouseWheel {
@@ -1339,6 +1344,16 @@ fn resize(all: &mut Display, overrides: &mut [Overrides], target: Option<usize>,
             o.size_offset = Some(within(drawn.saturating_add(by)) - all.size_step);
         }
         None => all.size_step = within(all.size_step.saturating_add(by)),
+    }
+}
+
+/// The field of view after a wheel turn of `delta` wheel units, `pending`
+/// the turn left short of a notch: a whole step a notch; short of one,
+/// `fov` as it is, even off the 5° grid (a pasted view).
+fn wheel_fov(fov: f32, pending: &mut f32, delta: f32) -> f32 {
+    match notches(pending, delta) {
+        0 => fov,
+        steps => step_fov(fov, steps),
     }
 }
 
@@ -1797,7 +1812,7 @@ mod tests {
     }
 
     // a file's own size is steps from all files': it follows them, and at
-    // the top, where the bound eats its steps, says the ratio it's drawn at
+    // the top, where the bound eats its steps, is drawn at all files' size
     #[test]
     fn a_files_size_follows_all_files() {
         let caps = [tinted(&[])];
@@ -1849,7 +1864,7 @@ mod tests {
     #[expect(clippy::float_cmp_const, reason = "a step must land on the grid exactly")]
     fn fov_wheel_in_whole_steps() {
         let (mut fov, mut pending) = (FOV, 0.0);
-        let mut turn = |fov: f32, d: f32| step_fov(fov, notches(&mut pending, d));
+        let mut turn = |fov: f32, d: f32| wheel_fov(fov, &mut pending, d);
         fov = turn(fov, WHEEL_NOTCH);
         fov = turn(fov, -WHEEL_NOTCH);
         assert_eq!(fov, FOV);
@@ -1859,6 +1874,11 @@ mod tests {
         assert_eq!(fov, FOV + FOV_STEP);
         fov = turn(fov, f32::NAN);
         assert_eq!(fov, FOV + FOV_STEP);
+        // a pasted view off the grid stays as it is until a whole notch
+        let mut pending = 0.0;
+        assert_eq!(wheel_fov(46.3, &mut pending, WHEEL_NOTCH / 3.0), 46.3);
+        assert_eq!(wheel_fov(46.3, &mut pending, f32::NAN), 46.3);
+        assert_eq!(wheel_fov(46.3, &mut pending, WHEEL_NOTCH), 50.0);
     }
 
     // a turn short of a notch on one row isn't owed to another, nor to all files
