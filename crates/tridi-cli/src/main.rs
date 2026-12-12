@@ -157,9 +157,9 @@ fn main() -> ExitCode {
     let t = cli.theme.as_deref().and_then(Theme::by_name);
     let r = match cli.cmd {
         Some(Cmd::Generate { dir }) => generate(&dir),
-        // the saved theme where it can be read (KDE's plugin, yazi); Nautilus's
-        // sandbox hides it, so its entry says `--theme dark`, and light is the rest
-        Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size, t.unwrap_or_else(desktop::current)),
+        // transparent, the same on any theme: an old entry's or yazi rule's
+        // `--theme` still parses (it's global) and goes unused
+        Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size),
         Some(Cmd::Theme { name }) => desktop::command(name.as_deref(), &mut out),
         Some(Cmd::ClearThumbnails { dirs }) => {
             let home = env::var_os("HOME").map(|h| Path::new(&h).join(".cache/thumbnails"));
@@ -243,6 +243,27 @@ fn generate(dir: &Path) -> eyre::Result<()> {
 mod tests {
     use super::*;
     use std::process;
+
+    // old Nautilus entries and yazi rules still pass a theme to `thumb`
+    #[test]
+    fn thumb_accepts_old_theme_flag() {
+        for a in [
+            &["tridi", "thumb", "--theme", "dark", "a.pcd", "b.png", "64"][..],
+            &["tridi", "thumb", "--theme=dark", "a.pcd", "b.png", "64"],
+        ] {
+            let cli = Cli::try_parse_from(a);
+            assert!(
+                matches!(
+                    cli,
+                    Ok(Cli {
+                        cmd: Some(Cmd::Thumb { size: 64, .. }),
+                        ..
+                    })
+                ),
+                "{a:?}"
+            );
+        }
+    }
 
     #[test]
     fn command_line() {

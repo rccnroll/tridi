@@ -4,11 +4,10 @@
 
 use std::path::Path;
 
-#[cfg(test)]
-use crate::LIGHT;
 use crate::{
-    Input, Item, LoadError, PointsIn, Purpose, RenderError, Scene, Shade, Style, Theme, auto_shade, is_gltf, load, own_colors,
+    Input, Item, LIGHT, LoadError, PointsIn, Purpose, RenderError, Scene, Shade, Style, auto_shade, is_gltf, load, own_colors,
     render::{headless, offscreen},
+    theme::THUMB_RAMP,
     up_for,
 };
 
@@ -40,8 +39,9 @@ pub struct Thumbnail {
 }
 
 /// Draws `path` the way the file manager shows it: coarse STEP, what came
-/// in time, no axis triad.
-pub fn thumbnail(path: &Path, size: u32, theme: &Theme) -> ThumbnailResult<Thumbnail> {
+/// in time, no axis triad, on no background. Its tones are mid ones, the same
+/// for a light or a dark file manager.
+pub fn thumbnail(path: &Path, size: u32) -> ThumbnailResult<Thumbnail> {
     // a STEP file's solids come one by one: the thumbnail is what came in time
     let (mut inputs, mut styles) = (vec![], vec![]);
     let skipped = load(path, crate::MESH, Purpose::Thumbnail, &|| false, &mut |item| {
@@ -64,10 +64,11 @@ pub fn thumbnail(path: &Path, size: u32, theme: &Theme) -> ThumbnailResult<Thumb
         styles.push(Style { shade, ..Style::default() });
     })?;
     let (ctx, _keep) = headless()?;
-    // no axis triad: at thumbnail size it's only noise
-    let scene = Scene::new(&ctx, inputs, false, up_for(is_gltf(path)), theme.ramp, theme.scale())?;
+    // no axis triad: at thumbnail size it's only noise. The scale is only
+    // for fields, which a thumbnail doesn't show
+    let scene = Scene::new(&ctx, inputs, false, up_for(is_gltf(path)), THUMB_RAMP, LIGHT.scale())?;
     Ok(Thumbnail {
-        rgba: offscreen(&ctx, &scene, size, theme.bg, &styles),
+        rgba: offscreen(&ctx, &scene, size, None, &styles),
         skipped,
     })
 }
@@ -91,18 +92,16 @@ mod tests {
     fn draws_a_cloud() {
         llvmpipe();
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/rgb_ascii.pcd");
-        let t = thumbnail(&p, 64, &LIGHT).unwrap();
+        let t = thumbnail(&p, 64).unwrap();
         assert_eq!((t.rgba.len(), t.skipped), (64 * 64 * 4, 0));
-        let bg = LIGHT.bg.map(|c| (c * 255.0).round());
         let (pixels, _) = t.rgba.as_chunks::<4>();
-        let not_bg = pixels
-            .iter()
-            .any(|px| px.iter().zip(bg).any(|(&a, b)| (f32::from(a) - b).abs() > 8.0));
-        assert!(not_bg, "something drawn");
+        assert!(pixels.iter().any(|px| px[3] == 255), "something drawn");
+        assert_eq!(pixels[0][3], 0, "a background in the corner");
     }
 
-    /// Guards the thumbnails against the viewer's color rework: the pixels
-    /// stay what they were. `TRIDI_WRITE_GOLDEN=1` rewrites the goldens.
+    /// Guards the thumbnails against the viewer's color rework: the pixels,
+    /// alpha included, stay what they were. `TRIDI_WRITE_GOLDEN=1` rewrites
+    /// the goldens.
     #[test]
     fn thumbnails_unchanged() {
         llvmpipe();
@@ -111,7 +110,7 @@ mod tests {
             ("golden/ramp.pcd", "ramp"),
             ("open3d_box.glb", "open3d_box"),
         ] {
-            let t = thumbnail(&data(file), 128, &LIGHT).unwrap();
+            let t = thumbnail(&data(file), 128).unwrap();
             let g = data(&format!("golden/{golden}.rgba"));
             if env::var_os("TRIDI_WRITE_GOLDEN").is_some() {
                 fs::write(&g, &t.rgba).unwrap();

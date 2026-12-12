@@ -4,15 +4,15 @@
 
 use eyre::WrapErr;
 use std::{env, path::Path, time::Instant};
-use tridi::Theme;
 
 // }}}
 
 // ========================================= Thumbnail ========================================= {{{
 
-/// Draws `inp` into the PNG `out`, `size` pixels square.
-#[instrument(skip(theme), fields(theme = theme.name))]
-pub fn thumb(inp: &str, out: &str, size: u32, theme: &Theme) -> eyre::Result<()> {
+/// Draws `inp` into the PNG `out`, `size` pixels square, transparent where
+/// nothing is drawn.
+#[instrument]
+pub fn thumb(inp: &str, out: &str, size: u32) -> eyre::Result<()> {
     let t0 = Instant::now();
     // Nautilus's sandbox clears the environment: without this glvnd would
     // also load NVIDIA's EGL, even for a user who limited it to Mesa.
@@ -29,7 +29,7 @@ pub fn thumb(inp: &str, out: &str, size: u32, theme: &Theme) -> eyre::Result<()>
         // SAFETY: single-threaded, and before EGL is loaded
         unsafe { env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", mesa) };
     }
-    let t = tridi::thumbnail(Path::new(inp), size, theme).wrap_err_with(|| inp.to_owned())?;
+    let t = tridi::thumbnail(Path::new(inp), size).wrap_err_with(|| inp.to_owned())?;
     if t.skipped > 0 {
         warn!("{inp}: {} solids skipped", t.skipped);
     }
@@ -57,7 +57,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let out = dir.join("cache-entry");
         let inp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/data/rgb_ascii.pcd");
-        thumb(inp, out.to_str().unwrap(), 64, &tridi::LIGHT).unwrap();
+        thumb(inp, out.to_str().unwrap(), 64).unwrap();
         assert_eq!(&fs::read(&out).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
     }
 }

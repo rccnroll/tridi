@@ -9,7 +9,10 @@ pub const MESH: [f32; 3] = [0.55, 0.585, 0.645];
 
 /// The thumbnails' height ramp, low to high: mid-tones that read on both the
 /// light and the dark background, since a thumbnail is transparent.
-#[cfg_attr(not(test), expect(dead_code, reason = "the thumbnails will draw with it"))]
+#[cfg_attr(
+    not(any(test, feature = "thumbnail")),
+    expect(dead_code, reason = "only the thumbnails draw with it")
+)]
 pub(crate) const THUMB_RAMP: [[f32; 3]; 2] = [[0.255, 0.335, 0.44], [0.45, 0.63, 0.745]];
 
 /// The default: Nord snow storm background, everything else dark.
