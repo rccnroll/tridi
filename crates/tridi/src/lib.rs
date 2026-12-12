@@ -24,6 +24,7 @@ mod display;
 mod model;
 mod pick;
 mod render;
+mod scheme;
 #[cfg(test)]
 mod test_support;
 mod theme;
