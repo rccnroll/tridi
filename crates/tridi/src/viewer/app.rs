@@ -43,7 +43,7 @@ use super::{
 };
 use crate::{
     Cloud, FOV, Input, LoadError, LoadResult, Style, Theme,
-    display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, modes, next, point_size, settings, shade, union_modes},
+    display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     is_gltf,
     pick::{self, Pick},
     up_for,
@@ -778,7 +778,7 @@ impl App {
                 let s = settings(all, o, caps, *tint);
                 Some(Look {
                     swatch: (s.color == ColorMode::Tint).then_some(s.tint),
-                    scale: s.size / point_size(all.size_step),
+                    size: legend_size(all, &s),
                     mode: legend_mode(all, o, &s.color),
                 })
             })
@@ -1305,6 +1305,13 @@ fn cycle(all: &mut Display, overrides: &mut [Overrides], caps: &[Option<&Caps>],
     }
 }
 
+/// The point size a file's legend row says, logical px: the file's as
+/// drawn, when it isn't all files' drawn size.
+fn legend_size(all: &Display, s: &Settings) -> Option<f32> {
+    // the same step is the very same size, bit for bit
+    (s.size.to_bits() != point_size(all.size_step).to_bits()).then_some(s.size)
+}
+
 /// The mode a file's legend row names, `shown` the one it's drawn in: the
 /// one it wants when that isn't auto and it has it; auto when C left the
 /// file there while all files are on another mode, which it then won't follow.
@@ -1758,6 +1765,31 @@ mod tests {
             resize(&mut all, &mut o, Some(0), 1);
         }
         assert_eq!(size(&all, &o) / point_size(all.size_step), 1.0);
+    }
+
+    // the legend says a file's own size in px, as drawn, and only when it
+    // isn't all files' drawn size
+    #[test]
+    fn legend_says_a_files_own_size_in_px() {
+        let caps = tinted(&[]);
+        let (mut all, mut o) = (
+            Display {
+                size_step: 1,
+                ..Display::default()
+            },
+            vec![Overrides::default()],
+        );
+        let said = |all: &Display, o: &[Overrides]| legend_size(all, &settings(all, &o[0], &caps, [0.0; 3]));
+        assert_eq!(said(&all, &o), None);
+        for _ in 0..40 {
+            resize(&mut all, &mut o, Some(0), -1);
+        }
+        assert_eq!(said(&all, &o), Some(point_size(STEP_MIN)));
+        // all files down to the bound too: the same size, nothing to say
+        for _ in 0..40 {
+            resize(&mut all, &mut o, None, -1);
+        }
+        assert_eq!(said(&all, &o), None);
     }
 
     // a file's own size is steps from all files': it follows them, and at

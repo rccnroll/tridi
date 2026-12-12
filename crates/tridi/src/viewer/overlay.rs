@@ -55,8 +55,8 @@ pub(crate) type Hits = Vec<(egui::Rect, usize)>;
 pub(crate) struct Look {
     /// the swatch: the tint while the points (or the mesh) show it
     pub(crate) swatch: Option<[f32; 3]>,
-    /// its point size against all files', as drawn: 1.0 without its own, or when the bounds eat its steps
-    pub(crate) scale: f32,
+    /// its point size as drawn, logical px, when it isn't all files'
+    pub(crate) size: Option<f32>,
     /// its color mode, when it isn't auto; auto, when it keeps that against all files' mode
     pub(crate) mode: Option<ColorMode>,
 }
@@ -79,7 +79,7 @@ pub(crate) fn mode_label(m: &ColorMode) -> &str {
 /// What's drawn over the scene; egui gets no input but the color picker's,
 /// the window hit-tests the legend's rows and swatches itself. Top left,
 /// with `legend`: each file with its tint, its size, and from `looks` (one
-/// per file) its points' size if not the others' and its color mode if not
+/// per file) its points' size in px if not the others' and its color mode if not
 /// auto; the ones turned off, still loading or failed dimmed, the one under
 /// the cursor (`hover`) in bold. Top right, with `help`, the keys. Returns
 /// the legend's rows and their file, and the swatches of the files shown and
@@ -137,10 +137,7 @@ pub(crate) fn overlay(
                             (false, 0) => String::new(),
                             (false, n) => format!(", {n} solids skipped"),
                         };
-                        let size = match look.map(|l| l.scale) {
-                            Some(s) if (s - 1.0).abs() > 0.01 => format!(", points ×{s:.1}"),
-                            _ => String::new(),
-                        };
+                        let size = (look.and_then(|l| l.size)).map_or_else(String::new, |px| format!(", {}", points_text(px)));
                         let colors = look
                             .and_then(|l| l.mode.as_ref())
                             .map_or_else(String::new, |m| format!(", {}", mode_label(m)));
@@ -219,7 +216,7 @@ pub(crate) fn status_line(ortho: bool, fov: f32, size_step: i32, orbit_point: bo
         parts.push(format!("fov {degrees}°"));
     }
     if size_step != 0 {
-        parts.push(format!("points {:.1} px", point_size(size_step)));
+        parts.push(points_text(point_size(size_step)));
     }
     if orbit_point {
         parts.push("orbit around a point".to_owned());
@@ -228,6 +225,11 @@ pub(crate) fn status_line(ortho: bool, fov: f32, size_step: i32, orbit_point: bo
         parts.push(format!("grid {}", compact(step)));
     }
     parts.join(" · ")
+}
+
+/// A point size, `px` logical pixels, as the legend and the status line say it.
+pub(crate) fn points_text(px: f32) -> String {
+    format!("points {px:.1} px")
 }
 
 /// A number in six significant digits at most, as C's `%g`: no trailing
@@ -551,6 +553,13 @@ mod tests {
         let r = ctx.memory(|m| m.area_rect(egui::Id::new("hint"))).unwrap();
         assert!(r.height() < 1.5 * row, "wrapped: {} px high, a row is {row}", r.height());
         assert!(r.width() > 400.0 && r.max.x <= 800.0, "{r:?}");
+    }
+
+    // the legend and the status line say a size the same way
+    #[test]
+    fn point_sizes_in_px() {
+        assert_eq!(points_text(1.024), "points 1.0 px");
+        assert_eq!(points_text(18.626_45), "points 18.6 px");
     }
 
     #[test]
