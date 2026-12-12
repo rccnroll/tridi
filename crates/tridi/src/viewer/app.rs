@@ -43,11 +43,12 @@ use super::{
     navigate::{ZOOM_MAX, ZOOM_MIN, navigate, pans},
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Look, PanelView, draw_marks, draw_normals, hint, note, overlay, picker, picks_panel, row, status_line},
+    view::ViewState,
     window::{Gl, scale, viewport, visuals, with_event_loop},
 };
 use crate::{
     FOV, FileId, Input, LoadError, LoadResult, Style, Theme,
-    display::{ColorMode, Display, settings},
+    display::{ColorMode, settings},
     is_gltf,
     pick::{self, Pick},
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
@@ -112,26 +113,18 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         normal_lines: NormalLines::default(),
         doc,
         orbit_at: None,
-        orbit_point: false,
         pick_at: None,
         theme,
         follow: forced.is_none(),
         app_id,
-        up,
+        view: ViewState::new(up),
         out,
         gl: None,
         err: None,
         failed: vec![],
-        display: Display::default(),
         shot: false,
         clipboard: None,
         copied: None,
-        moved: false,
-        view: View::Iso,
-        fov: FOV,
-        ortho: false,
-        axes: true,
-        grid: false,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let ran = with_event_loop(|events| {
@@ -160,10 +153,6 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
 /// winit 0.28: on GNOME, where winit draws the title bar itself, at scale 2
 /// that one sends a 45 px high buffer and the compositor kills the window.
 /// three-d only gets the GL context.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the panels and the view's state: independent flags, not a state machine"
-)]
 struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,
@@ -179,9 +168,6 @@ struct App {
     /// a double click's pixel, physical, from the top left: the next frame
     /// reads the depth there and orbits around what it hits
     orbit_at: Option<(f32, f32)>,
-    /// the view orbits around a double-clicked point, until a view key, R
-    /// or a double click on the background frames the scene again
-    orbit_point: bool,
     /// a Shift click's pixel that found no cloud point, physical, from the
     /// top left: the next frame reads the depth there and picks the mesh's
     /// surface it hits
@@ -194,7 +180,8 @@ struct App {
     /// the Wayland `app_id` the dock groups the window by
     #[expect(clippy::struct_field_names, reason = "winit and the builder call it app_id")]
     app_id: String,
-    up: Vec3,
+    /// the camera, the view it frames, the guides and the all-files display
+    view: ViewState,
     /// stdout: the files turned off and on, the points picked and removed
     out: Box<dyn Write>,
     gl: Option<Gl>,
@@ -202,27 +189,12 @@ struct App {
     err: Option<ViewError>,
     /// the files that failed, and why
     failed: Vec<(String, LoadError)>,
-    /// how every file is drawn, unless its own overrides say otherwise
-    display: Display,
     /// F12: the next frame saves the scene to a PNG
     shot: bool,
     /// made at the first copy, and kept: on X11 what's copied goes with it
     clipboard: Option<arboard::Clipboard>,
     /// when the last copy or paste was, and the note that says how it went
     copied: Option<(Instant, String)>,
-    /// the user moved the view: a file read later no longer reframes it
-    moved: bool,
-    /// 1 3 7 9: the view a file read later reframes, R back to iso
-    view: View,
-    /// Shift + wheel, [ ]: the field of view, degrees; in orthographic the
-    /// height it shows at the target
-    fov: f32,
-    /// O: orthographic
-    ortho: bool,
-    /// X: the axis triad, on from the start
-    axes: bool,
-    /// G: the ground grid
-    grid: bool,
 }
 
 impl App {
@@ -298,7 +270,10 @@ impl App {
     /// (a STEP file's next solid); returns the layer.
     fn show(&mut self, event_loop: &ActiveEventLoop, to: Option<usize>, input: Input) -> ViewResult<usize> {
         let Some(gl) = self.gl.as_mut() else {
-            self.gl = Some(Gl::open(event_loop, self.doc.entries(), &self.app_id, self.theme, self.up, input)?);
+            let gl = Gl::open(event_loop, self.doc.entries(), &self.app_id, self.theme, self.view.up, input)?;
+            fit_window(&mut self.view, &gl.window);
+            self.view.cam = gl.scene.camera(self.view.viewport);
+            self.gl = Some(gl);
             return Ok(0);
         };
         let layer = match (to, input) {
@@ -309,42 +284,36 @@ impl App {
             // only meshes come in pieces
             (_, input) => gl.scene.add(input)?,
         };
-        if !self.moved {
+        if !self.view.moved {
             self.frame();
         }
         Ok(layer)
     }
 
     /// Does what `a` says, on the document, the view and the panels.
-    #[expect(clippy::too_many_lines, reason = "one arm per action, each a line or a few")]
     fn apply(&mut self, event_loop: &ActiveEventLoop, a: Action) {
         match a {
-            Action::SetView(v) => self.view(v),
+            Action::SetView(v) => self.set_view(v),
             Action::Reset => self.reset_view(),
             Action::Ortho => {
-                self.ortho = !self.ortho;
-                if let Some(gl) = self.gl.as_mut() {
-                    set_ortho(&mut gl.cam, self.ortho, self.fov);
-                }
+                let v = &mut self.view;
+                v.ortho = !v.ortho;
+                set_ortho(&mut v.cam, v.ortho, v.fov);
             }
             Action::Orbit { dx, dy } => {
-                if let Some(gl) = self.gl.as_mut() {
-                    orbit_step(&mut gl.cam, self.up, dx, dy);
-                }
-                self.moved = true;
+                orbit_step(&mut self.view.cam, self.view.up, dx, dy);
+                self.view.moved = true;
             }
             Action::Pan { dx, dy } => {
-                if let Some(gl) = self.gl.as_mut() {
-                    pan_step(&mut gl.cam, dx, dy);
-                }
+                pan_step(&mut self.view.cam, dx, dy);
                 // the target leaves the double-clicked point
-                self.orbit_point = false;
-                self.moved = true;
+                self.view.orbit_point = false;
+                self.view.moved = true;
             }
             Action::Fov(steps) => self.zoom_fov(steps),
             Action::Drag { button, delta, at, mods } => {
                 // a pan takes the target off the double-clicked point
-                self.orbit_point &= !pans(button, mods.shift);
+                self.view.orbit_point &= !pans(button, mods.shift);
                 self.navigate(Event::MouseMotion {
                     button: Some(button),
                     delta,
@@ -362,35 +331,34 @@ impl App {
             Action::OrbitAt(px) => self.orbit_at = Some(px),
             Action::OrbitAround(at) => self.double_clicked(at),
             Action::CopyView => {
-                if let Some(gl) = self.gl.as_ref() {
-                    let text = view_text(&gl.cam, self.fov, self.ortho);
-                    self.clip(text, "copied the view".to_owned());
-                }
+                let text = view_text(&self.view.cam, self.view.fov, self.view.ortho);
+                self.clip(text, "copied the view".to_owned());
             }
             Action::Paste => self.paste(event_loop),
             Action::SetCamera(v) => {
-                if let Some(gl) = self.gl.as_mut() {
-                    self.fov = apply_view(&mut gl.cam, v, gl.scene.radius());
-                    self.ortho = v.4;
-                    self.moved = true;
-                    self.orbit_point = false;
+                if let Some(gl) = self.gl.as_ref() {
+                    let view = &mut self.view;
+                    view.fov = apply_view(&mut view.cam, v, gl.scene.radius());
+                    view.ortho = v.4;
+                    view.moved = true;
+                    view.orbit_point = false;
                 }
             }
             Action::Axes => {
-                self.axes = !self.axes;
+                self.view.axes = !self.view.axes;
                 if let Some(gl) = self.gl.as_mut() {
-                    gl.scene.set_axes(self.axes);
+                    gl.scene.set_axes(self.view.axes);
                 }
             }
             Action::Grid => {
-                self.grid = !self.grid;
+                self.view.grid = !self.view.grid;
                 if let Some(gl) = self.gl.as_mut() {
-                    gl.scene.set_grid(self.grid);
+                    gl.scene.set_grid(self.view.grid);
                 }
             }
-            Action::Resize { target, by } => resize(&mut self.display, &mut self.doc, target, by),
-            Action::Cycle(target) => cycle(&mut self.display, &mut self.doc, target),
-            Action::Flip { switch, target } => flip_switch(&mut self.display, &mut self.doc, switch, target),
+            Action::Resize { target, by } => resize(&mut self.view.display, &mut self.doc, target, by),
+            Action::Cycle(target) => cycle(&mut self.view.display, &mut self.doc, target),
+            Action::Flip { switch, target } => flip_switch(&mut self.view.display, &mut self.doc, switch, target),
             Action::Toggle(id) => self.toggle(id),
             Action::ToggleAll => self.toggle_all(),
             Action::ResetFile(id) => reset(&mut self.doc, id),
@@ -426,10 +394,11 @@ impl App {
 
     /// A mouse drag or wheel turn on the view: orbit, pan or zoom.
     fn navigate(&mut self, mut e: Event) {
-        let Some(gl) = self.gl.as_mut() else { return };
-        self.moved = true;
-        let (dpr, r) = (scale(&gl.window), gl.scene.radius());
-        navigate(&mut gl.cam, slice::from_mut(&mut e), dpr, r * ZOOM_MIN, r * ZOOM_MAX, self.up);
+        let Some(gl) = self.gl.as_ref() else { return };
+        let v = &mut self.view;
+        v.moved = true;
+        let r = gl.scene.radius();
+        navigate(&mut v.cam, slice::from_mut(&mut e), v.dpr, r * ZOOM_MIN, r * ZOOM_MAX, v.up);
     }
 
     /// A: any on, all off; all off, all on.
@@ -450,40 +419,40 @@ impl App {
 
     /// Frames the scene from the view `v`, ortho and field of view as they
     /// are; files read later are framed the same way.
-    fn view(&mut self, v: View) {
-        self.view = v;
-        self.moved = false;
-        self.orbit_point = false;
+    fn set_view(&mut self, v: View) {
+        self.view.view = v;
+        self.view.moved = false;
+        self.view.orbit_point = false;
         self.frame();
     }
 
     /// R: the start's view and field of view; orthographic stays as O left it.
     fn reset_view(&mut self) {
-        self.fov = FOV;
-        self.view(View::Iso);
+        self.view.fov = FOV;
+        self.set_view(View::Iso);
     }
 
     /// The camera on the current view, framing every shown file.
     fn frame(&mut self) {
-        let Some(gl) = self.gl.as_mut() else { return };
-        let (dir, cam_up) = view_dir(self.view, self.up);
-        gl.cam = gl.scene.camera_along(viewport(&gl.window), dir, cam_up, self.fov);
-        if self.ortho {
-            set_ortho(&mut gl.cam, true, self.fov);
+        let Some(gl) = self.gl.as_ref() else { return };
+        let v = &mut self.view;
+        let (dir, cam_up) = view_dir(v.view, v.up);
+        v.cam = gl.scene.camera_along(v.viewport, dir, cam_up, v.fov);
+        if v.ortho {
+            set_ortho(&mut v.cam, true, v.fov);
         }
     }
 
     /// The field of view `steps` of `FOV_STEP` wider, within bounds, the view kept.
     fn zoom_fov(&mut self, steps: i32) {
-        self.set_fov(step_fov(self.fov, steps));
+        self.set_fov(step_fov(self.view.fov, steps));
     }
 
     /// The field of view `fov` degrees, the view kept.
     fn set_fov(&mut self, fov: f32) {
-        self.fov = fov;
-        if let Some(gl) = self.gl.as_mut() {
-            set_ortho(&mut gl.cam, self.ortho, self.fov);
-        }
+        let v = &mut self.view;
+        v.fov = fov;
+        set_ortho(&mut v.cam, v.ortho, v.fov);
     }
 
     /// Turns the file `id` off or on, if it's shown.
@@ -502,10 +471,10 @@ impl App {
     /// for a shown mesh's surface.
     fn pick(&mut self, at: (f32, f32)) {
         let Some(gl) = self.gl.as_ref() else { return };
-        let mvp = gl.cam.projection() * gl.cam.view();
+        let mvp = self.view.cam.projection() * self.view.cam.view();
         let visible = gl.scene.visible();
         // sizes in logical pixels, as the cursor is
-        let styles = file_styles(&self.display, self.doc.entries(), self.theme, 1.0);
+        let styles = file_styles(&self.view.display, self.doc.entries(), self.theme, 1.0);
         let clouds = self.doc.entries().iter().zip(&styles).filter_map(|(f, style)| {
             let State::Shown { layer, .. } = f.state else { return None };
             let c = f.cloud.as_ref().filter(|_| visible.get(layer).is_some_and(|v| *v))?;
@@ -514,8 +483,8 @@ impl App {
             let radius = pick::PICK_RADIUS.max(size / 2.0);
             Some((f.id, c.points.as_slice(), radius))
         });
-        let Some((file, i)) = pick::under(clouds, mvp, logical_size(&gl.window), at) else {
-            let dpr = scale(&gl.window);
+        let Some((file, i)) = pick::under(clouds, mvp, self.view.logical, at) else {
+            let dpr = self.view.dpr;
             self.pick_at = Some((at.0 * dpr, at.1 * dpr));
             return;
         };
@@ -654,8 +623,8 @@ impl App {
     /// in view.
     fn marks(&self) -> Vec<(usize, (f32, f32))> {
         let Some(gl) = self.gl.as_ref() else { return vec![] };
-        let mvp = gl.cam.projection() * gl.cam.view();
-        let size = logical_size(&gl.window);
+        let mvp = self.view.cam.projection() * self.view.cam.view();
+        let size = self.view.logical;
         // a surface pick of no one file always shows
         let shown = |file: Option<FileId>| {
             file.is_none_or(|f| (self.doc.get(f).and_then(layer)).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)))
@@ -694,15 +663,15 @@ impl App {
 
     /// Each layer's style this frame, sizes in physical pixels at `dpr`.
     fn styles(&self, dpr: f32) -> Vec<Style> {
-        let per_file = file_styles(&self.display, self.doc.entries(), self.theme, dpr);
+        let per_file = file_styles(&self.view.display, self.doc.entries(), self.theme, dpr);
         let layers = self.gl.as_ref().map_or(0, |gl| gl.scene.visible().len());
         let files = self.doc.entries().iter().map(layer);
-        layer_styles(layers, base_style(&self.display, dpr), files.zip(per_file))
+        layer_styles(layers, base_style(&self.view.display, dpr), files.zip(per_file))
     }
 
     /// What each file's legend row says of how it's drawn.
     fn looks(&self) -> Vec<Option<Look>> {
-        let all = &self.display;
+        let all = &self.view.display;
         (self.doc.entries().iter())
             .map(|f| {
                 let State::Shown { caps, tint, .. } = &f.state else { return None };
@@ -745,7 +714,7 @@ impl App {
         (self.doc.entries().iter().enumerate())
             .filter(|(_, f)| {
                 let shown = layer(f).is_some_and(|l| visible.get(l).is_some_and(|v| *v));
-                let on = caps(f).is_some_and(|c| settings(&self.display, &f.overrides, c, [0.0; 3]).normals);
+                let on = caps(f).is_some_and(|c| settings(&self.view.display, &f.overrides, c, [0.0; 3]).normals);
                 shown && on && !f.normals.1.is_empty()
             })
             .map(|(i, _)| i)
@@ -777,6 +746,9 @@ impl App {
 
     /// Draws the scene and the panels, and shows the frame.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(gl) = self.gl.as_ref() {
+            fit_window(&mut self.view, &gl.window);
+        }
         let marks = self.marks();
         let normals_on = self.normals_on();
         // a line says its file: its tint, the one its swatch shows in tint mode
@@ -794,17 +766,13 @@ impl App {
         let status = self.copied.as_ref().map(|(_, s)| s.as_str());
         let looks = self.looks();
         let tint = self.panels.picker.and_then(|id| self.tint(id));
-        let Some(dpr) = self.gl.as_ref().map(|gl| scale(&gl.window)) else {
-            return;
-        };
+        let (dpr, vp) = (self.view.dpr, self.view.viewport);
         let styles = self.styles(dpr);
         let Some(gl) = self.gl.as_mut() else { return };
-        let vp = viewport(&gl.window);
-        gl.cam.set_viewport(vp);
         let screen = RenderTarget::screen(&gl.context, vp.width, vp.height);
         let [r, g, b] = self.theme.bg;
         screen.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
-        gl.scene.render(&screen, &gl.cam, &styles);
+        gl.scene.render(&screen, &self.view.cam, &styles);
         // F12: the scene alone, the panels not drawn yet; three-d's
         // read_color gives the top row first
         let shot = mem::take(&mut self.shot).then(|| (screen.read_color::<[u8; 4]>(), vp.width, vp.height));
@@ -812,7 +780,7 @@ impl App {
         // come next); Some(None) on the background
         let surface = |px| {
             let (px, d) = depth_at(&screen, vp, px)?;
-            unproject(&gl.cam, px, d)
+            unproject(&self.view.cam, px, d)
         };
         let center = self.orbit_at.take().map(surface);
         // a Shift click on no cloud point: the surface under it, if any
@@ -822,18 +790,13 @@ impl App {
         let files: Vec<FileNormals> = (normals_on.iter())
             .filter_map(|&i| Some(file_normals(i, self.doc.entries().get(i)?)))
             .collect();
-        let normal_lines = normal_lines(&mut self.normal_lines, &files, gl, &screen, self.ortho);
+        let normal_lines = normal_lines(&mut self.normal_lines, &files, &self.view, gl.scene.visible(), &screen);
         if !files.is_empty() && !self.normal_lines.complete() {
             gl.window.request_redraw();
         }
         let (visible, legend, help) = (gl.scene.visible(), self.panels.legend, self.panels.help);
-        let state = status_line(
-            self.ortho,
-            self.fov,
-            self.display.size_step,
-            self.orbit_point,
-            gl.scene.grid_size(&gl.cam),
-        );
+        let v = &self.view;
+        let state = status_line(v.ortho, v.fov, v.display.size_step, v.orbit_point, gl.scene.grid_size(&v.cam));
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
         let input = &mut self.input;
         let (hover, over) = (row(&input.rows, input.cursor), row(&input.panel_rows, input.cursor));
@@ -895,11 +858,9 @@ impl App {
     fn double_clicked(&mut self, at: Option<Vec3>) {
         match at {
             Some(p) => {
-                if let Some(gl) = self.gl.as_mut() {
-                    orbit_around(&mut gl.cam, p);
-                }
-                self.moved = true;
-                self.orbit_point = true;
+                orbit_around(&mut self.view.cam, p);
+                self.view.moved = true;
+                self.view.orbit_point = true;
             }
             None => self.reset_view(),
         }
@@ -957,7 +918,12 @@ impl ApplicationHandler<Loaded> for App {
             WindowEvent::CloseRequested => Some(Action::Quit),
             WindowEvent::Resized(_) => {
                 gl.window.resize_surface(&gl.surface, &gl.ctx);
+                fit_window(&mut self.view, &gl.window);
                 None
+            }
+            // the logical size and the scale follow it, before any click reads them
+            WindowEvent::ScaleFactorChanged { .. } => {
+                return fit_window(&mut self.view, &gl.window);
             }
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
@@ -1057,28 +1023,30 @@ fn file_normals(i: usize, f: &Entry) -> FileNormals<'_> {
     (i, points.as_slice(), normals.as_slice())
 }
 
-/// N's lines of `files` as `gl`'s camera sees them, the depth buffer read
-/// from `screen` (the scene drawn) only when they're recomputed.
-fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], gl: &Gl, screen: &RenderTarget, ortho: bool) -> Vec<Line> {
+/// N's lines of `files` as the view's camera sees them, `visible` the
+/// layers shown, the depth buffer read from `screen` (the scene drawn) only
+/// when they're recomputed.
+fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], view: &ViewState, visible: &[bool], screen: &RenderTarget) -> Vec<Line> {
     if files.is_empty() {
         return vec![];
     }
-    let mvp = gl.cam.projection() * gl.cam.view();
-    let size = logical_size(&gl.window);
-    let key = normals::key(mvp, size, gl.scene.visible(), files.iter().map(|(i, p, _)| (*i, p.len())));
+    let cam = &view.cam;
+    let mvp = cam.projection() * cam.view();
+    let size = view.logical;
+    let key = normals::key(mvp, size, visible, files.iter().map(|(i, p, _)| (*i, p.len())));
     let sight = Sight {
         mvp,
-        eye: gl.cam.position(),
-        along: ortho.then(|| gl.cam.view_direction()),
+        eye: cam.position(),
+        along: view.ortho.then(|| cam.view_direction()),
         size,
     };
     let depth = || {
-        let vp = viewport(&gl.window);
+        let vp = view.viewport;
         Some(DepthBuffer {
             values: screen.read_depth(),
             width: usize::try_from(vp.width).ok()?,
             height: usize::try_from(vp.height).ok()?,
-            unproject: gl.cam.projection().invert()?,
+            unproject: cam.projection().invert()?,
         })
     };
     cache.lines(key, files, &sight, depth).to_vec()
@@ -1090,6 +1058,11 @@ fn layer(f: &Entry) -> Option<usize> {
         State::Shown { layer, .. } => Some(layer),
         State::Loading | State::Failed => None,
     }
+}
+
+/// The view told the window's size and scale as they are now.
+fn fit_window(view: &mut ViewState, w: &Window) {
+    view.set_window(viewport(w), scale(w), logical_size(w));
 }
 
 /// The window's size in logical pixels, as the cursor is.

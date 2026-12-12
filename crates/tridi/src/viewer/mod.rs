@@ -13,6 +13,7 @@ mod load;
 mod navigate;
 mod normals;
 mod overlay;
+mod view;
 mod window;
 
 // }}}

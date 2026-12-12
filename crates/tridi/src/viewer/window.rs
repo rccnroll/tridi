@@ -19,7 +19,7 @@ use std::{
     },
     time::Instant,
 };
-use three_d::{Camera, Context, GUI, HasContext, Vec3, Viewport, context, egui};
+use three_d::{Context, GUI, HasContext, Vec3, Viewport, context, egui};
 use winit::{
     error::EventLoopError,
     event_loop::{ActiveEventLoop, EventLoop},
@@ -81,7 +81,6 @@ pub(crate) struct Gl {
     pub(crate) gui: GUI,
     /// egui's clock, for its fade-in
     pub(crate) start: Instant,
-    pub(crate) cam: Camera,
     pub(crate) context: Context,
     pub(crate) ctx: PossiblyCurrentContext,
     pub(crate) surface: Surface<WindowSurface>,
@@ -150,14 +149,12 @@ impl Gl {
         // SAFETY: a plain query on the current context
         debug!(renderer = unsafe { context.get_parameter_string(context::RENDERER) }, "GL");
         let scene = Scene::new(&context, vec![input], true, up, theme.ramp, theme.scale())?;
-        let cam = scene.camera(viewport(&window));
         let gui = GUI::new(&context);
         gui.context().set_visuals(visuals(theme));
         Ok(Self {
             scene,
             gui,
             start: Instant::now(),
-            cam,
             context,
             ctx,
             surface,
