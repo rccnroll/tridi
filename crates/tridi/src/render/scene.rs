@@ -179,6 +179,10 @@ pub enum Shade {
 
 /// How a layer is drawn this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, any mix of them valid: no state to model"
+)]
 pub struct Style {
     /// point size, physical pixels
     pub size: f32,
@@ -187,6 +191,9 @@ pub struct Style {
     pub wire: bool,
     pub flat: bool,
     pub cull: bool,
+    /// see-through mesh parts drawn opaque, writing depth: what a thumbnail
+    /// on no background needs to know they're there
+    pub solid: bool,
 }
 
 impl Default for Style {
@@ -198,6 +205,7 @@ impl Default for Style {
             wire: false,
             flat: false,
             cull: false,
+            solid: false,
         }
     }
 }
@@ -731,10 +739,22 @@ impl Mesh {
         let [r, g, b] = style.tint;
         let tint = (style.shade == Shade::Tint).then(|| Srgba::from([r, g, b, 1.0]));
         let cull = if style.cull { Cull::Back } else { Cull::None };
+        // three-d's see-through blend keeps the target's alpha and writes no
+        // depth: over a transparent clear the part would leave no trace
+        let (write_mask, blend) = if style.solid {
+            (WriteMask::COLOR_AND_DEPTH, Blend::Disabled)
+        } else {
+            (WriteMask::COLOR, Blend::TRANSPARENCY)
+        };
         for (model, albedo) in pieces.iter_mut() {
             for (part, own) in model.iter_mut().zip(albedo.iter()) {
                 part.material.albedo = tint.unwrap_or(*own);
-                part.material.render_states.cull = cull;
+                let see_through = part.material.is_transparent;
+                let states = &mut part.material.render_states;
+                states.cull = cull;
+                if see_through {
+                    (states.write_mask, states.blend) = (write_mask, blend);
+                }
             }
         }
         let mode = |m| {

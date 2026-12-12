@@ -1235,6 +1235,7 @@ fn file_styles(all: &Display, overrides: &[Overrides], caps: &[Option<&Caps>], t
                 wire: s.wire,
                 flat: s.flat,
                 cull: s.cull,
+                ..Style::default()
             })
         })
         .collect()

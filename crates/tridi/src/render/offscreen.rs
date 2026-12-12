@@ -35,11 +35,24 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: Option<[f32; 3]>, 
     // points 2 px wide in the final image: at 1 px sparse scans show the gaps
     // between points, and eye-dome lighting outlines each one
     let psize = (px_f32(big) / 128.0).max(2.0);
-    let styles: Vec<Style> = styles.iter().map(|s| Style { size: psize, ..*s }).collect();
+    let solid = bg.is_none();
+    let styles: Vec<Style> = styles.iter().map(|s| Style { size: psize, solid, ..*s }).collect();
     scene.render(&target, &cam, &styles);
     // three-d's read_color already returns the top row first: no flip
-    let pixels = target.read_color::<[u8; 4]>();
+    let mut pixels = target.read_color::<[u8; 4]>();
     let row = usize::try_from(big).unwrap_or(usize::MAX);
+    if solid {
+        // opaque wherever something was drawn, a see-through part too: its
+        // depth is there, its alpha may not be. read_depth is bottom row first
+        let depth = target.read_depth();
+        for (px, d) in pixels.chunks_exact_mut(row).zip(depth.chunks_exact(row).rev()) {
+            for (p, &d) in px.iter_mut().zip(d) {
+                if d < 1.0 {
+                    p[3] = u8::MAX;
+                }
+            }
+        }
+    }
     let mut out = Vec::with_capacity(pixels.len());
     for rows in pixels.chunks_exact(row.saturating_mul(2)) {
         let (top, bottom) = rows.split_at(row);
@@ -137,7 +150,8 @@ mod tests {
             }
             edges += 1;
             // eye-dome lighting shades the object unevenly: the color to
-            // match is the closest of the opaque pixels around it. Straight
+            // match is the closest of the opaque pixels around it, and there
+            // is one. Straight
             // alpha, as PNG wants: the color needs no un-premultiplying
             let off = (row - 1..=row + 1)
                 .flat_map(|r| (col - 1..=col + 1).map(move |c| (c, r)))
@@ -145,9 +159,51 @@ mod tests {
                 .filter(|q| q[3] == 255)
                 .map(|q| (0..3).map(|i| p[i].abs_diff(q[i])).max().unwrap_or(0))
                 .min();
-            assert!(off.is_none_or(|off| off <= 40), "edge pixel {p:?} at ({col}, {row}) is {off:?} off");
+            assert!(
+                off.is_some_and(|off| off <= 40),
+                "edge pixel {p:?} at ({col}, {row}) is {off:?} off"
+            );
         }
         assert!(edges > 20, "{edges} edge pixels");
+    }
+
+    // a see-through mesh over nothing still shows: three-d blends it keeping
+    // the target's alpha, which over a transparent clear would stay 0
+    #[test]
+    fn translucent_mesh_shows() {
+        use three_d::{CpuMaterial, CpuModel, Srgba};
+        use three_d_asset::{Geometry, Positions, Primitive, TriMesh};
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let mut quad = TriMesh {
+            positions: Positions::F32(vec![
+                Vec3::new(-0.5, -0.5, 0.0),
+                Vec3::new(0.5, -0.5, 0.0),
+                Vec3::new(0.5, 0.5, 0.0),
+                Vec3::new(-0.5, 0.5, 0.0),
+            ]),
+            indices: three_d_asset::Indices::U32(vec![0, 1, 2, 0, 2, 3]),
+            ..Default::default()
+        };
+        quad.compute_normals();
+        let model = CpuModel {
+            name: String::new(),
+            geometries: vec![Primitive {
+                name: String::new(),
+                transformation: three_d::Mat4::from_scale(1.0),
+                animations: vec![],
+                geometry: Geometry::Triangles(quad),
+                material_index: Some(0),
+            }],
+            materials: vec![CpuMaterial {
+                albedo: Srgba::new(255, 0, 0, 128),
+                ..Default::default()
+            }],
+        };
+        let scene = Scene::new(&ctx, vec![Input::Mesh(model)], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
+        let img = offscreen(&ctx, &scene, 64, None, &[Style::default()]);
+        let center = img.as_chunks::<4>().0[32 * 64 + 32];
+        assert!(center[3] > 200 && center[0] > 100 && center[1] < 60, "center: {center:?}");
     }
 
     // with a background, opaque everywhere, as before
