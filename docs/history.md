@@ -5,6 +5,36 @@ chosen, what was turned down, and why, so they don't get argued again. What
 changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
 [ROADMAP.md](../ROADMAP.md). Up to 2.2.0 the project was called pcdview.
 
+## 3.3.0 (unreleased)
+
+- **The number keys are views (1 3 7 9), no longer file toggles.** 1-9
+  stopped at the 9th file, so with 12 files open the feature looked broken;
+  the legend's rows toggle any number of files.
+- **No key needs a numeric keypad,** which many laptops lack: the views are
+  on the number row. `[` and `]` (AltGr on Italian keyboards) are only
+  aliases of Shift + wheel.
+- **H J K L step the orbit (vim's directions), so help moved to ? and F1.**
+- **Colors are computed in the point shader (picked over recoloring on the
+  CPU).** Positions, own colors, normals and the active field are uploaded
+  once and each layer's mode, tint and ramp are uniforms, so a change to
+  one file is instant and costs no memory. Recoloring on the CPU was less
+  new code, but slow on big scans and a second copy of every cloud.
+- **"Under the mouse" is the one rule for where a key acts:** on a legend
+  row, that file; anywhere else, all files, keeping each file's own
+  settings. Ctrl+C follows it too: the picks over their panel, else the
+  view.
+- **Tints past the palette's six are generated, never repeated:** golden
+  angle hues at the palette's saturation and lightness, kept away from the
+  background. From the 7th file on they used to repeat, and two red clouds
+  couldn't be told apart.
+- **Normals are short lines, one per screen cell, depth tested and
+  foreshortened, the ones facing away in orange,** so a wrong one stands
+  out without covering the cloud as Open3D's black lines do. tridi doesn't
+  estimate normals a file lacks: that is processing, not viewing.
+- **F12 saves the scene without the panels,** at window size, next to
+  where tridi was started (the pictures folder when that is `/`, as from a
+  launcher), and prints the path like a pick.
+
 ## 3.2.0 (2026-12-07)
 
 - **One `curl | sh` installer, in front of signed package repositories.**
@@ -123,8 +153,8 @@ changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
 
 ## 2.5.0 and 2.5.1 (2026-10-07)
 
-- **Help is drawn in the window (H or ?).** Printed to the terminal it was
-  useless when launched from Nautilus.
+- **Help is drawn in the window (H or ?; ? and F1 since 3.3).** Printed to
+  the terminal it was useless when launched from Nautilus.
 - **I toggles the legend,** leaving L free for lighting, as in Open3D.
 - **The panels use egui through three-d's `egui-gui`,** accepting a binary
   from 7.2 to 11 MB and MSRV 1.92.

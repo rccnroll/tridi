@@ -10,8 +10,10 @@
 //! saved (light if none); thumbnails get theirs from the thumbnailer entry.
 //!
 //! In the window: left drag orbits, right or middle drag (or shift + left)
-//! pans, the wheel zooms; R resets the view, + and - change the point size,
-//! 1-9 or a click on its legend row turn the N-th file off and on, Q or Esc quits.
+//! pans, the wheel zooms; R resets the view and the field of view, 1 3 7 9
+//! set the front, right, top and iso views, + and - change the point size, a
+//! click on a legend row turns its file off and on, ? or F1 lists the rest,
+//! Q or Esc quits.
 //!
 //! With several files each cloud gets its own color, to tell them apart at a
 //! glance; with a single file the cloud is colored by Z height. In both cases
@@ -256,7 +258,7 @@ mod tests {
         assert_eq!((c.files.len(), c.theme.as_deref()), (2, Some("dark")));
         assert!(Cli::try_parse_from(["tridi", "--help"]).is_err_and(|e| e.exit_code() == 0));
         assert!(Cli::try_parse_from(["tridi", "-x"]).is_err_and(|e| e.exit_code() == 2));
-        // the help lists the keys H shows in the window
+        // the help lists the keys ? and F1 show in the window
         assert!(
             Cli::command().render_long_help().to_string().contains(tridi::KEYS),
             "the keys in the help"

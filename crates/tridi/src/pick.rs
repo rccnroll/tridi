@@ -1,6 +1,7 @@
-//! Picking a cloud's point with the mouse: which point is under the cursor,
-//! where a pick lands on screen, the line it prints on stdout, and what the
-//! picks panel shows and copies.
+//! Picking a cloud's point, or a mesh's surface, with the mouse: which point
+//! is under the cursor, which mesh a surface point is on, where a pick lands
+//! on screen, the line it prints on stdout, and what the picks panel shows
+//! and copies.
 
 // ========================================== Imports ========================================== {{{
 
@@ -22,28 +23,57 @@ pub const PICK_RADIUS: f32 = 6.0;
 
 // =========================================== Pick ============================================ {{{
 
+/// How far past a mesh's bounding box (a share of its diagonal) a surface
+/// pick still lands on it: the depth buffer's precision.
+const BOX_SLACK: f32 = 1e-3;
+
 /// A picked point: its file (place on the command line), its record in
-/// that file, and where it is.
+/// that file, and where it is. A mesh's surface has no record, and its file
+/// is None when the meshes' boxes there overlap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pick {
-    pub file: usize,
-    pub index: usize,
+    pub file: Option<usize>,
+    pub index: Option<usize>,
     pub at: Vec3,
 }
 
 /// What a pick or a removal prints: `picked #48213 1.234 -0.45 2.1 path`,
-/// the path last so spaces in it don't split it.
+/// the path last so spaces in it don't split it. A surface point's index is
+/// `#-`; no path, no trailing space.
 pub fn line(event: &str, p: &Pick, path: &str) -> String {
-    format!("{event} #{} {} {} {} {path}", p.index, p.at.x, p.at.y, p.at.z)
+    let index = p.index.map_or_else(|| "-".to_owned(), |i| i.to_string());
+    let l = format!("{event} #{index} {} {} {}", p.at.x, p.at.y, p.at.z);
+    if path.is_empty() { l } else { format!("{l} {path}") }
+}
+
+/// The path a pick's line names: its file's among `paths`, the files as
+/// given on the command line; empty without a file.
+pub fn path_of<'a>(p: &Pick, paths: &'a [String]) -> &'a str {
+    p.file.and_then(|f| paths.get(f)).map_or("", String::as_str)
 }
 
 /// What the clipboard gets: each pick's stdout line, in pick order, `paths`
 /// the files as given on the command line.
 pub fn copy(picks: &[Pick], paths: &[String]) -> String {
-    picks
-        .iter()
-        .map(|p| line("picked", p, paths.get(p.file).map_or("", String::as_str)) + "\n")
-        .collect()
+    picks.iter().map(|p| line("picked", p, path_of(p, paths)) + "\n").collect()
+}
+
+/// Shift + click on no cloud point, `at` the surface under the cursor: no
+/// pick if no shown mesh's box holds it (it's a cloud's, or nothing); else
+/// a pick without an index, its file the mesh whose box holds it when only
+/// one does. `meshes` are the shown meshes, each file with its box's min
+/// and max corners.
+pub fn surface<I: IntoIterator<Item = (usize, Vec3, Vec3)>>(at: Vec3, meshes: I) -> Option<Pick> {
+    let mut holding = meshes.into_iter().filter(|(_, lo, hi)| {
+        let slack = (hi - lo).magnitude() * BOX_SLACK + f32::EPSILON;
+        (0..3).all(|k| at[k] >= lo[k] - slack && at[k] <= hi[k] + slack)
+    });
+    let (first, ..) = holding.next()?;
+    Some(Pick {
+        file: holding.next().is_none().then_some(first),
+        index: None,
+        at,
+    })
 }
 
 /// A pick as the picks panel shows it, numbered `n` like its marker: the
@@ -53,7 +83,7 @@ pub fn row(n: usize, p: &Pick, prev: Option<&Pick>) -> [String; 6] {
     let delta = prev.map_or_else(String::new, |q| format!("Δ {:.3}", (p.at - q.at).magnitude()));
     [
         n.to_string(),
-        format!("#{}", p.index),
+        p.index.map_or_else(|| "–".to_owned(), |i| format!("#{i}")),
         p.at.x.to_string(),
         p.at.y.to_string(),
         p.at.z.to_string(),
@@ -93,7 +123,7 @@ pub fn short_name(name: &str, max: usize) -> String {
 }
 
 /// `at` in normalized device coordinates, None if behind the eye or out of view.
-fn ndc(at: Vec3, mvp: Mat4) -> Option<Vec3> {
+pub fn ndc(at: Vec3, mvp: Mat4) -> Option<Vec3> {
     let c = mvp * at.extend(1.0);
     if c.w <= 0.0 {
         return None;
@@ -103,7 +133,7 @@ fn ndc(at: Vec3, mvp: Mat4) -> Option<Vec3> {
 }
 
 /// From normalized device coordinates to logical px, origin top left.
-fn to_px(n: Vec3, size: (f32, f32)) -> (f32, f32) {
+pub fn to_px(n: Vec3, size: (f32, f32)) -> (f32, f32) {
     (f32::midpoint(n.x, 1.0) * size.0, f32::midpoint(1.0, -n.y) * size.1)
 }
 
@@ -210,13 +240,48 @@ mod tests {
     #[test]
     fn the_line_ends_with_the_whole_path() {
         let p = Pick {
-            file: 0,
-            index: 48213,
+            file: Some(0),
+            index: Some(48213),
             at: vec3(1.234, -0.45, 2.1),
         };
         assert_eq!(
             line("picked", &p, "scans/scan 01.pcd"),
             "picked #48213 1.234 -0.45 2.1 scans/scan 01.pcd"
+        );
+    }
+
+    // a mesh's surface: no record, maybe no file; the line stays five
+    // fields and a path
+    #[test]
+    fn a_surface_pick_has_no_index() {
+        let p = Pick {
+            file: Some(1),
+            index: None,
+            at: vec3(1.5, 0.0, -2.0),
+        };
+        assert_eq!(line("picked", &p, "part.stl"), "picked #- 1.5 0 -2 part.stl");
+        assert_eq!(row(1, &p, None)[1], "–");
+        let paths = ["a.pcd".to_owned(), "part.stl".to_owned()];
+        let lost = Pick { file: None, ..p };
+        assert_eq!(copy(&[p, lost], &paths), "picked #- 1.5 0 -2 part.stl\npicked #- 1.5 0 -2\n");
+    }
+
+    // the surface's mesh: the one box that holds it; two that overlap
+    // there, no file; none, no pick
+    #[test]
+    fn surface_picks_the_mesh_whose_box_holds_it() {
+        let a = (2, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+        let b = (5, vec3(0.5, 0.0, 0.0), vec3(2.0, 1.0, 1.0));
+        let file = |at, meshes: &[(usize, Vec3, Vec3)]| surface(at, meshes.iter().copied()).map(|p| p.file);
+        assert_eq!(file(vec3(0.2, 0.5, 1.0), &[a, b]), Some(Some(2)));
+        // just past the top face, within the depth's precision
+        assert_eq!(file(vec3(1.8, 0.5, 1.0001), &[a, b]), Some(Some(5)));
+        assert_eq!(file(vec3(0.7, 0.5, 0.5), &[a, b]), Some(None));
+        assert_eq!(file(vec3(3.0, 0.5, 0.5), &[a, b]), None);
+        assert_eq!(file(vec3(0.2, 0.5, 0.5), &[]), None);
+        assert_eq!(
+            surface(vec3(0.2, 0.5, 1.0), [a]).map(|p| (p.index, p.at)),
+            Some((None, vec3(0.2, 0.5, 1.0)))
         );
     }
 
@@ -237,13 +302,13 @@ mod tests {
     #[test]
     fn copy_is_the_stdout_lines_in_pick_order() {
         let a = Pick {
-            file: 1,
-            index: 7,
+            file: Some(1),
+            index: Some(7),
             at: vec3(1.0, 2.0, 3.0),
         };
         let b = Pick {
-            file: 0,
-            index: 0,
+            file: Some(0),
+            index: Some(0),
             at: vec3(0.5, 0.0, -1.0),
         };
         let paths = ["a.pcd".to_owned(), "dir/b c.pcd".to_owned()];
@@ -254,8 +319,8 @@ mod tests {
     #[test]
     fn a_row_shows_number_index_coordinates_and_name() {
         let p = Pick {
-            file: 0,
-            index: 52313,
+            file: Some(0),
+            index: Some(52313),
             at: vec3(1024.087, 3681.835, 1257.451),
         };
         assert_eq!(row(2, &p, None), ["2", "#52313", "1024.087", "3681.835", "1257.451", ""]);
@@ -264,13 +329,13 @@ mod tests {
     #[test]
     fn a_row_says_how_far_its_pick_is_from_the_one_before() {
         let a = Pick {
-            file: 0,
-            index: 1,
+            file: Some(0),
+            index: Some(1),
             at: vec3(0.0, 0.0, 0.0),
         };
         let b = Pick {
-            file: 1,
-            index: 2,
+            file: Some(1),
+            index: Some(2),
             at: vec3(3.0, 4.0, 0.0),
         };
         assert_eq!(row(2, &b, Some(&a))[5], "Δ 5.000");

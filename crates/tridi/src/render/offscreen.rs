@@ -4,16 +4,17 @@
 
 use three_d::{ClearState, Context, DepthTexture2D, Interpolation, RenderTarget, Texture2D, Viewport, Wrapping};
 
-use crate::render::{Scene, px_f32};
+use crate::render::{Scene, Style, px_f32};
 
 // }}}
 
 // ========================================= Offscreen ========================================= {{{
 
-/// Renders `scene` to a size×size RGBA image, top row first. Drawn at twice
-/// the size and averaged down 2×2: anti-aliasing for points too, which MSAA
-/// doesn't smooth.
-pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3]) -> Vec<u8> {
+/// Renders `scene` to a size×size RGBA image, top row first, layer i with
+/// `styles[i]` but for the point size, which is the thumbnail's. Drawn at
+/// twice the size and averaged down 2×2: anti-aliasing for points too,
+/// which MSAA doesn't smooth.
+pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
     let big = size.saturating_mul(2);
     let color = Texture2D::new_empty::<[u8; 4]>(
         ctx,
@@ -32,7 +33,9 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3]) -> Vec<u
     target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
     // points 2 px wide in the final image: at 1 px sparse scans show the gaps
     // between points, and eye-dome lighting outlines each one
-    scene.render(&target, &cam, (px_f32(big) / 128.0).max(2.0));
+    let psize = (px_f32(big) / 128.0).max(2.0);
+    let styles: Vec<Style> = styles.iter().map(|s| Style { size: psize, ..*s }).collect();
+    scene.render(&target, &cam, &styles);
     // three-d's read_color already returns the top row first: no flip
     let pixels = target.read_color::<[u8; 4]>();
     let row = usize::try_from(big).unwrap_or(usize::MAX);
@@ -58,7 +61,7 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3]) -> Vec<u
 mod tests {
     use super::*;
     use crate::{
-        render::{Input, headless},
+        render::{Input, PointsIn, Shade, Style, headless},
         test_support::llvmpipe,
     };
     use three_d::Vec3;
@@ -74,13 +77,221 @@ mod tests {
             .collect();
         pts.extend((0..20_u16).map(|i| [0.0, 0.0, f32::from(i) / 20.0]));
         let cols = vec![[0.0; 3]; pts.len()];
-        let scene = Scene::new(&ctx, vec![Input::Points(pts, cols)], false, Vec3::unit_z()).unwrap();
-        let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0]);
+        let input = Input::Points(PointsIn {
+            points: pts,
+            colors: Some(cols),
+            normals: None,
+            fields: vec![],
+        });
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
+        let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[Style::default()]);
         assert_eq!(img.len(), 64 * 64 * 4);
         let dark = |rows: &[u8]| rows.chunks(4).filter(|p| p[0] < 128).count();
         let (top, bottom) = img.split_at(64 * 32 * 4);
         assert!(dark(top) > 50, "only {} dark pixels on top", dark(top));
         assert!(dark(top) > dark(bottom), "upside down: top {} bottom {}", dark(top), dark(bottom));
+    }
+
+    // one layer, each shade gives the color it should at the center: a
+    // square of points on z = 0, normals up, a field 0..1 along x
+    #[test]
+    fn shades_on_llvmpipe() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let points: Vec<[f32; 3]> = (0..200_u16)
+            .flat_map(|row| (0..200_u16).map(move |col| [f32::from(col) / 200.0 - 0.5, f32::from(row) / 200.0 - 0.5, 0.0]))
+            .collect();
+        let n = points.len();
+        let field = points.iter().map(|p| p[0] + 0.5).collect();
+        let input = Input::Points(PointsIn {
+            points,
+            colors: Some(vec![[0.0, 1.0, 0.0]; n]),
+            normals: Some(vec![[0.0, 0.0, 1.0]; n]),
+            fields: vec![field],
+        });
+        // the scale red, yellow, green, cyan, blue: not the ramp's red to blue
+        let scale = [[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]];
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], scale).unwrap();
+        let center = |shade, tint| {
+            let style = Style {
+                shade,
+                tint,
+                ..Style::default()
+            };
+            let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style]);
+            let i = (32 * 64 + 32) * 4;
+            [img[i], img[i + 1], img[i + 2]].map(i32::from)
+        };
+        let [r, g, b] = center(Shade::Tint, [1.0, 0.0, 0.0]);
+        assert!(r > 180 && g < 30 && b < 30, "tint: {r} {g} {b}");
+        let [r, g, b] = center(Shade::Rgb, [1.0, 0.0, 0.0]);
+        assert!(g > 180 && r < 30 && b < 30, "rgb: {r} {g} {b}");
+        // (0.5, 0.5, 1.0), darkened a little by the eye-dome lighting
+        let [r, g, b] = center(Shade::Normals, [0.0; 3]);
+        assert!(b > 180 && (r - g).abs() < 8 && (b - 2 * r).abs() < 16, "normals: {r} {g} {b}");
+        // halfway along x: the scale's middle stop, green
+        for shade in [Shade::Field(0), Shade::Axis(0)] {
+            let [r, g, b] = center(shade, [0.0; 3]);
+            assert!(g > 180 && r < 40 && b < 40, "{shade:?}: {r} {g} {b}");
+        }
+        // all at z = 0: the height ramp's low end, red
+        let [r, g, b] = center(Shade::Height, [0.0; 3]);
+        assert!(r > 180 && g < 30 && b < 30, "height: {r} {g} {b}");
+    }
+
+    /// `scene` through `cam` at `size` px, background `bg`, RGBA top row first.
+    fn draw(ctx: &Context, scene: &Scene, cam: &three_d::Camera, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
+        let color = Texture2D::new_empty::<[u8; 4]>(
+            ctx,
+            size,
+            size,
+            Interpolation::Nearest,
+            Interpolation::Nearest,
+            None,
+            Wrapping::ClampToEdge,
+            Wrapping::ClampToEdge,
+        );
+        let depth = DepthTexture2D::new::<f32>(ctx, size, size, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
+        let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
+        let [r, g, b] = bg;
+        target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
+        scene.render(&target, cam, styles);
+        target.read_color::<[u8; 4]>().into_iter().flatten().collect()
+    }
+
+    // a sparse sphere: the far side, seen through gaps in the near one,
+    // keeps at least half its color; no black specks
+    #[test]
+    fn edl_darkens_by_half_at_most() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        // points spread over a sphere on a golden-angle spiral
+        let n = 1500_u16;
+        let points: Vec<[f32; 3]> = (0..n)
+            .map(|i| {
+                let z = 1.0 - 2.0 * (f32::from(i) + 0.5) / f32::from(n);
+                let (r, a) = ((1.0 - z * z).sqrt(), f32::from(i) * 2.399_963);
+                [r * a.cos(), r * a.sin(), z]
+            })
+            .collect();
+        let input = Input::Points(PointsIn {
+            points,
+            colors: None,
+            normals: None,
+            fields: vec![],
+        });
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let style = Style {
+            shade: Shade::Tint,
+            tint: [1.0, 0.0, 0.0],
+            size: 4.0,
+            ..Style::default()
+        };
+        // on blue: a pixel with no blue left is all points
+        let img = offscreen(&ctx, &scene, 128, [0.0, 0.0, 1.0], &[style]);
+        let (pixels, _) = img.as_chunks::<4>();
+        let covered: Vec<u8> = pixels.iter().filter(|p| p[2] < 10).map(|p| p[0]).collect();
+        assert!(covered.len() > 200, "{} covered pixels", covered.len());
+        let darkest = covered.iter().min().copied().unwrap_or(0);
+        assert!(darkest >= 120, "a point darkened to red {darkest}");
+    }
+
+    // eye-dome lighting outlines points in orthographic as in perspective:
+    // a sparse grid of white points on blue, each point darkened at its edges
+    #[test]
+    fn edl_in_ortho() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let points: Vec<[f32; 3]> = (0..40_u16)
+            .flat_map(|row| (0..40_u16).map(move |col| [f32::from(col) / 40.0 - 0.5, f32::from(row) / 40.0 - 0.5, 0.0]))
+            .collect();
+        let input = Input::Points(PointsIn {
+            points,
+            colors: None,
+            normals: None,
+            fields: vec![],
+        });
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let style = Style {
+            shade: Shade::Tint,
+            tint: [1.0; 3],
+            size: 3.0,
+            ..Style::default()
+        };
+        // how dark the points' pixels went, all told: not the background's
+        let darkness = |img: &[u8]| -> u64 {
+            let (px, _) = img.as_chunks::<4>();
+            px.iter().filter(|p| p[2] < 200 || p[0] > 60).map(|p| u64::from(255 - p[0])).sum()
+        };
+        let mut cam = scene.camera(Viewport::new_at_origo(256, 256));
+        let persp = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
+        let (near, far) = (cam.z_near(), cam.z_far());
+        cam.set_orthographic_projection(2.0 * (crate::FOV.to_radians() / 2.0).tan(), near, far);
+        let ortho = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
+        assert!(persp > 1000, "perspective outlines nothing: {persp}");
+        assert!(ortho * 2 > persp, "ortho outlines {ortho}, perspective {persp}");
+    }
+
+    // a field's NaN and infinite values show as its low end, not as
+    // whatever the shader makes of clamp(NaN)
+    #[test]
+    fn non_finite_field_is_the_ramp_start() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let points: Vec<[f32; 3]> = (0..100_u16)
+            .flat_map(|row| (0..100_u16).map(move |col| [f32::from(col) / 100.0 - 0.5, f32::from(row) / 100.0 - 0.5, 0.0]))
+            .collect();
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let mut field: Vec<f32> = (0..points.len()).map(|k| odd[k % 3]).collect();
+        // the range is 0..1 from the two finite values, far from the center
+        (field[0], field[points.len() - 1]) = (0.0, 1.0);
+        let input = Input::Points(PointsIn {
+            points,
+            colors: None,
+            normals: None,
+            fields: vec![field],
+        });
+        let scale = [[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]];
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], scale).unwrap();
+        let style = Style {
+            shade: Shade::Field(0),
+            ..Style::default()
+        };
+        let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style]);
+        for (col, row) in [(32, 32), (31, 32), (32, 31), (20, 40)] {
+            let at = (row * 64 + col) * 4;
+            let [red, green, blue] = [img[at], img[at + 1], img[at + 2]].map(i32::from);
+            assert!(red > 150 && green < 30 && blue < 30, "({col}, {row}): {red} {green} {blue}");
+        }
+    }
+
+    // a NaN or infinite normal (PCL's, where it couldn't estimate one) shows
+    // as the zero normal, mid-grey, not as whatever the shader makes of NaN
+    #[test]
+    fn non_finite_normal_is_the_zero_normal() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let points: Vec<[f32; 3]> = (0..100_u16)
+            .flat_map(|row| (0..100_u16).map(move |col| [f32::from(col) / 100.0 - 0.5, f32::from(row) / 100.0 - 0.5, 0.0]))
+            .collect();
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let draw = |normals: Vec<[f32; 3]>| {
+            let input = Input::Points(PointsIn {
+                points: points.clone(),
+                colors: None,
+                normals: Some(normals),
+                fields: vec![],
+            });
+            let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+            let style = Style {
+                shade: Shade::Normals,
+                ..Style::default()
+            };
+            offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style])
+        };
+        let odd = draw((0..points.len()).map(|k| [odd[k % 3], 0.0, odd[(k + 1) % 3]]).collect());
+        let zero = draw(vec![[0.0; 3]; points.len()]);
+        assert!(odd == zero, "non-finite normals drawn unlike the zero normal");
     }
 }
 

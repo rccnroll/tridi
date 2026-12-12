@@ -6,7 +6,7 @@
 use glutin::api::egl::device::Device;
 #[cfg(feature = "thumbnail")]
 use std::sync::Once;
-use std::{env, fmt::Write, fs, path::PathBuf, process};
+use std::{env, fs, path::PathBuf, process};
 
 #[cfg(feature = "thumbnail")]
 use crate::quiet_stderr;
@@ -21,17 +21,6 @@ pub fn tmp(name: &str, data: &[u8]) -> PathBuf {
     let p = dir.join(name);
     fs::write(&p, data).unwrap();
     p
-}
-
-pub fn ascii_pcd(pts: &[[f32; 3]]) -> Vec<u8> {
-    let mut s = format!(
-        "# .PCD v0.7\nVERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH {n}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS {n}\nDATA ascii\n",
-        n = pts.len()
-    );
-    for p in pts {
-        writeln!(s, "{} {} {}", p[0], p[1], p[2]).expect("writing to a String can't fail");
-    }
-    s.into_bytes()
 }
 
 pub fn close(a: [f32; 3], b: [f32; 3]) -> bool {

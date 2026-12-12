@@ -50,8 +50,8 @@ tridi scan.pcd part.step             # open files together
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/media/files.gif" alt="Four tiles turned off and on with the keys 1 to 4"><br>
-      <b>Many files at once.</b> One color each and a legend; <code>1</code>–<code>9</code> turn a file off and on.
+      <img src="docs/media/files.gif" alt="Four tiles, one color each: A turns them all off and on, C colors them by X, Y and Z and back"><br>
+      <b>Many files at once.</b> One color each and a legend; a click on a row turns a file off and on, C colors them by X, Y, Z or a field.
     </td>
     <td width="50%" valign="top">
       <img src="docs/media/legend.gif" alt="The wheel on a legend row changes one tile's point size, clicks on the rows turn tiles off and on"><br>
@@ -247,21 +247,51 @@ and keys.
 <details>
 <summary>All the keys</summary>
 
+Mouse:
+
+| Mouse | Does |
+|---|---|
+| left drag / right or middle drag (or Shift + left drag) / wheel | orbit / pan / zoom |
+| Shift + wheel | field of view |
+| Alt + wheel | point size |
+| double click on a point or a surface / on the background | orbit around it from now on / reset the view |
+| Shift + click / Shift + right click | pick a point (on a mesh, of its surface: index `#-`) / take the last pick off |
+| a click on a legend row / on its swatch | turn that file off and on / pick its color |
+| the wheel on a legend row | that file's point size |
+| a right click on a legend row | that file back to the all-files settings |
+
+Keys (the number row: no keypad needed):
+
 | Key | Does |
 |---|---|
-| left drag / right or middle drag / wheel | orbit / pan / zoom |
-| `R` | reset the view |
-| `+` `-` | point size (the wheel on a legend row: one file's; a right click puts it back) |
-| `1`–`9`, a click on a legend row | turn the N-th file off and on |
+| `1` `3` `7` `9` | front, right, top, isometric view |
+| `O` | orthographic or perspective |
+| `H` `J` `K` `L` | orbit a step left, down, up, right (with Shift: pan) |
+| `[` `]` | field of view |
+| `R` | reset the view and the field of view (orthographic stays) |
+| `+` `-` | point size |
+| `C` | next color mode among the file's: auto, RGB, tint, normals, X, Y, Z, then each numeric field (intensity, …) |
+| `W` `S` `B` | meshes: wireframe, flat or smooth, back faces |
+| `N` | normals as lines (clouds with normals, meshes); the ones facing away in orange |
+| `X` / `G` | axis triad / ground grid |
 | `A` | all files off and on |
 | `I` | hide the legend |
-| Shift + click / Shift + right click | pick a point / take the last pick off |
 | `P` | show or hide the picks |
-| `Ctrl+C`, a click on a pick | copy the picks (a right click takes one off) |
 | `Delete` | take every pick off |
-| `H` or `?` | show the keys |
-| `Q` or `Esc` | quit |
+| `Ctrl+C` | over the picks panel the picks, anywhere else the view, as one line |
+| `Ctrl+V` | paste a view copied with `Ctrl+C` |
+| `F12` | screenshot of the scene: `tridi-YYYYMMDD-HHMMSS.png` in the current directory (`$XDG_PICTURES_DIR` or home if that is `/`), its path on stdout |
+| `F11` or `Alt+Enter` | full screen |
+| `?` or `F1` | show the keys |
+| `Q` or `Esc` | quit (`Esc` closes the color picker first) |
+
+`+` `-`, Alt + wheel, `C`, `W`, `S`, `B` and `N` act on the file whose
+legend row is under the mouse, or on all files anywhere else. A click on a
+pick in the panel copies it, a right click takes it off.
 </details>
+
+A dim line bottom left says what differs from the start: orthographic, the
+field of view, the point size, an orbit around a point, the grid's step.
 
 One file is colored by height (Z); several files get one color each. A
 file's own colors always win, and meshes keep their materials. glTF opens
