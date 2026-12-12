@@ -6,8 +6,9 @@ thumbnails are in [tridi-cli](https://github.com/rccnroll/tridi).
 
     tridi::show(["scan.pcd", "part.step"])?;
 
-`show()` blocks until the window is closed. To show clouds a program computed,
-or to set the theme, use `Viewer`:
+`show()` blocks until the window is closed; the window follows the desktop's
+light or dark. To show clouds a program computed, or to force a theme, use
+`Viewer`:
 
     let helix: Vec<[f32; 3]> = (0..2000_u16)
         .map(|i| {

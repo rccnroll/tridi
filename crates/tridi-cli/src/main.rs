@@ -2,7 +2,7 @@
 //! meshes (glb, gltf, obj, stl, off, ply with faces, step/stp).
 //!
 //!     tridi [--theme T] FILE [FILE ...]        window
-//!     tridi thumb [--theme T] IN OUT SIZE      PNG thumbnail, no window (for the file manager)
+//!     tridi thumb IN OUT SIZE                  PNG thumbnail, no window (for the file manager)
 //!     tridi theme [auto|light|dark]            show or switch the viewer's theme
 //!     tridi clear-thumbnails [DIR ...]         drop cached thumbnails of our formats
 //!
