@@ -30,6 +30,9 @@ const PANEL_ALPHA: f32 = 0.75;
 /// How much a swatch's click area outgrows it on each side, logical pixels.
 const SWATCH_SLACK: f32 = 2.0;
 
+/// The gap between the keys' hint and the status line, logical pixels.
+const STATUS_GAP: f32 = 24.0;
+
 /// The color picker's gap from the legend's rows, past the legend's frame.
 const PICKER_GAP: f32 = 20.0;
 
@@ -177,22 +180,26 @@ pub(crate) fn overlay(
     (rows, swatches)
 }
 
-/// Bottom left, dim: the status line (`status`, when there's one), and
-/// below it, without `help`, a hint that ? shows the keys.
+/// Bottom left, dim, on one row that never wraps: without `help`, a hint
+/// that ? shows the keys; then the status line (`status`, when there's one).
 pub(crate) fn hint(ui: &egui::Ui, files: &[File], help: bool, status: &str) {
     let loading = files
         .iter()
         .any(|f| matches!(f.state, State::Loading | State::Shown { loading: true, .. }));
+    let dim = |ui: &mut egui::Ui, t: &str| ui.add(egui::Label::new(egui::RichText::new(t).weak()).extend());
     egui::Area::new(egui::Id::new("hint"))
         .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -12.0])
         .interactable(false)
         .show(ui.ctx(), |ui| {
-            if !status.is_empty() {
-                ui.weak(status);
-            }
-            if !help {
-                ui.weak(if loading { "loading…   ?  keys" } else { "?  keys" });
-            }
+            ui.horizontal(|ui| {
+                if !help {
+                    dim(ui, if loading { "loading…   ?  keys" } else { "?  keys" });
+                    ui.add_space(STATUS_GAP);
+                }
+                if !status.is_empty() {
+                    dim(ui, status);
+                }
+            });
         });
 }
 
@@ -495,6 +502,7 @@ fn unbyte(b: u8) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display::STEP_MAX;
 
     // the help in two columns, split at a group's name, neither much taller
     #[test]
@@ -520,6 +528,29 @@ mod tests {
             status_line(true, 50.0, 2, true, Some(20.0)),
             "orthographic · fov 50° · points 3.1 px · orbit around a point · grid 20"
         );
+    }
+
+    // all five parts, on an 800 px window: one row with the hint, never wrapped
+    #[test]
+    fn status_line_is_one_row_with_the_hint() {
+        let ctx = egui::Context::default();
+        let status = status_line(true, 60.0, STEP_MAX, true, Some(20.0));
+        let mut row = 0.0;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                ..egui::RawInput::default()
+            };
+            // the frame's output, the shapes to draw, is no matter here
+            drop(ctx.run_ui(input, |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                row = ui.fonts_mut(|f| f.row_height(&font));
+                hint(ui, &[], false, &status);
+            }));
+        }
+        let r = ctx.memory(|m| m.area_rect(egui::Id::new("hint"))).unwrap();
+        assert!(r.height() < 1.5 * row, "wrapped: {} px high, a row is {row}", r.height());
+        assert!(r.width() > 400.0 && r.max.x <= 800.0, "{r:?}");
     }
 
     #[test]
