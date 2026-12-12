@@ -32,8 +32,8 @@ use winit::{
 use super::{
     Shown, ViewError, ViewResult, Viewer,
     camera::{
-        FOV_STEP, View, apply_view, depth_at, is_double, orbit_around, orbit_step, pan_step, parse_view, set_ortho, step_fov, unproject,
-        view_dir, view_text,
+        View, apply_view, depth_at, is_double, orbit_around, orbit_step, pan_step, parse_view, set_ortho, step_fov, unproject, view_dir,
+        view_text,
     },
     load::{File, Generation, Loaded, Ready, Source, State, load_all},
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate, pans},
@@ -142,6 +142,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         button: None,
         mods: Modifiers::default(),
         size_wheel: (None, 0.0),
+        fov_wheel: 0.0,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let ran = with_event_loop(|events| {
@@ -265,6 +266,8 @@ struct App {
     /// file it was on (None: all files): a touchpad's small turns add up to
     /// a step
     size_wheel: (Option<usize>, f32),
+    /// the field of view's wheel turned short of a notch, in notches
+    fov_wheel: f32,
 }
 
 impl App {
@@ -415,8 +418,8 @@ impl App {
                 }
                 self.moved = true;
             }
-            "[" => self.zoom_fov(-FOV_STEP),
-            "]" => self.zoom_fov(FOV_STEP),
+            "[" => self.zoom_fov(-1),
+            "]" => self.zoom_fov(1),
             "+" | "=" => self.resize(1),
             "-" => self.resize(-1),
             "escape" if close_picker(&mut self.picker) => {}
@@ -510,9 +513,9 @@ impl App {
         }
     }
 
-    /// The field of view `by` degrees wider, within bounds, the view kept.
-    fn zoom_fov(&mut self, by: f32) {
-        self.fov = step_fov(self.fov, by);
+    /// The field of view `steps` of `FOV_STEP` wider, within bounds, the view kept.
+    fn zoom_fov(&mut self, steps: i32) {
+        self.fov = step_fov(self.fov, steps);
         if let Some(gl) = self.gl.as_mut() {
             set_ortho(&mut gl.cam, self.ortho, self.fov);
         }
@@ -1171,7 +1174,8 @@ impl ApplicationHandler<Loaded> for App {
                 }
                 // Shift + wheel: the field of view, up narrows it as a zoom in
                 if self.mods.shift {
-                    self.zoom_fov(-FOV_STEP * wheel_either(delta, dpr) / WHEEL_NOTCH);
+                    let steps = notches(&mut self.fov_wheel, -wheel_either(delta, dpr));
+                    self.zoom_fov(steps);
                     return self.request_redraw();
                 }
                 events.push(Event::MouseWheel {
@@ -1605,7 +1609,7 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LIGHT, Shade, display::POINT_STEP};
+    use crate::{LIGHT, Shade, display::POINT_STEP, viewer::camera::FOV_STEP};
 
     // F12's file: in the current directory, or the pictures' from `/`
     #[test]
@@ -1837,6 +1841,24 @@ mod tests {
         let mut spoilt = f32::NAN;
         assert_eq!(notches(&mut spoilt, WHEEL_NOTCH), 1);
         assert_eq!(spoilt, 0.0);
+    }
+
+    // Shift + wheel: a notch is a whole step of the field of view, a
+    // touchpad's small turns adding up to one
+    #[test]
+    #[expect(clippy::float_cmp_const, reason = "a step must land on the grid exactly")]
+    fn fov_wheel_in_whole_steps() {
+        let (mut fov, mut pending) = (FOV, 0.0);
+        let mut turn = |fov: f32, d: f32| step_fov(fov, notches(&mut pending, d));
+        fov = turn(fov, WHEEL_NOTCH);
+        fov = turn(fov, -WHEEL_NOTCH);
+        assert_eq!(fov, FOV);
+        for _ in 0..3 {
+            fov = turn(fov, WHEEL_NOTCH / 3.0 + 0.01);
+        }
+        assert_eq!(fov, FOV + FOV_STEP);
+        fov = turn(fov, f32::NAN);
+        assert_eq!(fov, FOV + FOV_STEP);
     }
 
     // a turn short of a notch on one row isn't owed to another, nor to all files

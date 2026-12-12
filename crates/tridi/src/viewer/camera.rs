@@ -76,9 +76,13 @@ pub(crate) fn set_ortho(cam: &mut Camera, on: bool, fov: f32) {
     }
 }
 
-/// The field of view `by` degrees wider (narrower if negative), within bounds.
-pub(crate) fn step_fov(fov: f32, by: f32) -> f32 {
-    (fov + by).clamp(FOV_MIN, FOV_MAX)
+/// The field of view `steps` of `FOV_STEP` wider (narrower if negative),
+/// from the step nearest `fov`: on the 5° grid, within bounds, so it always
+/// comes back to 45.
+pub(crate) fn step_fov(fov: f32, steps: i32) -> f32 {
+    // the whole range is 16 steps: more is as many
+    let steps = i16::try_from(steps.clamp(-100, 100)).unwrap_or(0);
+    (((fov / FOV_STEP).round() + f32::from(steps)) * FOV_STEP).clamp(FOV_MIN, FOV_MAX)
 }
 
 // }}}
@@ -275,7 +279,7 @@ pub(crate) fn parse_view(s: &str) -> Option<ViewSpec> {
 /// the new eye, as the framing does.
 pub(crate) fn apply_view(cam: &mut Camera, view: ViewSpec, radius: f32) -> f32 {
     let (eye, target, up, fov, ortho) = view;
-    let fov = step_fov(fov, 0.0);
+    let fov = fov.clamp(FOV_MIN, FOV_MAX);
     let (near, far) = (cam.z_near(), cam.z_far().max(eye.distance(target) + radius * 20.0));
     cam.set_perspective_projection(degrees(fov), near, far);
     cam.set_view(eye, target, up);
@@ -358,15 +362,17 @@ mod tests {
         assert!(matches!(c.projection_type(), ProjectionType::Orthographic { .. }), "still ortho");
     }
 
+    // whole steps on the 5° grid, within bounds: back to 45 exactly
     #[test]
     fn fov_bounded() {
-        assert!((step_fov(88.0, 5.0) - 90.0).abs() < f32::EPSILON, "{}", step_fov(88.0, 5.0));
-        assert!((step_fov(12.0, -5.0) - 10.0).abs() < f32::EPSILON, "{}", step_fov(12.0, -5.0));
-        assert!(
-            (step_fov(45.0, FOV_STEP) - 50.0).abs() < f32::EPSILON,
-            "{}",
-            step_fov(45.0, FOV_STEP)
-        );
+        assert_eq!(step_fov(88.0, 1), 90.0);
+        assert_eq!(step_fov(12.0, -1), 10.0);
+        assert_eq!(step_fov(45.0, 1), 50.0);
+        assert_eq!(step_fov(step_fov(45.0, 1), -1), 45.0);
+        // off the grid (a pasted view): the next step lands back on it
+        assert_eq!(step_fov(46.3, -1), 40.0);
+        assert_eq!(step_fov(46.3, 0), 45.0);
+        assert_eq!((step_fov(45.0, 40), step_fov(45.0, -40)), (FOV_MAX, FOV_MIN));
     }
 
     #[test]
