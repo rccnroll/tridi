@@ -2,8 +2,8 @@
 // 12). KIO 5 doesn't read freedesktop .thumbnailer files (bugs.kde.org
 // 402721); KIO 6.6 and later do, so on KDE 6 share/thumbnailers/ is enough
 // and this plugin exists for KF5 only. It runs what that entry runs, `tridi
-// thumb IN OUT SIZE`, and hands KIO the PNG. tridi reads the saved theme
-// itself: KIO's thumbnail worker runs outside any sandbox.
+// thumb IN OUT SIZE`, and hands KIO the PNG. The thumbnail has no theme: it is
+// transparent, the same on any desktop.
 
 #include <KIO/ThumbnailCreator>
 #include <KPluginFactory>

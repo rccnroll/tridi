@@ -6,15 +6,14 @@
 //!
 //! The rules go first in `[plugin] prepend_previewers`, ahead of the user's
 //! own; ours are told apart by their `run`, which starts with `tridi`, and
-//! replaced on every install, so a theme switch or a new extension needs no
-//! cleanup. Everything else in the file is kept as written.
+//! replaced on every install, so a new extension (or an old rule that carried
+//! a theme) needs no cleanup. Everything else in the file is kept as written.
 
 // ========================================== Imports ========================================== {{{
 
 use eyre::{OptionExt, WrapErr};
 use std::{fs, io, path::Path};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
-use tridi::Theme;
 
 use crate::desktop::write;
 
@@ -32,9 +31,9 @@ const RUN: &str = "tridi";
 
 // ========================================== Install ========================================== {{{
 
-/// Writes the plugin and our rules for `exts` into yazi's config `dir`, for
-/// `theme`; files already up to date aren't touched.
-pub fn install(dir: &Path, theme: &Theme, exts: &[&str]) -> eyre::Result<()> {
+/// Writes the plugin and our rules for `exts` into yazi's config `dir`;
+/// files already up to date aren't touched.
+pub fn install(dir: &Path, exts: &[&str]) -> eyre::Result<()> {
     let plugin = dir.join("plugins/tridi.yazi/main.lua");
     if fs::read_to_string(&plugin).ok().as_deref() != Some(PLUGIN) {
         write(&plugin, PLUGIN)?;
@@ -45,7 +44,7 @@ pub fn install(dir: &Path, theme: &Theme, exts: &[&str]) -> eyre::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).wrap_err_with(|| format!("cannot read {}", toml.display())),
     };
-    let new = with_rules(&old, theme, exts).wrap_err_with(|| toml.display().to_string())?;
+    let new = with_rules(&old, exts).wrap_err_with(|| toml.display().to_string())?;
     if new != old {
         write(&toml, &new)?;
     }
@@ -54,7 +53,7 @@ pub fn install(dir: &Path, theme: &Theme, exts: &[&str]) -> eyre::Result<()> {
 
 /// yazi.toml's text `old` with our rules first in `prepend_previewers`, one
 /// per extension, and no other rule of ours.
-fn with_rules(old: &str, theme: &Theme, exts: &[&str]) -> eyre::Result<String> {
+fn with_rules(old: &str, exts: &[&str]) -> eyre::Result<String> {
     let mut doc: DocumentMut = old.parse().wrap_err("not valid TOML")?;
     let plugin = doc
         .entry("plugin")
@@ -67,15 +66,10 @@ fn with_rules(old: &str, theme: &Theme, exts: &[&str]) -> eyre::Result<String> {
         .as_array_mut()
         .ok_or_eyre("plugin.prepend_previewers isn't an array")?;
     rules.retain(|r| !is_ours(r));
-    let run = if theme.name == "dark" {
-        format!("{RUN} --theme=dark")
-    } else {
-        RUN.to_owned()
-    };
     for (i, ext) in exts.iter().enumerate() {
         let mut rule = InlineTable::new();
         rule.insert("url", format!("*.{ext}").into());
-        rule.insert("run", run.as_str().into());
+        rule.insert("run", RUN.into());
         // one rule a line, as yazi's docs write them
         rules.insert_formatted(i, Value::InlineTable(rule).decorated("\n\t", ""));
     }
@@ -98,7 +92,6 @@ fn is_ours(rule: &Value) -> bool {
 mod tests {
     use super::*;
     use std::{env, process};
-    use tridi::{DARK, LIGHT};
 
     /// The `run` of each rule in `prepend_previewers`, with its url.
     fn rules(text: &str) -> Vec<(String, String)> {
@@ -117,7 +110,7 @@ mod tests {
     #[test]
     fn rules_come_first_and_keep_the_users() {
         let old = "# mine\n[mgr]\nshow_hidden = true\n\n[plugin]\nprepend_previewers = [\n\t{ url = \"*.raf\", run = \"raf\" },\n]\n";
-        let new = with_rules(old, &LIGHT, &["pcd", "step"]).unwrap();
+        let new = with_rules(old, &["pcd", "step"]).unwrap();
         assert_eq!(
             rules(&new),
             [("*.pcd", "tridi"), ("*.step", "tridi"), ("*.raf", "raf")].map(|(u, r)| (u.to_owned(), r.to_owned()))
@@ -125,22 +118,27 @@ mod tests {
         assert!(new.starts_with("# mine\n[mgr]\nshow_hidden = true\n"), "{new}");
     }
 
-    // a theme switch, or an extension gone: the old rules of ours go
+    // an extension gone: the old rules of ours go
     #[test]
     fn install_again_replaces_ours() {
-        let once = with_rules("", &LIGHT, &["pcd", "ply"]).unwrap();
-        let twice = with_rules(&once, &DARK, &["pcd"]).unwrap();
-        assert_eq!(rules(&twice), [("*.pcd".to_owned(), "tridi --theme=dark".to_owned())]);
-        assert_eq!(
-            with_rules(&twice, &DARK, &["pcd"]).unwrap(),
-            twice,
-            "nothing changes the second time"
-        );
+        let once = with_rules("", &["pcd", "ply"]).unwrap();
+        let twice = with_rules(&once, &["pcd"]).unwrap();
+        assert_eq!(rules(&twice), [("*.pcd".to_owned(), "tridi".to_owned())]);
+        assert_eq!(with_rules(&twice, &["pcd"]).unwrap(), twice, "nothing changes the second time");
+    }
+
+    // rules of an older tridi carried the theme: they become the plain ones
+    #[test]
+    fn rules_have_no_theme() {
+        let old = "[plugin]\nprepend_previewers = [\n\t{ url = \"*.pcd\", run = \"tridi --theme=dark\" },\n]\n";
+        let new = with_rules(old, &["pcd"]).unwrap();
+        assert!(!new.contains("--theme"), "{new}");
+        assert_eq!(rules(&new), [("*.pcd".to_owned(), "tridi".to_owned())]);
     }
 
     #[test]
     fn not_toml_is_an_error() {
-        let err = |text| with_rules(text, &LIGHT, &["pcd"]).unwrap_err().to_string();
+        let err = |text| with_rules(text, &["pcd"]).unwrap_err().to_string();
         assert_eq!(err("[plugin"), "not valid TOML");
         assert_eq!(err("plugin = 3"), "plugin isn't a table");
     }
@@ -148,7 +146,7 @@ mod tests {
     #[test]
     fn install_writes_the_plugin_and_the_rules() {
         let dir = env::temp_dir().join(format!("tridi-yazi-{}", process::id()));
-        install(&dir, &LIGHT, &["pcd"]).unwrap();
+        install(&dir, &["pcd"]).unwrap();
         assert_eq!(fs::read_to_string(dir.join("plugins/tridi.yazi/main.lua")).unwrap(), PLUGIN);
         let toml = fs::read_to_string(dir.join("yazi.toml")).unwrap();
         assert_eq!(rules(&toml), [("*.pcd".to_owned(), "tridi".to_owned())]);

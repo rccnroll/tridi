@@ -2,16 +2,16 @@
 -- `tridi thumb` into yazi's cache and shown as an image, as yazi's own
 -- magick previewer does. `tridi theme` writes it to
 -- ~/.config/yazi/plugins/tridi.yazi/ with the rules in yazi.toml that send
--- our extensions here; a dark theme's rules run it as `tridi --theme=dark`.
+-- our extensions here. Thumbnails are transparent and the same on any theme,
+-- so there is one cache entry per file.
 -- No preloader: a STEP file can take 15 s on every core, too much to spend
 -- on files nobody looked at.
 
 local M = {}
 
--- The cache entry, one per theme: `skip` is mixed into yazi's cache name,
--- so after a switch the other theme's previews are drawn again.
 local function cache(job)
-	return ya.file_cache { file = job.file, skip = job.args.theme == "dark" and 1 or 0 }
+	-- 2: thumbnails without a theme, so 3.2's cached previews (0 light, 1 dark) are never reused
+	return ya.file_cache { file = job.file, skip = 2 }
 end
 
 function M:peek(job)
@@ -43,7 +43,7 @@ function M:preload(job)
 
 	local size = math.min(rt.preview.max_width, rt.preview.max_height)
 	local output, err = Command("tridi")
-		:arg({ "thumb", "--theme", job.args.theme or "light" })
+		:arg("thumb")
 		:arg({ tostring(job.file.path), tostring(out), tostring(size) })
 		:stderr(Command.PIPED)
 		:output()

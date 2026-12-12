@@ -2,12 +2,13 @@
 //! meshes (glb, gltf, obj, stl, off, ply with faces, step/stp).
 //!
 //!     tridi [--theme T] FILE [FILE ...]        window
-//!     tridi thumb [--theme T] IN OUT SIZE      PNG thumbnail, no window (for the file manager)
-//!     tridi theme [light|dark]                 show or switch the theme (viewer and thumbnails)
+//!     tridi thumb IN OUT SIZE                  PNG thumbnail, no window (for the file manager)
+//!     tridi theme [auto|light|dark]            show or switch the viewer's theme
 //!     tridi clear-thumbnails [DIR ...]         drop cached thumbnails of our formats
 //!
 //! T is `light` or `dark`, both Nord. The viewer uses the one `tridi theme`
-//! saved (light if none); thumbnails get theirs from the thumbnailer entry.
+//! saved; `auto`, the default, follows the desktop's light or dark setting.
+//! Thumbnails are transparent and have no theme: `thumb` ignores `--theme`.
 //!
 //! In the window: left drag orbits, right or middle drag (or shift + left)
 //! pans, the wheel zooms; R resets the view and the field of view, 1 3 7 9
@@ -38,6 +39,7 @@
 
 mod desktop;
 mod dolphin;
+mod migrate;
 mod thumb;
 mod yazi;
 
@@ -69,7 +71,7 @@ Examples:
   tridi scan.pcd                   open a point cloud
   tridi a.pcd b.pcd part.step      open several files, one color each
   tridi --theme dark model.glb     dark theme for this run only
-  tridi theme dark                 switch viewer and thumbnails to dark";
+  tridi theme dark                 keep the viewer dark (the default is auto: the desktop's)";
 
 const FORMATS: &str = "\
 Formats:
@@ -85,7 +87,7 @@ Environment:
 
 Files:
   ~/.config/tridi/theme
-      the theme `tridi theme` saved
+      the theme `tridi theme` saved (auto: the desktop's)
   ~/.local/share/thumbnailers/tridi.thumbnailer
       our thumbnailer entry, which wins over f3d's
 
@@ -109,7 +111,7 @@ struct Cli {
     /// Files to open together in one window
     #[arg(value_name = "FILE")]
     files: Vec<String>,
-    /// Theme for this run, instead of the one `tridi theme` saved
+    /// Theme for this run, instead of the one `tridi theme` saved (`thumb` ignores it)
     #[arg(long, global = true, value_name = "THEME", value_parser = ["light", "dark"])]
     theme: Option<String>,
     #[command(subcommand)]
@@ -130,10 +132,10 @@ enum Cmd {
         #[arg(value_name = "SIZE", value_parser = clap::value_parser!(u32).range(1..=4096))]
         size: u32,
     },
-    /// Show the theme, or switch viewer and thumbnails to another one
+    /// Show the viewer's theme, or switch it: auto follows the desktop
     Theme {
         /// The theme to switch to; without it, prints the current one
-        #[arg(value_parser = ["light", "dark"])]
+        #[arg(value_parser = ["auto", "light", "dark"])]
         name: Option<String>,
     },
     /// Drop the cached thumbnails of our formats (default ~/.cache/thumbnails)
@@ -154,13 +156,15 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging();
     let mut out = io::stdout();
-    let t = cli.theme.as_deref().and_then(Theme::by_name);
     let r = match cli.cmd {
         Some(Cmd::Generate { dir }) => generate(&dir),
-        // the saved theme where it can be read (KDE's plugin, yazi); Nautilus's
-        // sandbox hides it, so its entry says `--theme dark`, and light is the rest
-        Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size, t.unwrap_or_else(desktop::current)),
-        Some(Cmd::Theme { name }) => desktop::command(name.as_deref(), &mut out),
+        // transparent, the same on any theme: an old entry's or yazi rule's
+        // `--theme` still parses (it's global) and goes unused
+        Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size),
+        Some(Cmd::Theme { name }) => {
+            migrate::once(&mut io::stderr());
+            desktop::command(name.as_deref(), &mut out)
+        }
         Some(Cmd::ClearThumbnails { dirs }) => {
             let home = env::var_os("HOME").map(|h| Path::new(&h).join(".cache/thumbnails"));
             let dirs = if dirs.is_empty() { home.into_iter().collect() } else { dirs };
@@ -173,15 +177,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         None => {
+            migrate::once(&mut io::stderr());
             desktop::refresh();
             // each file that failed was logged by the viewer
-            tridi::Viewer::new()
-                .files(&cli.files)
-                .theme(t.unwrap_or_else(desktop::current))
-                .output(Box::new(io::stdout()))
-                .show()
-                .map(|_shown| ())
-                .map_err(eyre::Report::new)
+            let mut viewer = tridi::Viewer::new().files(&cli.files).output(Box::new(io::stdout()));
+            // none: the viewer follows the desktop
+            if let Some(t) = cli.theme.as_deref().and_then(Theme::by_name).or_else(desktop::current) {
+                viewer = viewer.theme(t);
+            }
+            viewer.show().map(|_shown| ()).map_err(eyre::Report::new)
         }
     };
     match r {
@@ -243,6 +247,27 @@ fn generate(dir: &Path) -> eyre::Result<()> {
 mod tests {
     use super::*;
     use std::process;
+
+    // old Nautilus entries and yazi rules still pass a theme to `thumb`
+    #[test]
+    fn thumb_accepts_old_theme_flag() {
+        for a in [
+            &["tridi", "thumb", "--theme", "dark", "a.pcd", "b.png", "64"][..],
+            &["tridi", "thumb", "--theme=dark", "a.pcd", "b.png", "64"],
+        ] {
+            let cli = Cli::try_parse_from(a);
+            assert!(
+                matches!(
+                    cli,
+                    Ok(Cli {
+                        cmd: Some(Cmd::Thumb { size: 64, .. }),
+                        ..
+                    })
+                ),
+                "{a:?}"
+            );
+        }
+    }
 
     #[test]
     fn command_line() {

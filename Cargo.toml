@@ -33,6 +33,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
 # the picks copied to the clipboard (Wayland through data-control, else X11)
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+# the desktop's light/dark from the freedesktop portal (tridi's scheme.rs); no tokio, `block_on` drives it
+zbus = { version = "6.6", default-features = false, features = ["default-rt", "proxy"] }
+futures-lite = { version = "2", default-features = false, features = ["std"] }
 cc = "1.2"
 # OpenCASCADE's source, for a STEP helper built without the system's (its version is OpenCASCADE's)
 occt-sys = "=7.8.1"

@@ -11,10 +11,11 @@ use crate::render::{Scene, Style, px_f32};
 // ========================================= Offscreen ========================================= {{{
 
 /// Renders `scene` to a size×size RGBA image, top row first, layer i with
-/// `styles[i]` but for the point size, which is the thumbnail's. Drawn at
-/// twice the size and averaged down 2×2: anti-aliasing for points too,
-/// which MSAA doesn't smooth.
-pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
+/// `styles[i]` but for the point size, which is the thumbnail's. On `bg`,
+/// opaque; without one, alpha 0 where nothing is drawn, straight alpha as
+/// PNG wants. Drawn at twice the size and averaged down 2×2: anti-aliasing
+/// for points too, which MSAA doesn't smooth.
+pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: Option<[f32; 3]>, styles: &[Style]) -> Vec<u8> {
     let big = size.saturating_mul(2);
     let color = Texture2D::new_empty::<[u8; 4]>(
         ctx,
@@ -29,28 +30,57 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: [f32; 3], styles: 
     let depth = DepthTexture2D::new::<f32>(ctx, big, big, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
     let cam = scene.camera(Viewport::new_at_origo(big, big));
     let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
-    let [r, g, b] = bg;
-    target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
+    let [r, g, b, a] = bg.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
+    target.clear(ClearState::color_and_depth(r, g, b, a, 1.0));
     // points 2 px wide in the final image: at 1 px sparse scans show the gaps
     // between points, and eye-dome lighting outlines each one
     let psize = (px_f32(big) / 128.0).max(2.0);
-    let styles: Vec<Style> = styles.iter().map(|s| Style { size: psize, ..*s }).collect();
+    let solid = bg.is_none();
+    let styles: Vec<Style> = styles.iter().map(|s| Style { size: psize, solid, ..*s }).collect();
     scene.render(&target, &cam, &styles);
     // three-d's read_color already returns the top row first: no flip
-    let pixels = target.read_color::<[u8; 4]>();
+    let mut pixels = target.read_color::<[u8; 4]>();
     let row = usize::try_from(big).unwrap_or(usize::MAX);
+    if solid {
+        // opaque wherever something was drawn, a see-through part too: its
+        // depth is there, its alpha may not be. read_depth is bottom row first
+        let depth = target.read_depth();
+        for (px, d) in pixels.chunks_exact_mut(row).zip(depth.chunks_exact(row).rev()) {
+            for (p, &d) in px.iter_mut().zip(d) {
+                if d < 1.0 {
+                    p[3] = u8::MAX;
+                }
+            }
+        }
+    }
     let mut out = Vec::with_capacity(pixels.len());
     for rows in pixels.chunks_exact(row.saturating_mul(2)) {
         let (top, bottom) = rows.split_at(row);
         for (&[p0, p1], &[p2, p3]) in top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0) {
-            for (((c0, c1), c2), c3) in p0.into_iter().zip(p1).zip(p2).zip(p3) {
-                // the mean of four bytes, rounded: it fits a byte
-                let sum = u16::from(c0) + u16::from(c1) + u16::from(c2) + u16::from(c3);
-                out.push(u8::try_from((sum + 2) >> 2).unwrap_or(u8::MAX));
-            }
+            out.extend(mean_2x2([p0, p1, p2, p3]));
         }
     }
     out
+}
+
+/// The mean of four RGBA pixels, each color weighted by its alpha: a pixel
+/// half covered keeps the object's color at half alpha, not a color mixed
+/// with the transparent black around it. All opaque, the plain mean.
+fn mean_2x2(quad: [[u8; 4]; 4]) -> [u8; 4] {
+    let (mut weighted, mut alpha) = ([0_u32; 3], 0_u32);
+    for &[r, g, b, a] in &quad {
+        for (w, c) in weighted.iter_mut().zip([r, g, b]) {
+            *w += u32::from(c) * u32::from(a);
+        }
+        alpha += u32::from(a);
+    }
+    // rounded, and at most 255: a weighted mean of bytes; nothing drawn, black
+    let [r, g, b] = weighted.map(|w| {
+        (w + (alpha >> 1))
+            .checked_div(alpha)
+            .map_or(0, |c| u8::try_from(c).unwrap_or(u8::MAX))
+    });
+    [r, g, b, u8::try_from((alpha + 2) >> 2).unwrap_or(u8::MAX)]
 }
 
 // }}}
@@ -65,6 +95,126 @@ mod tests {
         test_support::llvmpipe,
     };
     use three_d::Vec3;
+
+    /// A red disc of points facing up, as the scene's camera frames it.
+    fn red_disc(ctx: &Context) -> (Scene, Style) {
+        let points: Vec<[f32; 3]> = (0..200_u16)
+            .flat_map(|row| (0..200_u16).map(move |col| [f32::from(col) / 200.0 - 0.5, f32::from(row) / 200.0 - 0.5, 0.0]))
+            .filter(|[x, y, _]| x * x + y * y < 0.25)
+            .collect();
+        let input = Input::Points(PointsIn {
+            points,
+            colors: None,
+            normals: None,
+            fields: vec![],
+        });
+        let scene = Scene::new(ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let style = Style {
+            shade: Shade::Tint,
+            tint: [1.0, 0.0, 0.0],
+            ..Style::default()
+        };
+        (scene, style)
+    }
+
+    // no background: alpha 0 where nothing is drawn, the object opaque
+    #[test]
+    fn transparent_background() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let (scene, style) = red_disc(&ctx);
+        let img = offscreen(&ctx, &scene, 64, None, &[style]);
+        let (px, _) = img.as_chunks::<4>();
+        for (col, row) in [(0, 0), (63, 0), (0, 63), (63, 63)] {
+            assert_eq!(px[row * 64 + col][3], 0, "corner ({col}, {row}): {:?}", px[row * 64 + col]);
+        }
+        let center = px[32 * 64 + 32];
+        assert!(center[3] == 255 && center[0] > 150, "center: {center:?}");
+    }
+
+    // the edge pixels the 2×2 downsample half covers keep the object's
+    // color: no black halo from the transparent clear
+    #[test]
+    fn no_fringe_at_edges() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let (scene, style) = red_disc(&ctx);
+        let img = offscreen(&ctx, &scene, 64, None, &[style]);
+        let (px, _) = img.as_chunks::<4>();
+        let at = |col: usize, row: usize| px[row * 64 + col];
+        let mut edges = 0;
+        for (row, col) in (1..63).flat_map(|row| (1..63).map(move |col| (row, col))) {
+            let p = at(col, row);
+            if p[3] == 0 || p[3] == 255 {
+                continue;
+            }
+            edges += 1;
+            // eye-dome lighting shades the object unevenly: the color to
+            // match is the closest of the opaque pixels around it, and there
+            // is one. Straight
+            // alpha, as PNG wants: the color needs no un-premultiplying
+            let off = (row - 1..=row + 1)
+                .flat_map(|r| (col - 1..=col + 1).map(move |c| (c, r)))
+                .map(|(c, r)| at(c, r))
+                .filter(|q| q[3] == 255)
+                .map(|q| (0..3).map(|i| p[i].abs_diff(q[i])).max().unwrap_or(0))
+                .min();
+            assert!(
+                off.is_some_and(|off| off <= 40),
+                "edge pixel {p:?} at ({col}, {row}) is {off:?} off"
+            );
+        }
+        assert!(edges > 20, "{edges} edge pixels");
+    }
+
+    // a see-through mesh over nothing still shows: three-d blends it keeping
+    // the target's alpha, which over a transparent clear would stay 0
+    #[test]
+    fn translucent_mesh_shows() {
+        use three_d::{CpuMaterial, CpuModel, Srgba};
+        use three_d_asset::{Geometry, Positions, Primitive, TriMesh};
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let mut quad = TriMesh {
+            positions: Positions::F32(vec![
+                Vec3::new(-0.5, -0.5, 0.0),
+                Vec3::new(0.5, -0.5, 0.0),
+                Vec3::new(0.5, 0.5, 0.0),
+                Vec3::new(-0.5, 0.5, 0.0),
+            ]),
+            indices: three_d_asset::Indices::U32(vec![0, 1, 2, 0, 2, 3]),
+            ..Default::default()
+        };
+        quad.compute_normals();
+        let model = CpuModel {
+            name: String::new(),
+            geometries: vec![Primitive {
+                name: String::new(),
+                transformation: three_d::Mat4::from_scale(1.0),
+                animations: vec![],
+                geometry: Geometry::Triangles(quad),
+                material_index: Some(0),
+            }],
+            materials: vec![CpuMaterial {
+                albedo: Srgba::new(255, 0, 0, 128),
+                ..Default::default()
+            }],
+        };
+        let scene = Scene::new(&ctx, vec![Input::Mesh(model)], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
+        let img = offscreen(&ctx, &scene, 64, None, &[Style::default()]);
+        let center = img.as_chunks::<4>().0[32 * 64 + 32];
+        assert!(center[3] > 200 && center[0] > 100 && center[1] < 60, "center: {center:?}");
+    }
+
+    // with a background, opaque everywhere, as before
+    #[test]
+    fn opaque_background_unchanged() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        let (scene, style) = red_disc(&ctx);
+        let img = offscreen(&ctx, &scene, 64, Some(crate::LIGHT.bg), &[style]);
+        assert!(img.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "a see-through pixel");
+    }
 
     // a thumbnail on llvmpipe (no GPU needed): right size, not all
     // background, and not upside down (a heavy blob at the top, Z up)
@@ -84,7 +234,7 @@ mod tests {
             fields: vec![],
         });
         let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
-        let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[Style::default()]);
+        let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[Style::default()]);
         assert_eq!(img.len(), 64 * 64 * 4);
         let dark = |rows: &[u8]| rows.chunks(4).filter(|p| p[0] < 128).count();
         let (top, bottom) = img.split_at(64 * 32 * 4);
@@ -118,7 +268,7 @@ mod tests {
                 tint,
                 ..Style::default()
             };
-            let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style]);
+            let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style]);
             let i = (32 * 64 + 32) * 4;
             [img[i], img[i + 1], img[i + 2]].map(i32::from)
         };
@@ -188,7 +338,7 @@ mod tests {
             ..Style::default()
         };
         // on blue: a pixel with no blue left is all points
-        let img = offscreen(&ctx, &scene, 128, [0.0, 0.0, 1.0], &[style]);
+        let img = offscreen(&ctx, &scene, 128, Some([0.0, 0.0, 1.0]), &[style]);
         let (pixels, _) = img.as_chunks::<4>();
         let covered: Vec<u8> = pixels.iter().filter(|p| p[2] < 10).map(|p| p[0]).collect();
         assert!(covered.len() > 200, "{} covered pixels", covered.len());
@@ -257,7 +407,7 @@ mod tests {
             shade: Shade::Field(0),
             ..Style::default()
         };
-        let img = offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style]);
+        let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style]);
         for (col, row) in [(32, 32), (31, 32), (32, 31), (20, 40)] {
             let at = (row * 64 + col) * 4;
             let [red, green, blue] = [img[at], img[at + 1], img[at + 2]].map(i32::from);
@@ -287,7 +437,7 @@ mod tests {
                 shade: Shade::Normals,
                 ..Style::default()
             };
-            offscreen(&ctx, &scene, 64, [1.0, 1.0, 1.0], &[style])
+            offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style])
         };
         let odd = draw((0..points.len()).map(|k| [odd[k % 3], 0.0, odd[(k + 1) % 3]]).collect());
         let zero = draw(vec![[0.0; 3]; points.len()]);

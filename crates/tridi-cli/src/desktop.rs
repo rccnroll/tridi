@@ -1,13 +1,14 @@
-//! The desktop side: `tridi theme`, which switches the viewer and the
-//! thumbnails together, and the thumbnail cache.
+//! The desktop side: `tridi theme`, the viewer's theme (`auto` follows the
+//! desktop), and the thumbnail cache.
 //!
 //! The thumbnailer runs in Nautilus's sandbox, which sees neither `$HOME` nor
 //! the session bus and clears the environment: the only way in is the `Exec=`
-//! line of a `.thumbnailer` file, read outside the sandbox. So the theme is a
-//! copy of the package's entry in `~/.local/share/thumbnailers/`, with
-//! `--theme dark` for the dark one. The copy is written for light too: next
-//! to f3d's entries in /usr/share, which also claim glb, stl and obj, which
-//! one wins is down to directory order; the user's directory comes first.
+//! line of a `.thumbnailer` file, read outside the sandbox. Thumbnails are
+//! transparent and the same on any theme, so the entry carries none. The
+//! user's copy of it in `~/.local/share/thumbnailers/` exists for one reason:
+//! next to f3d's entries in /usr/share, which also claim glb, stl and obj,
+//! which one wins is down to directory order; the user's directory comes
+//! first.
 
 // ========================================== Imports ========================================== {{{
 
@@ -18,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use tridi::{LIGHT, Theme};
+use tridi::Theme;
 
 use crate::{dolphin, tell, yazi};
 
@@ -32,10 +33,10 @@ const ENTRY: &str = include_str!("../share/thumbnailers/tridi.thumbnailer");
 /// The package's desktop entry: its `MimeType`= line is what we open.
 const DESKTOP: &str = include_str!("../share/applications/io.github.rccnroll.tridi.desktop");
 
-/// Our extensions: those whose cached thumbnails a theme switch (or an
-/// install) throws away, and yazi's previews. Everything we draw, STEP
+/// Our extensions: those whose cached thumbnails are ours to clear, and
+/// yazi's previews. Everything we draw, STEP
 /// included, whose 1.0 thumbnails would otherwise stay forever.
-const EXTS: [&str; 12] = [
+pub const EXTS: [&str; 12] = [
     "pcd", "ply", "xyz", "xyzrgb", "pts", "glb", "gltf", "obj", "stl", "off", "step", "stp",
 ];
 
@@ -43,49 +44,53 @@ const EXTS: [&str; 12] = [
 
 // =========================================== Theme =========================================== {{{
 
-/// `tridi theme [light|dark]`: without a name, prints the current one to
-/// `out`.
+/// `tridi theme [auto|light|dark]`: without a name, prints the current one to
+/// `out`; `auto` also says what the desktop is now.
 pub fn command(name: Option<&str>, out: &mut dyn Write) -> eyre::Result<()> {
     let Some(name) = name else {
-        tell(out, format_args!("{}", current().name));
+        match current() {
+            Some(theme) => tell(out, format_args!("{}", theme.name)),
+            None => tell(out, format_args!("auto ({})", tridi::desktop_theme().name)),
+        }
         return Ok(());
     };
-    let theme = Theme::by_name(name).ok_or_else(|| eyre::eyre!("unknown theme {name}: light or dark"))?;
+    if name != "auto" && Theme::by_name(name).is_none() {
+        eyre::bail!("unknown theme {name}: auto, light or dark");
+    }
     let cfg = config_file().ok_or_eyre("no $HOME")?;
-    write(&cfg, &format!("{}\n", theme.name))?;
-    install(theme)?;
-    let cache = xdg("XDG_CACHE_HOME", ".cache").ok_or_eyre("no $HOME")?.join("thumbnails");
-    let n = clear_thumbnails(&cache);
+    write(&cfg, &format!("{name}\n"))?;
+    install()?;
     tell(
         out,
         format_args!(
-            "theme {}: viewer and thumbnails; {n} cached thumbnails cleared, Nautilus redraws them",
-            theme.name
+            "theme {name}: {}",
+            if name == "auto" {
+                "the viewer follows the desktop"
+            } else {
+                "the viewer"
+            }
         ),
     );
     Ok(())
 }
 
-/// The viewer's theme: the one `tridi theme` saved, else light.
-pub fn current() -> &'static Theme {
-    config_file()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| Theme::by_name(s.trim()))
-        .unwrap_or(&LIGHT)
+/// The theme `tridi theme` saved: `None` is auto (no file, `auto`, or a file
+/// that can't be read), which the viewer resolves from the desktop.
+pub fn current() -> Option<&'static Theme> {
+    let text = fs::read_to_string(config_file()?).ok()?;
+    Theme::by_name(text.trim())
 }
 
-/// After a package upgrade that changed our types, the user's copy of the
-/// entry is stale: the viewer redoes the install when it sees that. Only for
-/// users who ran `tridi theme`; an error is reported and the viewer opens
-/// anyway.
-/// The cached thumbnails go too: until now the new types were drawn by the
-/// package's entry, which is the light theme.
+/// After a package upgrade that changed our types, or an old copy that still
+/// carries a theme, the user's copy of the entry is stale: the viewer redoes
+/// the install when it sees that. Only for users who ran `tridi theme`; an
+/// error is reported and the viewer opens anyway.
+/// The cached thumbnails go too: the old ones were drawn on a background.
 /// Only the tridi the entry would run does it: pip's in a venv (a script
 /// that runs the wheel's binary) or a build being worked on leave it alone.
 /// yazi's and Dolphin's previews follow too, set up here when yazi came, or
 /// Dolphin's list was saved, after `tridi theme`.
 pub fn refresh() {
-    let theme = current();
     let program = program();
     if !env::current_exe().is_ok_and(|exe| is_on_path(&program, &exe)) {
         debug!("not the tridi on PATH ({}): the thumbnailer entry stays", program.display());
@@ -95,11 +100,11 @@ pub fn refresh() {
     let Some(old) = override_file().and_then(|ovr| fs::read_to_string(ovr).ok()) else {
         return;
     };
-    if old == entry(theme, &program) {
-        file_managers(theme);
+    if old == entry(&program) {
+        file_managers();
         return;
     }
-    if let Err(e) = install(theme) {
+    if let Err(e) = install() {
         warn!("cannot update the thumbnailer entry: {e:#}");
     }
     if let Some(cache) = xdg("XDG_CACHE_HOME", ".cache") {
@@ -110,10 +115,10 @@ pub fn refresh() {
 /// The per-user half of the install, which the package can't do: our copy of
 /// the thumbnailer entry, tridi as the default app for our types, and the
 /// other file managers' previews.
-fn install(theme: &Theme) -> eyre::Result<()> {
+fn install() -> eyre::Result<()> {
     let ovr = override_file().ok_or_eyre("no $HOME")?;
-    write(&ovr, &entry(theme, &program()))?;
-    file_managers(theme);
+    write(&ovr, &entry(&program()))?;
+    file_managers();
     let types = DESKTOP.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap_or("");
     let ok = Command::new("xdg-mime")
         .args(["default", "io.github.rccnroll.tridi.desktop"])
@@ -145,8 +150,8 @@ fn on_path(name: &str) -> Option<PathBuf> {
 /// as it is: yazi's (`yazi.rs`), and Dolphin's list of thumbnailers
 /// (`dolphin.rs`). A failure (a file that isn't what it should be, or a
 /// read-only one from home-manager) is reported and changes nothing else.
-fn file_managers(theme: &Theme) {
-    set_up_yazi(theme);
+fn file_managers() {
+    set_up_yazi();
     if let Some(rc) = xdg("XDG_CONFIG_HOME", ".config").map(|c| c.join("dolphinrc"))
         && let Err(e) = dolphin::enable(&rc)
     {
@@ -154,19 +159,16 @@ fn file_managers(theme: &Theme) {
     }
 }
 
-/// yazi's previews of our formats for `theme`, where yazi is installed or
+/// yazi's previews of our formats, where yazi is installed or
 /// configured: nobody without it gets a yazi.toml.
-fn set_up_yazi(theme: &Theme) {
-    let Some(dir) = env::var_os("YAZI_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| Some(xdg("XDG_CONFIG_HOME", ".config")?.join("yazi")))
-    else {
+fn set_up_yazi() {
+    let Some(dir) = yazi_config_dir() else {
         return;
     };
     if !dir.is_dir() && on_path("yazi").is_none() {
         return;
     }
-    if let Err(e) = yazi::install(&dir, theme, &EXTS) {
+    if let Err(e) = yazi::install(&dir, &EXTS) {
         warn!("cannot set up yazi's previews: {e:#}");
     }
 }
@@ -176,16 +178,10 @@ fn is_on_path(program: &Path, exe: &Path) -> bool {
     matches!((fs::canonicalize(program), fs::canonicalize(exe)), (Ok(p), Ok(e)) if p == e)
 }
 
-/// The package's entry running `program`, with `--theme dark` added for the
-/// dark theme.
+/// The package's entry running `program`.
 // ponytail: a path with spaces breaks Exec=; quote it if someone installs there
-fn entry(theme: &Theme, program: &Path) -> String {
-    let e = ENTRY.replace("/usr/bin/tridi", &program.to_string_lossy());
-    if theme.name == "dark" {
-        e.replace(" thumb %i", " thumb --theme dark %i")
-    } else {
-        e
-    }
+fn entry(program: &Path) -> String {
+    ENTRY.replace("/usr/bin/tridi", &program.to_string_lossy())
 }
 
 // }}}
@@ -244,13 +240,20 @@ fn thumb_uri(png: &[u8]) -> Option<String> {
 
 // ========================================== Helpers ========================================== {{{
 
-fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
+pub fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
     env::var_os(var)
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| Path::new(&h).join(fallback)))
 }
 
-fn config_file() -> Option<PathBuf> {
+/// yazi's config dir: `$YAZI_CONFIG_HOME`, else `yazi` in the user's config.
+pub fn yazi_config_dir() -> Option<PathBuf> {
+    env::var_os("YAZI_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(xdg("XDG_CONFIG_HOME", ".config")?.join("yazi")))
+}
+
+pub fn config_file() -> Option<PathBuf> {
     Some(xdg("XDG_CONFIG_HOME", ".config")?.join("tridi/theme"))
 }
 
@@ -271,12 +274,18 @@ pub fn write(path: &Path, text: &str) -> eyre::Result<()> {
 // =========================================== Tests =========================================== {{{
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use std::{os::unix::fs::symlink, process};
+    use std::{
+        ffi::OsString,
+        iter::once,
+        os::unix::fs::{PermissionsExt, symlink},
+        process,
+        sync::{Mutex, PoisonError},
+    };
     use tridi::DARK;
 
-    fn png(uri: &str) -> Vec<u8> {
+    pub fn png(uri: &str) -> Vec<u8> {
         let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
         let text = [b"Thumb::URI\0".as_slice(), uri.as_bytes()].concat();
         b.extend(u32::try_from(text.len()).unwrap().to_be_bytes());
@@ -328,25 +337,108 @@ mod tests {
     }
 
     #[test]
-    fn dark_entry_only_adds_the_theme() {
-        let usr = Path::new("/usr/bin/tridi");
-        assert_eq!(entry(&LIGHT, usr), ENTRY);
-        let d = entry(&DARK, usr);
-        assert!(d.contains("Exec=/usr/bin/tridi thumb --theme dark %i %o %s"), "{d}");
-        let mime = |s: &str| s.lines().find(|l| l.starts_with("MimeType=")).map(str::to_owned);
-        assert_eq!(mime(&d), mime(ENTRY));
+    fn entry_has_no_theme() {
+        let e = entry(Path::new("/usr/bin/tridi"));
+        assert_eq!(e, ENTRY);
+        assert!(!e.contains("--theme"), "{e}");
     }
 
     // NixOS: the package's /usr/bin path doesn't exist there
     #[test]
     fn entry_runs_the_installed_tridi() {
-        let d = entry(&DARK, Path::new("/run/current-system/sw/bin/tridi"));
+        let d = entry(Path::new("/run/current-system/sw/bin/tridi"));
         assert!(d.contains("TryExec=/run/current-system/sw/bin/tridi\n"), "{d}");
-        assert!(
-            d.contains("Exec=/run/current-system/sw/bin/tridi thumb --theme dark %i %o %s"),
-            "{d}"
-        );
-        assert!(!d.contains("/usr/bin"), "{d}");
+        assert!(d.contains("Exec=/run/current-system/sw/bin/tridi thumb %i %o %s"), "{d}");
+        assert!(!d.contains("/usr/bin") && !d.contains("--theme"), "{d}");
+    }
+
+    /// Puts the environment back when dropped, a panic in the test included.
+    struct Restore(Vec<(&'static str, Option<OsString>)>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                // SAFETY: with_config holds LOCK while this guard lives
+                unsafe {
+                    match v {
+                        Some(v) => env::set_var(k, v),
+                        None => env::remove_var(k),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs `f` with HOME, the XDG and yazi directories in a fresh temp dir,
+    /// and a stub `xdg-mime` first on PATH that records its arguments in
+    /// `xdg-mime.log` there: no test touches the real config or mime
+    /// defaults. One test at a time: the environment is the process's.
+    pub fn with_config<T>(f: impl FnOnce(&Path) -> T) -> T {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = env::temp_dir().join(format!("tridi-theme-cfg-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("xdg-mime");
+        fs::write(
+            &stub,
+            format!("#!/bin/sh\necho \"$@\" >> '{}'\n", dir.join("xdg-mime.log").display()),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = env::join_paths(once(bin).chain(env::var_os("PATH").iter().flat_map(env::split_paths))).unwrap();
+        let vars = [
+            "HOME",
+            "PATH",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "YAZI_CONFIG_HOME",
+        ];
+        let _restore = Restore(vars.into_iter().map(|k| (k, env::var_os(k))).collect());
+        // SAFETY: every test that touches the environment holds LOCK
+        unsafe {
+            env::set_var("HOME", &dir);
+            env::set_var("PATH", path);
+            env::set_var("XDG_CONFIG_HOME", &dir);
+            env::set_var("XDG_CACHE_HOME", dir.join("cache"));
+            env::set_var("XDG_DATA_HOME", dir.join("data"));
+            env::set_var("YAZI_CONFIG_HOME", dir.join("yazi"));
+        }
+        let r = f(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        r
+    }
+
+    #[test]
+    fn current_reads_auto() {
+        with_config(|dir| {
+            assert!(current().is_none(), "no file: auto");
+            write(&dir.join("tridi/theme"), "auto\n").unwrap();
+            assert!(current().is_none());
+            write(&dir.join("tridi/theme"), "dark\n").unwrap();
+            assert_eq!(current().map(|t| t.name), Some(DARK.name));
+        });
+    }
+
+    #[test]
+    fn theme_command_accepts_auto() {
+        with_config(|dir| {
+            let mut out = Vec::new();
+            command(Some("auto"), &mut out).unwrap();
+            assert!(String::from_utf8(out).unwrap().starts_with("theme auto"));
+            assert_eq!(fs::read_to_string(dir.join("tridi/theme")).unwrap(), "auto\n");
+            assert!(command(Some("blue"), &mut Vec::new()).is_err());
+            // the stub ran, not the real xdg-mime
+            assert!(
+                fs::read_to_string(dir.join("xdg-mime.log"))
+                    .unwrap()
+                    .starts_with("default io.github.rccnroll.tridi.desktop")
+            );
+        });
     }
 
     // a type no package defines matches no file: Debian 12, Ubuntu 24.04 and

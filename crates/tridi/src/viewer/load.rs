@@ -80,8 +80,6 @@ pub(crate) struct Ready {
     pub(crate) input: Input,
     /// what its file can show, the same for each of a STEP file's solids
     pub(crate) caps: Caps,
-    /// its file's base tint, `Theme::tint` of its place on the command line
-    pub(crate) tint: [f32; 3],
     pub(crate) count: usize,
     pub(crate) unit: &'static str,
     pub(crate) bb: AxisAlignedBoundingBox,
@@ -122,6 +120,9 @@ pub(crate) enum Loaded {
         i: usize,
         result: LoadResult<usize>,
     },
+    /// the portal's new `color-scheme`, for every window: one that follows
+    /// the desktop switches to its theme
+    Scheme(u32),
 }
 
 impl Loaded {
@@ -129,6 +130,7 @@ impl Loaded {
     pub(crate) fn is_for(&self, g: Generation) -> bool {
         match self {
             Self::Part { generation, .. } | Self::Done { generation, .. } => *generation == g,
+            Self::Scheme(_) => true,
         }
     }
 }
@@ -179,7 +181,7 @@ pub(crate) fn load_all(
                     break;
                 };
                 let (i, tint) = (*i, theme.tint(*i));
-                let result = load(p, theme.mesh, Purpose::View, &|| stop.load(Ordering::Relaxed), &mut |item| {
+                let result = load(p, crate::MESH, Purpose::View, &|| stop.load(Ordering::Relaxed), &mut |item| {
                     // the window closed, the helper not killed yet: nobody to show it to
                     if stop.load(Ordering::Relaxed) {
                         return;
@@ -221,7 +223,6 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                     fields: fields.iter().map(|f| f.name.clone()).collect(),
                     auto: auto_mode(own, several),
                 },
-                tint,
                 count: c.points.len(),
                 unit: "points",
                 // before `input` takes the points and the normals
@@ -265,7 +266,6 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                     fields: vec![],
                     auto: ColorMode::Rgb,
                 },
-                tint,
                 cloud: None,
                 count: triangles(&m),
                 unit: "triangles",
@@ -417,7 +417,7 @@ mod tests {
         // N's: a normal per point, kept beside the points picking uses
         assert_eq!((r.normals.len(), r.vertices.len()), (2, 0));
         assert_eq!(c.fields, ["intensity", "curvature"]);
-        assert_eq!((c.auto.clone(), r.tint), (ColorMode::Height, tint));
+        assert_eq!(c.auto, ColorMode::Height);
         // several files: a tint, unless its own colors say something
         assert_eq!(ready(cloud(None, &[]), tint, true).caps.auto, ColorMode::Tint);
         let grey = Some(vec![[0.5; 3]; 2]);

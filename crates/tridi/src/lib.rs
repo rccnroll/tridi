@@ -24,6 +24,7 @@ mod display;
 mod model;
 mod pick;
 mod render;
+mod scheme;
 #[cfg(test)]
 mod test_support;
 mod theme;
@@ -37,7 +38,8 @@ mod viewer;
 
 pub use model::LoadError;
 pub use render::RenderError;
-pub use theme::{DARK, LIGHT, THEMES, Theme};
+pub use scheme::desktop_theme;
+pub use theme::{DARK, LIGHT, MESH, THEMES, Theme};
 #[cfg(feature = "thumbnail")]
 #[doc(hidden)]
 pub use thumbnail::{Thumbnail, ThumbnailError, ThumbnailResult, thumbnail};

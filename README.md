@@ -41,7 +41,7 @@ Open3D's `draw_geometries`.
 
 ```sh
 curl -fsSL https://rccnroll.github.io/tridi/install.sh | sh
-tridi theme dark                     # once: thumbnails on, in Nautilus, Dolphin and yazi
+tridi theme auto                     # once: thumbnails on, in Nautilus, Dolphin and yazi
 tridi scan.pcd part.step             # open files together
 ```
 
@@ -73,8 +73,9 @@ tridi scan.pcd part.step             # open files together
 Point clouds: `.pcd` (ascii, binary, binary_compressed; rgb from PCL or
 Open3D), `.ply`, `.xyz`, `.xyzrgb`, `.pts`. Meshes: `.glb`/`.gltf`
 (materials and textures), `.obj`, `.stl`, `.off`, `.ply` with faces. CAD:
-`.step`/`.stp`. Two Nord themes, light and dark, for the window and the
-thumbnails.
+`.step`/`.stp`. Two Nord themes, light and dark, for the window: it
+follows the desktop's, or `tridi theme light|dark` picks one. Thumbnails are
+transparent, so they suit any theme.
 
 ## Thumbnails in the file manager
 
@@ -133,7 +134,7 @@ with the rest of the system (`apt upgrade`, `dnf upgrade`, `pacman -Syu`,
 or the desktop's updater). On NixOS it installs the flake. It asks for
 your password through sudo; [the script](packaging/repo/install.sh) does
 what's below. Running it again updates tridi. Its options go after
-`sh -s --`: `--theme dark` (or `light`) sets the theme too, `--uninstall`
+`sh -s --`: `--theme auto|light|dark` sets the theme too, `--uninstall`
 removes tridi and its repository, `--help` lists the rest.
 
 <details>
@@ -178,25 +179,27 @@ Other ways:
 | Python, any distro | `pip install tridi` (the viewer only, no thumbnails) |
 | Rust, any distro | `cargo install --locked tridi-cli` (the binary only, no thumbnails: see "With cargo" below) |
 
-Then, once per user, pick a theme:
+Then, once per user, set tridi up:
 
-    tridi theme dark         # or: tridi theme light (both Nord)
+    tridi theme auto         # the viewer follows the desktop; or light, or dark (both Nord)
 
 and raise the file manager's size limit (see [Thumbnails](#thumbnails-in-the-file-manager)).
 
 <details>
 <summary>What <code>tridi theme</code> does</summary>
 
-It sets the look of the viewer and the thumbnails, and clears the cached
-thumbnails of these formats so the file manager redraws them. It has to
-run once either way: it writes tridi's thumbnailer entry to
+It sets the viewer's theme (`auto` follows the desktop's light or dark;
+the thumbnails are transparent and take no theme). It has to run once
+whatever the theme: it writes tridi's thumbnailer entry to
 `~/.local/share/thumbnailers/`, where it wins over f3d's (f3d, if
 installed, claims glb, stl and obj too), makes tridi the default app for
 these formats (`xdg-mime default`), sets up yazi and turns tridi on in
 Dolphin: things a package can't do for its users. When an upgrade adds a
 format, the viewer updates them the next time it opens. The package
 itself clears every user's cached thumbnails of these formats on install
-and upgrade.
+and upgrade; the first run of 3.3 also clears them and moves a saved light or dark to
+auto. yazi's old previews are never read again (the plugin's cache key
+changed).
 </details>
 
 <details>
@@ -237,7 +240,7 @@ Nautilus's thumbnail sandbox doesn't see `$HOME`, so it can't run
 
     tridi FILE [FILE ...]              # open files together
     tridi thumb IN OUT SIZE            # what the file manager runs
-    tridi theme [light|dark]           # show or switch the theme
+    tridi theme [auto|light|dark]      # show or switch the theme
     tridi clear-thumbnails [DIR ...]   # drop cached thumbnails of these formats
 
 `--theme light|dark` overrides the saved theme for one run. `tridi --help`

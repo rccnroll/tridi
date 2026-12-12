@@ -25,7 +25,7 @@ use winit::error::EventLoopError;
 
 use load::Source;
 
-use crate::{Cloud, LIGHT, LoadError, RenderError, Theme};
+use crate::{Cloud, LoadError, RenderError, Theme};
 
 // }}}
 
@@ -137,7 +137,8 @@ pub struct Shown {
 /// Sets up the window: files, theme, app id, where the per-file lines go.
 pub struct Viewer {
     sources: Vec<Source>,
-    theme: &'static Theme,
+    /// the theme forced by [`Viewer::theme`]; None follows the desktop
+    theme: Option<&'static Theme>,
     app_id: String,
     out: Box<dyn Write>,
 }
@@ -149,12 +150,12 @@ impl Default for Viewer {
 }
 
 impl Viewer {
-    /// No files yet, the light theme, tridi's app id, the lines nowhere.
+    /// No files yet, the desktop's theme, tridi's app id, the lines nowhere.
     #[must_use]
     pub fn new() -> Self {
         Self {
             sources: vec![],
-            theme: &LIGHT,
+            theme: None,
             app_id: APP_ID.to_owned(),
             out: Box::new(io::sink()),
         }
@@ -199,9 +200,12 @@ impl Viewer {
         paths.into_iter().fold(self, Self::file)
     }
 
+    /// Forces `theme`, whatever the desktop says. Without it the window
+    /// takes the desktop's light or dark (the freedesktop portal's
+    /// `color-scheme`, light if there's none) and follows it while open.
     #[must_use]
     pub fn theme(mut self, theme: &'static Theme) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -233,6 +237,10 @@ impl Viewer {
     /// has no driver for: whatever another thread writes to stderr then is
     /// lost. `TRIDI_DEBUG` set in the environment, to any value, leaves
     /// stderr alone.
+    ///
+    /// No theme forced: the desktop's is asked first, waiting at most 200 ms
+    /// for an answer (light without one), and a change of it while the
+    /// window is open switches the window's theme.
     pub fn show(self) -> ViewResult<Shown> {
         for s in &self.sources {
             if let Source::Cloud { name, cloud } = s

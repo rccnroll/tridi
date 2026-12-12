@@ -129,7 +129,8 @@ void main() {
     }
     // half its color at the darkest: a far point seen through a gap in a
     // sparse cloud stays its color, not a black speck
-    outColor = vec4(texture(colorTex, uv).rgb * max(exp(-strength * s), 0.5), 1.0);
+    vec4 color = texture(colorTex, uv);
+    outColor = vec4(color.rgb * max(exp(-strength * s), 0.5), color.a);
     gl_FragDepth = d;
 }";
 
@@ -178,6 +179,10 @@ pub enum Shade {
 
 /// How a layer is drawn this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, any mix of them valid: no state to model"
+)]
 pub struct Style {
     /// point size, physical pixels
     pub size: f32,
@@ -186,6 +191,9 @@ pub struct Style {
     pub wire: bool,
     pub flat: bool,
     pub cull: bool,
+    /// see-through mesh parts drawn opaque, writing depth: what a thumbnail
+    /// on no background needs to know they're there
+    pub solid: bool,
 }
 
 impl Default for Style {
@@ -197,6 +205,7 @@ impl Default for Style {
             wire: false,
             flat: false,
             cull: false,
+            solid: false,
         }
     }
 }
@@ -423,6 +432,12 @@ impl Scene {
             self.bb.expand_with_aabb(part.aabb());
         }
         Ok(piece)
+    }
+
+    /// Another theme's ramp and scale, from the next frame on.
+    pub fn set_ramp(&mut self, ramp: [[f32; 3]; 2], scale: [[f32; 3]; 5]) {
+        self.ramp = ramp.map(Vec3::from);
+        self.scale = scale.map(Vec3::from);
     }
 
     /// X: the triad on or off.
@@ -730,10 +745,22 @@ impl Mesh {
         let [r, g, b] = style.tint;
         let tint = (style.shade == Shade::Tint).then(|| Srgba::from([r, g, b, 1.0]));
         let cull = if style.cull { Cull::Back } else { Cull::None };
+        // three-d's see-through blend keeps the target's alpha and writes no
+        // depth: over a transparent clear the part would leave no trace
+        let (write_mask, blend) = if style.solid {
+            (WriteMask::COLOR_AND_DEPTH, Blend::Disabled)
+        } else {
+            (WriteMask::COLOR, Blend::TRANSPARENCY)
+        };
         for (model, albedo) in pieces.iter_mut() {
             for (part, own) in model.iter_mut().zip(albedo.iter()) {
                 part.material.albedo = tint.unwrap_or(*own);
-                part.material.render_states.cull = cull;
+                let see_through = part.material.is_transparent;
+                let states = &mut part.material.render_states;
+                states.cull = cull;
+                if see_through {
+                    (states.write_mask, states.blend) = (write_mask, blend);
+                }
             }
         }
         let mode = |m| {
@@ -989,15 +1016,15 @@ mod tests {
             })
             .unwrap();
             let scene = Scene::new(&ctx, inputs, false, Vec3::unit_y(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
-            let filled = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            let filled = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
             let wire = Style {
                 wire: true,
                 ..Style::default()
             };
-            let lines = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[wire]));
+            let lines = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[wire]));
             assert!(lines > 50 && lines * 2 < filled, "wire {lines}, filled {filled}");
             // and back to filled for the next frame
-            assert_eq!(drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()])), filled);
+            assert_eq!(drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()])), filled);
         }
 
         // one triangle facing down, seen from above: drawn, unless culled
@@ -1020,12 +1047,12 @@ mod tests {
                 [[0.0; 3]; 5],
             )
             .unwrap();
-            let both = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            let both = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
             let cull = Style {
                 cull: true,
                 ..Style::default()
             };
-            let front = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[cull]));
+            let front = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[cull]));
             assert!(both > 200 && front == 0, "both sides {both}, front only {front}");
         }
 
@@ -1048,15 +1075,15 @@ mod tests {
                 [[0.0; 3]; 5],
             )
             .unwrap();
-            let without = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            let without = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
             let cam = scene.camera(Viewport::new_at_origo(64, 64));
             assert_eq!(scene.grid_size(&cam), None);
             scene.set_grid(true);
             assert_eq!(scene.grid_size(&cam), Some(grid_step(view_height(&cam))));
-            let with = drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()]));
+            let with = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
             assert!(with > without, "grid adds nothing: {with} vs {without}");
             scene.set_grid(false);
-            assert_eq!(drawn(&offscreen(&ctx, &scene, 64, [1.0; 3], &[Style::default()])), without);
+            assert_eq!(drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()])), without);
         }
     }
 }
