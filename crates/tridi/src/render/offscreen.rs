@@ -159,6 +159,43 @@ mod tests {
         target.read_color::<[u8; 4]>().into_iter().flatten().collect()
     }
 
+    // a sparse sphere: the far side, seen through gaps in the near one,
+    // keeps at least half its color; no black specks
+    #[test]
+    fn edl_darkens_by_half_at_most() {
+        llvmpipe();
+        let (ctx, _keep) = headless().unwrap();
+        // points spread over a sphere on a golden-angle spiral
+        let n = 1500_u16;
+        let points: Vec<[f32; 3]> = (0..n)
+            .map(|i| {
+                let z = 1.0 - 2.0 * (f32::from(i) + 0.5) / f32::from(n);
+                let (r, a) = ((1.0 - z * z).sqrt(), f32::from(i) * 2.399_963);
+                [r * a.cos(), r * a.sin(), z]
+            })
+            .collect();
+        let input = Input::Points(PointsIn {
+            points,
+            colors: None,
+            normals: None,
+            fields: vec![],
+        });
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let style = Style {
+            shade: Shade::Tint,
+            tint: [1.0, 0.0, 0.0],
+            size: 4.0,
+            ..Style::default()
+        };
+        // on blue: a pixel with no blue left is all points
+        let img = offscreen(&ctx, &scene, 128, [0.0, 0.0, 1.0], &[style]);
+        let (pixels, _) = img.as_chunks::<4>();
+        let covered: Vec<u8> = pixels.iter().filter(|p| p[2] < 10).map(|p| p[0]).collect();
+        assert!(covered.len() > 200, "{} covered pixels", covered.len());
+        let darkest = covered.iter().min().copied().unwrap_or(0);
+        assert!(darkest >= 120, "a point darkened to red {darkest}");
+    }
+
     // eye-dome lighting outlines points in orthographic as in perspective:
     // a sparse grid of white points on blue, each point darkened at its edges
     #[test]

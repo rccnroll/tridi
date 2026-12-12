@@ -127,7 +127,9 @@ void main() {
         float n = texture(depthTex, uv + vec2(cos(a), sin(a)) * px).r;
         s += max(0.0, c - (n >= 1.0 ? log2(far) : logz(n)));
     }
-    outColor = vec4(texture(colorTex, uv).rgb * exp(-strength * s), 1.0);
+    // half its color at the darkest: a far point seen through a gap in a
+    // sparse cloud stays its color, not a black speck
+    outColor = vec4(texture(colorTex, uv).rgb * max(exp(-strength * s), 0.5), 1.0);
     gl_FragDepth = d;
 }";
 
