@@ -1,0 +1,887 @@
+//! Keys and mouse turned into actions: the key table, presses, drags,
+//! double clicks, wheel notches and the color picker's hold on the mouse.
+//! Only input state lives here; what an action does is the app's.
+
+// ========================================== Imports ========================================== {{{
+
+use std::time::Instant;
+use three_d::{Event, Modifiers, MouseButton, PhysicalPoint, egui};
+use winit::{
+    event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent},
+    keyboard::{Key, NamedKey},
+    window::CursorIcon,
+};
+
+use super::{
+    action::{Action, Panels, Switch},
+    camera::{View, is_double},
+    navigate::{WHEEL_NOTCH, WHEEL_PIXEL},
+    overlay::{Click, click, row},
+};
+use crate::{FileId, pick};
+
+// }}}
+
+// =========================================== Keys ============================================ {{{
+
+/// Every key the window answers, by `key_name`, and its label in `KEYS`:
+/// a key without a line in the help does nothing.
+const BINDINGS: &[(&str, &str)] = &[
+    ("1", "1 3 7 9"),
+    ("3", "1 3 7 9"),
+    ("7", "1 3 7 9"),
+    ("9", "1 3 7 9"),
+    ("h", "H J K L"),
+    ("j", "H J K L"),
+    ("k", "H J K L"),
+    ("l", "H J K L"),
+    ("o", "O"),
+    ("r", "R"),
+    ("c", "Ctrl+C, Ctrl+V"),
+    ("v", "Ctrl+C, Ctrl+V"),
+    ("x", "X, G"),
+    ("g", "X, G"),
+    ("[", "shift + wheel, [ ]"),
+    ("]", "shift + wheel, [ ]"),
+    ("+", "+ - or alt + wheel"),
+    ("=", "+ - or alt + wheel"),
+    ("-", "+ - or alt + wheel"),
+    ("c", "C"),
+    ("w", "W S B"),
+    ("s", "W S B"),
+    ("b", "W S B"),
+    ("n", "N"),
+    ("a", "A"),
+    ("i", "I"),
+    ("p", "P"),
+    ("delete", "Delete"),
+    ("f12", "F12"),
+    ("f11", "F11 or alt + Enter"),
+    ("enter", "F11 or alt + Enter"),
+    ("?", "? or F1"),
+    ("f1", "? or F1"),
+    ("q", "Q or Esc"),
+    ("escape", "Q or Esc"),
+];
+
+// }}}
+
+// =========================================== Input =========================================== {{{
+
+/// The keyboard's and the mouse's state, and where the last frame drew
+/// what a click can land on.
+#[derive(Default)]
+pub(crate) struct Input {
+    pub(crate) mods: Modifiers,
+    /// last cursor position, logical pixels
+    pub(crate) cursor: Option<(f32, f32)>,
+    /// the button held down on the view: the cursor's motion drags with it
+    button: Option<MouseButton>,
+    /// the button and where it was pressed with Shift, logical pixels
+    press: Option<(MouseButton, (f32, f32))>,
+    /// where the left button was pressed without Shift, logical pixels: a
+    /// click if released there, else a drag
+    left_press: Option<(f32, f32)>,
+    /// the last left click, when and where: the next one may make it double
+    last_click: Option<(Instant, (f32, f32))>,
+    /// the point size's wheel turned short of a notch, in notches, and the
+    /// file it was on (None: all files): a touchpad's small turns add up to
+    /// a step
+    size_wheel: (Option<FileId>, f32),
+    /// the field of view's wheel turned short of a notch, in notches
+    fov_wheel: f32,
+    /// the legend's rows on screen, logical pixels, and their file: a click toggles it
+    pub(crate) rows: Vec<(egui::Rect, FileId)>,
+    /// the legend's swatches on screen, logical pixels, and their file: a click opens its picker
+    pub(crate) swatches: Vec<(egui::Rect, FileId)>,
+    /// the picks panel's rows on screen, logical pixels, and their pick: a click copies it
+    pub(crate) panel_rows: Vec<(egui::Rect, usize)>,
+    /// where the picks panel is, logical pixels, while it shows: Ctrl+C on
+    /// it copies the picks, anywhere else the view
+    pub(crate) panel_rect: Option<egui::Rect>,
+    /// where the picker was last drawn, logical pixels: a click outside closes it
+    pub(crate) picker_rect: Option<egui::Rect>,
+    /// the mouse's events for egui while the picker is open, until the next frame
+    pub(crate) gui_events: Vec<Event>,
+}
+
+impl Input {
+    /// A key pressed: its action, None for a key that does nothing.
+    pub(crate) fn key(&mut self, key: &Key, p: &Panels) -> Option<Action> {
+        let name = key_name(key)?;
+        let name = name.as_str();
+        if !BINDINGS.iter().any(|&(k, _)| k == name) {
+            return None;
+        }
+        let Modifiers { alt, ctrl, shift, .. } = self.mods;
+        // vim's left, down, up, right: as a drag that way, with Shift a pan
+        let step = |dx, dy| if shift { Action::Pan { dx, dy } } else { Action::Orbit { dx, dy } };
+        // a display key acts on the file under the mouse
+        let target = self.target(p);
+        let flip = |switch| Action::Flip { switch, target };
+        Some(match name {
+            "r" => Action::Reset,
+            "9" => Action::SetView(View::Iso),
+            "1" => Action::SetView(View::Front),
+            "3" => Action::SetView(View::Right),
+            "7" => Action::SetView(View::Top),
+            "o" => Action::Ortho,
+            "h" => step(-1.0, 0.0),
+            "j" => step(0.0, 1.0),
+            "k" => step(0.0, -1.0),
+            "l" => step(1.0, 0.0),
+            "[" => Action::Fov(-1),
+            "]" => Action::Fov(1),
+            "+" | "=" => Action::Resize { target, by: 1 },
+            "-" => Action::Resize { target, by: -1 },
+            "escape" => Action::Escape,
+            "q" => Action::Quit,
+            "?" | "f1" => Action::Help,
+            "f11" => Action::Fullscreen,
+            "enter" if alt => Action::Fullscreen,
+            "f12" => Action::Screenshot,
+            "p" => Action::PicksPanel,
+            "delete" => Action::ClearPicks,
+            // on the picks panel the picks, anywhere else the view
+            "c" if ctrl => {
+                if (self.panel_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y))) {
+                    Action::CopyPicks(None)
+                } else {
+                    Action::CopyView
+                }
+            }
+            "v" if ctrl => Action::Paste,
+            "c" => Action::Cycle(target),
+            // meshes' wireframe, flat shading, back faces, the normals
+            "w" => flip(Switch::Wire),
+            "s" => flip(Switch::Flat),
+            "b" => flip(Switch::Cull),
+            "n" => flip(Switch::Normals),
+            "x" => Action::Axes,
+            "g" => Action::Grid,
+            "i" => Action::Legend,
+            "a" => Action::ToggleAll,
+            _ => return None,
+        })
+    }
+
+    /// A button pressed or released, `dpr` the window's scale. On a pick's
+    /// row, left copies it, right takes it off; on a legend row, left turns
+    /// its file off or on, or on its swatch opens its color picker, right
+    /// brings it back to the all-files settings; none moves the view. On the
+    /// scene Shift + click picks, Shift + right click takes the last pick
+    /// off, and the second click of a double click orbits around the point
+    /// under it.
+    pub(crate) fn button(&mut self, b: Option<MouseButton>, pressed: bool, dpr: f32) -> Option<Action> {
+        if let Some(n) = row(&self.panel_rows, self.cursor).filter(|_| pressed) {
+            return match b {
+                Some(MouseButton::Left) => Some(Action::CopyPicks(Some(n))),
+                Some(MouseButton::Right) => Some(Action::Unpick(Some(n))),
+                _ => None,
+            };
+        }
+        if let Some(c) = click(&self.rows, &self.swatches, self.cursor).filter(|_| pressed) {
+            self.button = None;
+            return match (b, c) {
+                (Some(MouseButton::Left), Click::Swatch(id)) => Some(Action::OpenPicker(id)),
+                (Some(MouseButton::Left), Click::Row(id)) => Some(Action::Toggle(id)),
+                (Some(MouseButton::Right), Click::Swatch(id) | Click::Row(id)) => Some(Action::ResetFile(id)),
+                _ => None,
+            };
+        }
+        // a button moves nothing by itself: the cursor's motion does
+        self.button = b.filter(|_| pressed);
+        let picked = shift_click(&mut self.press, self.cursor, self.mods.shift, b, pressed).map(|(b, at)| {
+            if b == MouseButton::Left {
+                Action::Pick(at)
+            } else {
+                Action::Unpick(None)
+            }
+        });
+        // a Shift click is no plain one: at most one of the two
+        let Some(at) = left_click(&mut self.left_press, self.cursor, self.mods.shift, b, pressed) else {
+            return picked;
+        };
+        let now = Instant::now();
+        if is_double(self.last_click, now, at) {
+            self.last_click = None;
+            Some(Action::OrbitAt((at.0 * dpr, at.1 * dpr)))
+        } else {
+            self.last_click = Some((now, at));
+            None
+        }
+    }
+
+    /// The cursor moved to `logical` pixels (`physical` the same point): a
+    /// drag if a button is down on the view.
+    pub(crate) fn cursor(&mut self, logical: (f32, f32), physical: PhysicalPoint) -> Option<Action> {
+        let drag = (self.cursor.zip(self.button)).map(|((x, y), button)| Action::Drag {
+            button,
+            delta: (logical.0 - x, logical.1 - y),
+            at: physical,
+            mods: self.mods,
+        });
+        self.cursor = Some(logical);
+        drag
+    }
+
+    /// The wheel turned `y` wheel units, `either` its larger axis. On the
+    /// picks panel it scrolls it, a row a step; with Alt, or on a legend
+    /// row, it sizes the points (that file's), not the view; with Shift the
+    /// field of view, up narrowing it as a zoom in, by whole notches only;
+    /// else it zooms.
+    pub(crate) fn wheel(&mut self, y: f32, either: f32, p: &Panels) -> Option<Action> {
+        if row(&self.panel_rows, self.cursor).is_some() {
+            return Some(Action::ScrollPicks { up: y > 0.0 });
+        }
+        if self.mods.alt || (p.legend && row(&self.rows, self.cursor).is_some()) {
+            let target = self.target(p);
+            // a turn short of a notch is a step of 0: as before, still a resize
+            let by = size_notches(&mut self.size_wheel, target, y);
+            return Some(Action::Resize { target, by });
+        }
+        if self.mods.shift {
+            // short of a notch, nothing: a pasted fov off the 5° grid stays
+            return fov_steps(&mut self.fov_wheel, -either).map(Action::Fov);
+        }
+        Some(Action::Zoom { y, mods: self.mods })
+    }
+
+    /// The mouse while the picker is open: egui's, as three-d's events for
+    /// the next frame, not the view's nor the legend's. Some if the picker
+    /// took the event (None for any other event, or with the picker
+    /// closed); `Some(Some(ClosePicker))` on a press outside it, which does
+    /// nothing else. `height` is the window's, physical pixels.
+    #[expect(clippy::option_option, reason = "taken or not, and what taking it does")]
+    pub(crate) fn picker_event(&mut self, e: &WindowEvent, p: &Panels, dpr: f32, height: f32) -> Option<Option<Action>> {
+        p.picker?;
+        let modifiers = self.mods;
+        #[expect(clippy::wildcard_enum_match_arm, reason = "the mouse's events; the others go on as usual")]
+        let gui = match e {
+            WindowEvent::CursorMoved { position, .. } => {
+                let at = position.to_logical::<f32>(f64::from(dpr));
+                self.cursor = Some((at.x, at.y));
+                Some(Event::MouseMotion {
+                    button: None,
+                    delta: (0.0, 0.0),
+                    position: gui_point((at.x, at.y), dpr, height),
+                    modifiers,
+                    handled: false,
+                })
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = *state == ElementState::Pressed;
+                let inside = (self.picker_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y)));
+                if pressed && !inside {
+                    return Some(Some(Action::ClosePicker));
+                }
+                let at = self.cursor.map(|c| gui_point(c, dpr, height));
+                mouse_button(*button).zip(at).map(|(button, position)| {
+                    if pressed {
+                        Event::MousePress {
+                            button,
+                            position,
+                            modifiers,
+                            handled: false,
+                        }
+                    } else {
+                        Event::MouseRelease {
+                            button,
+                            position,
+                            modifiers,
+                            handled: false,
+                        }
+                    }
+                })
+            }
+            WindowEvent::MouseWheel { delta, .. } => self.cursor.map(|c| Event::MouseWheel {
+                delta: (0.0, wheel(*delta, dpr)),
+                position: gui_point(c, dpr, height),
+                modifiers,
+                handled: false,
+            }),
+            _ => return None,
+        };
+        self.gui_events.extend(gui);
+        Some(None)
+    }
+
+    /// The pointer for where the cursor is: a hand on a legend or pick row.
+    pub(crate) fn icon(&self) -> CursorIcon {
+        if row(&self.rows, self.cursor).is_some() || row(&self.panel_rows, self.cursor).is_some() {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::Default
+        }
+    }
+
+    /// The file a display key acts on: the one whose legend row is under
+    /// the mouse; None, all files, anywhere else or with the legend hidden.
+    fn target(&self, p: &Panels) -> Option<FileId> {
+        row(&self.rows, self.cursor).filter(|_| p.legend)
+    }
+}
+
+// }}}
+
+// =========================================== Mouse =========================================== {{{
+
+/// The field of view's whole steps for a wheel turn of `delta`, `pending`
+/// the turn left short of a notch; None short of one, so a pasted view
+/// off the 5° grid isn't snapped to it.
+fn fov_steps(pending: &mut f32, delta: f32) -> Option<i32> {
+    match notches(pending, delta) {
+        0 => None,
+        steps => Some(steps),
+    }
+}
+
+/// The point size's whole steps for a wheel turn of `delta` on `target`
+/// (a legend row's file, or None for all files), `pending` the turn left
+/// short of a notch and the target it was on: another target starts over.
+fn size_notches(pending: &mut (Option<FileId>, f32), target: Option<FileId>, delta: f32) -> i32 {
+    if pending.0 != target {
+        *pending = (target, 0.0);
+    }
+    notches(&mut pending.1, delta)
+}
+
+/// The whole notches in `pending` and a turn of `delta` wheel units, the
+/// rest kept in `pending` for the next turn; a turn the other way starts
+/// over, so a touchpad never stalls nor jumps. A turn that isn't a number
+/// is no turn, and leaves nothing behind.
+fn notches(pending: &mut f32, delta: f32) -> i32 {
+    if !pending.is_finite() {
+        *pending = 0.0;
+    }
+    let turn = delta / WHEEL_NOTCH;
+    if !turn.is_finite() {
+        return 0;
+    }
+    if *pending * turn < 0.0 {
+        *pending = 0.0;
+    }
+    *pending += turn;
+    let whole = pending.trunc();
+    *pending -= whole;
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "a finite wheel turn's notches, far below i32's range"
+    )]
+    let whole = whole as i32;
+    whole
+}
+
+/// A Shift click from the mouse buttons' events: the button and where it
+/// was kept in `press` when pressed; on release, where it ended, if Shift is
+/// still down, it's the same button and it moved too little to be a drag (a
+/// Shift drag pans). Only left and right count.
+fn shift_click(
+    press: &mut Option<(MouseButton, (f32, f32))>,
+    cursor: Option<(f32, f32)>,
+    shift: bool,
+    b: Option<MouseButton>,
+    pressed: bool,
+) -> Option<(MouseButton, (f32, f32))> {
+    if pressed {
+        // every press starts over: one without Shift leaves nothing behind
+        *press = b
+            .zip(cursor)
+            .filter(|(b, _)| shift && matches!(b, MouseButton::Left | MouseButton::Right));
+        return None;
+    }
+    let (down, from) = press.take()?;
+    let to = cursor?;
+    (shift && b == Some(down) && pick::is_click(from, to)).then_some((down, to))
+}
+
+/// A plain left click from the buttons' events, as `shift_click` without
+/// Shift: where it ended, if it moved too little to be a drag (a drag
+/// orbits).
+fn left_click(
+    press: &mut Option<(f32, f32)>,
+    cursor: Option<(f32, f32)>,
+    shift: bool,
+    b: Option<MouseButton>,
+    pressed: bool,
+) -> Option<(f32, f32)> {
+    let left = !shift && b == Some(MouseButton::Left);
+    if pressed {
+        *press = cursor.filter(|_| left);
+        return None;
+    }
+    let from = press.take()?;
+    let to = cursor?;
+    (left && pick::is_click(from, to)).then_some(to)
+}
+
+/// A key as `Input::key` matches it: a character in lower case, a named key
+/// we use by its name; None for any other.
+fn key_name(key: &Key) -> Option<String> {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "the keys we use; every other one does nothing")]
+    let name = match key {
+        Key::Character(c) => return Some(c.to_lowercase()),
+        Key::Named(NamedKey::Escape) => "escape",
+        Key::Named(NamedKey::Delete) => "delete",
+        Key::Named(NamedKey::Enter) => "enter",
+        Key::Named(NamedKey::F1) => "f1",
+        Key::Named(NamedKey::F11) => "f11",
+        Key::Named(NamedKey::F12) => "f12",
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+/// A point in logical pixels from the top, as the cursor is, where three-d's
+/// egui reads it: physical pixels from the bottom of a window `height`
+/// physical pixels high.
+fn gui_point((x, y): (f32, f32), dpr: f32, height: f32) -> PhysicalPoint {
+    PhysicalPoint {
+        x: x * dpr,
+        y: height - y * dpr,
+    }
+}
+
+/// A wheel turn in three-d's wheel units, up positive.
+pub(crate) fn wheel(delta: MouseScrollDelta, dpr: f32) -> f32 {
+    wheel_xy(delta, dpr).1
+}
+
+/// The wheel's larger axis, in the same units: with Shift held macOS and
+/// some mice send the vertical wheel as horizontal.
+pub(crate) fn wheel_either(delta: MouseScrollDelta, dpr: f32) -> f32 {
+    let (x, y) = wheel_xy(delta, dpr);
+    if x.abs() > y.abs() { x } else { y }
+}
+
+fn wheel_xy(delta: MouseScrollDelta, dpr: f32) -> (f32, f32) {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) => (x * WHEEL_NOTCH, y * WHEEL_NOTCH),
+        MouseScrollDelta::PixelDelta(d) => {
+            let d = d.to_logical::<f32>(f64::from(dpr));
+            (d.x * WHEEL_PIXEL, d.y * WHEEL_PIXEL)
+        }
+    }
+}
+
+/// The buttons that move the view, click legend rows and pick.
+pub(crate) fn mouse_button(b: WinitButton) -> Option<MouseButton> {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "the three buttons that move the view")]
+    match b {
+        WinitButton::Left => Some(MouseButton::Left),
+        WinitButton::Right => Some(MouseButton::Right),
+        WinitButton::Middle => Some(MouseButton::Middle),
+        _ => None,
+    }
+}
+
+// }}}
+
+// =========================================== Tests =========================================== {{{
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        FOV,
+        viewer::KEYS,
+        viewer::camera::{FOV_STEP, step_fov},
+    };
+    use std::iter;
+    use winit::{event::DeviceId, keyboard::SmolStr};
+
+    fn ch(c: &str) -> Key {
+        Key::Character(SmolStr::new(c))
+    }
+
+    fn named(k: NamedKey) -> Key {
+        Key::Named(k)
+    }
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    }
+
+    /// Input with a legend of two files: rows at y 0..10 (a) and 10..20
+    /// (b), swatches at x 0..10; a picks panel at y 100..120, two rows.
+    fn laid_out() -> (Input, FileId, FileId) {
+        let (a, b) = (FileId(0), FileId(1));
+        let input = Input {
+            rows: vec![(rect(0.0, 0.0, 100.0, 10.0), a), (rect(0.0, 10.0, 100.0, 10.0), b)],
+            swatches: vec![(rect(0.0, 0.0, 10.0, 10.0), a), (rect(0.0, 10.0, 10.0, 10.0), b)],
+            panel_rows: vec![(rect(0.0, 100.0, 100.0, 10.0), 0), (rect(0.0, 110.0, 100.0, 10.0), 1)],
+            panel_rect: Some(rect(0.0, 100.0, 100.0, 20.0)),
+            ..Input::default()
+        };
+        (input, a, b)
+    }
+
+    fn legend() -> Panels {
+        Panels {
+            legend: true,
+            ..Panels::default()
+        }
+    }
+
+    #[test]
+    fn keys_map_to_actions() {
+        let p = Panels::default();
+        let mut i = Input::default();
+        let mut key = |k: Key, mods: Modifiers| {
+            i.mods = mods;
+            i.key(&k, &p)
+        };
+        let none = Modifiers::default();
+        let shift = Modifiers { shift: true, ..none };
+        let ctrl = Modifiers { ctrl: true, ..none };
+        let alt = Modifiers { alt: true, ..none };
+        let cases = [
+            (ch("r"), none, Some(Action::Reset)),
+            (ch("9"), none, Some(Action::SetView(View::Iso))),
+            (ch("1"), none, Some(Action::SetView(View::Front))),
+            (ch("3"), none, Some(Action::SetView(View::Right))),
+            (ch("7"), none, Some(Action::SetView(View::Top))),
+            (ch("o"), none, Some(Action::Ortho)),
+            (ch("h"), none, Some(Action::Orbit { dx: -1.0, dy: 0.0 })),
+            (ch("L"), shift, Some(Action::Pan { dx: 1.0, dy: 0.0 })),
+            (ch("j"), none, Some(Action::Orbit { dx: 0.0, dy: 1.0 })),
+            (ch("k"), none, Some(Action::Orbit { dx: 0.0, dy: -1.0 })),
+            (ch("["), none, Some(Action::Fov(-1))),
+            (ch("]"), none, Some(Action::Fov(1))),
+            (ch("+"), none, Some(Action::Resize { target: None, by: 1 })),
+            (ch("="), none, Some(Action::Resize { target: None, by: 1 })),
+            (ch("-"), none, Some(Action::Resize { target: None, by: -1 })),
+            (named(NamedKey::Escape), none, Some(Action::Escape)),
+            (ch("q"), none, Some(Action::Quit)),
+            (ch("?"), none, Some(Action::Help)),
+            (named(NamedKey::F1), none, Some(Action::Help)),
+            (named(NamedKey::F11), none, Some(Action::Fullscreen)),
+            (named(NamedKey::Enter), alt, Some(Action::Fullscreen)),
+            (named(NamedKey::Enter), none, None),
+            (named(NamedKey::F12), none, Some(Action::Screenshot)),
+            (ch("p"), none, Some(Action::PicksPanel)),
+            (named(NamedKey::Delete), none, Some(Action::ClearPicks)),
+            (ch("c"), ctrl, Some(Action::CopyView)),
+            (ch("v"), ctrl, Some(Action::Paste)),
+            (ch("v"), none, None),
+            (ch("c"), none, Some(Action::Cycle(None))),
+            (
+                ch("w"),
+                none,
+                Some(Action::Flip {
+                    switch: Switch::Wire,
+                    target: None,
+                }),
+            ),
+            (
+                ch("s"),
+                none,
+                Some(Action::Flip {
+                    switch: Switch::Flat,
+                    target: None,
+                }),
+            ),
+            (
+                ch("b"),
+                none,
+                Some(Action::Flip {
+                    switch: Switch::Cull,
+                    target: None,
+                }),
+            ),
+            (
+                ch("n"),
+                none,
+                Some(Action::Flip {
+                    switch: Switch::Normals,
+                    target: None,
+                }),
+            ),
+            (ch("x"), none, Some(Action::Axes)),
+            (ch("g"), none, Some(Action::Grid)),
+            (ch("i"), none, Some(Action::Legend)),
+            (ch("a"), none, Some(Action::ToggleAll)),
+            (ch("z"), none, None),
+            (named(NamedKey::Tab), none, None),
+        ];
+        for (k, mods, want) in cases {
+            assert_eq!(key(k.clone(), mods), want, "{k:?} {mods:?}");
+        }
+        // Ctrl+C on the picks panel: the picks
+        let (mut i, ..) = laid_out();
+        i.mods = ctrl;
+        i.cursor = Some((50.0, 105.0));
+        assert_eq!(i.key(&ch("c"), &p), Some(Action::CopyPicks(None)));
+        i.cursor = Some((50.0, 300.0));
+        assert_eq!(i.key(&ch("c"), &p), Some(Action::CopyView));
+    }
+
+    #[test]
+    fn a_key_on_a_legend_row_targets_its_file() {
+        let (mut i, _, b) = laid_out();
+        i.cursor = Some((50.0, 15.0));
+        assert_eq!(i.key(&ch("c"), &legend()), Some(Action::Cycle(Some(b))));
+        assert_eq!(i.key(&ch("+"), &legend()), Some(Action::Resize { target: Some(b), by: 1 }));
+        assert_eq!(
+            i.key(&ch("w"), &legend()),
+            Some(Action::Flip {
+                switch: Switch::Wire,
+                target: Some(b)
+            })
+        );
+        // the legend hidden: all files
+        let hidden = Panels::default();
+        assert_eq!(i.key(&ch("c"), &hidden), Some(Action::Cycle(None)));
+        assert_eq!(i.key(&ch("+"), &hidden), Some(Action::Resize { target: None, by: 1 }));
+    }
+
+    #[test]
+    fn every_binding_is_in_the_help() {
+        for (key, label) in BINDINGS {
+            // a key's own line: indented under its group, its help after it
+            assert!(KEYS.contains(&format!("\n    {label}  ")), "{key}: {label}");
+        }
+    }
+
+    #[test]
+    fn mouse_maps_to_actions() {
+        let (left, right) = (Some(MouseButton::Left), Some(MouseButton::Right));
+        let (mut i, a, b) = laid_out();
+        let dpr = 2.0;
+        // legend: the row toggles, the swatch picks a color, right resets
+        i.cursor = Some((50.0, 5.0));
+        assert_eq!(i.button(left, true, dpr), Some(Action::Toggle(a)));
+        assert_eq!(i.button(left, false, dpr), None);
+        i.cursor = Some((5.0, 15.0));
+        assert_eq!(i.button(left, true, dpr), Some(Action::OpenPicker(b)));
+        assert_eq!(i.button(right, true, dpr), Some(Action::ResetFile(b)));
+        i.cursor = Some((50.0, 15.0));
+        assert_eq!(i.button(right, true, dpr), Some(Action::ResetFile(b)));
+        // picks panel: left copies the row's pick, right takes it off
+        i.cursor = Some((50.0, 115.0));
+        assert_eq!(i.button(left, true, dpr), Some(Action::CopyPicks(Some(1))));
+        assert_eq!(i.button(right, true, dpr), Some(Action::Unpick(Some(1))));
+        // on the scene: Shift + click picks, Shift + right click unpicks
+        i.cursor = Some((300.0, 300.0));
+        i.mods.shift = true;
+        assert_eq!(i.button(left, true, dpr), None);
+        assert_eq!(i.button(left, false, dpr), Some(Action::Pick((300.0, 300.0))));
+        assert_eq!(i.button(right, true, dpr), None);
+        assert_eq!(i.button(right, false, dpr), Some(Action::Unpick(None)));
+        // a double click: the second one orbits there, in physical pixels
+        let mut i = Input {
+            cursor: Some((300.0, 300.0)),
+            ..Input::default()
+        };
+        i.button(left, true, dpr);
+        assert_eq!(i.button(left, false, dpr), None, "one click");
+        i.button(left, true, dpr);
+        assert_eq!(i.button(left, false, dpr), Some(Action::OrbitAt((600.0, 600.0))));
+        // a drag with a button down on the view
+        let at = PhysicalPoint { x: 620.0, y: 600.0 };
+        assert_eq!(i.cursor((310.0, 300.0), at), None, "no button down");
+        i.button(right, true, dpr);
+        assert_eq!(
+            i.cursor((320.0, 305.0), at),
+            Some(Action::Drag {
+                button: MouseButton::Right,
+                delta: (10.0, 5.0),
+                at,
+                mods: Modifiers::default()
+            })
+        );
+        // the wheel: the picks panel scrolls, Alt sizes all, a legend row its file's,
+        // Shift the field of view, anywhere else a zoom
+        let (mut i, a, _) = laid_out();
+        let notch = WHEEL_NOTCH;
+        i.cursor = Some((50.0, 105.0));
+        assert_eq!(i.wheel(notch, notch, &legend()), Some(Action::ScrollPicks { up: true }));
+        assert_eq!(i.wheel(-notch, -notch, &legend()), Some(Action::ScrollPicks { up: false }));
+        i.cursor = Some((300.0, 300.0));
+        i.mods.alt = true;
+        assert_eq!(
+            i.wheel(2.0 * notch, 2.0 * notch, &legend()),
+            Some(Action::Resize { target: None, by: 2 })
+        );
+        i.mods.alt = false;
+        i.cursor = Some((50.0, 5.0));
+        assert_eq!(i.wheel(-notch, -notch, &legend()), Some(Action::Resize { target: Some(a), by: -1 }));
+        // the legend hidden: its rows are no target, the wheel zooms
+        assert_eq!(
+            i.wheel(notch, notch, &Panels::default()),
+            Some(Action::Zoom { y: notch, mods: i.mods })
+        );
+        i.cursor = Some((300.0, 300.0));
+        i.mods.shift = true;
+        assert_eq!(i.wheel(0.0, notch, &legend()), Some(Action::Fov(-1)));
+        i.mods.shift = false;
+        assert_eq!(i.wheel(notch, notch, &legend()), Some(Action::Zoom { y: notch, mods: i.mods }));
+    }
+
+    // Review Focus 4: a pasted fov off the 5° grid stays until a whole notch
+    #[test]
+    fn a_short_fov_turn_is_no_action() {
+        let mut i = Input {
+            cursor: Some((300.0, 300.0)),
+            mods: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            ..Input::default()
+        };
+        let p = Panels::default();
+        assert_eq!(i.wheel(0.0, -WHEEL_NOTCH / 3.0, &p), None);
+        assert_eq!(i.wheel(0.0, -WHEEL_NOTCH / 3.0, &p), None);
+        assert_eq!(i.wheel(0.0, -WHEEL_NOTCH / 2.0, &p), Some(Action::Fov(1)));
+        assert_eq!(i.wheel(0.0, WHEEL_NOTCH, &p), Some(Action::Fov(-1)));
+    }
+
+    #[test]
+    fn the_open_picker_takes_the_mouse() {
+        let (mut i, a, _) = laid_out();
+        i.picker_rect = Some(rect(200.0, 0.0, 100.0, 100.0));
+        let open = Panels {
+            picker: Some(a),
+            ..legend()
+        };
+        let (dpr, height) = (2.0, 600.0);
+        let moved = WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: (500.0, 100.0).into(),
+        };
+        assert_eq!(i.picker_event(&moved, &Panels::default(), dpr, height), None, "closed");
+        assert_eq!(i.picker_event(&moved, &open, dpr, height), Some(None));
+        assert_eq!(i.cursor, Some((250.0, 50.0)));
+        let press = WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: ElementState::Pressed,
+            button: WinitButton::Left,
+        };
+        assert_eq!(i.picker_event(&press, &open, dpr, height), Some(None), "inside");
+        assert_eq!(i.gui_events.len(), 2);
+        i.cursor = Some((50.0, 5.0));
+        assert_eq!(
+            i.picker_event(&press, &open, dpr, height),
+            Some(Some(Action::ClosePicker)),
+            "outside"
+        );
+        assert_eq!(i.picker_event(&WindowEvent::Focused(true), &open, dpr, height), None);
+    }
+
+    // egui reads three-d's points from the bottom, in physical pixels
+    #[test]
+    fn gui_points_land_on_the_cursor() {
+        let (dpr, height) = (2.0, 600.0);
+        let p = gui_point((30.0, 40.0), dpr, height);
+        assert_eq!((p.x / dpr, (height - p.y) / dpr), (30.0, 40.0));
+    }
+
+    #[test]
+    fn shift_click_not_drag() {
+        let (mut press, l) = (None, Some(MouseButton::Left));
+        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, l, true), None);
+        assert_eq!(
+            shift_click(&mut press, Some((11.0, 12.0)), true, l, false),
+            Some((MouseButton::Left, (11.0, 12.0)))
+        );
+        // a drag pans, and without Shift (or with the middle button) nothing picks
+        shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
+        assert_eq!(shift_click(&mut press, Some((40.0, 10.0)), true, l, false), None);
+        shift_click(&mut press, Some((10.0, 10.0)), false, l, true);
+        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), false, l, false), None);
+        let m = Some(MouseButton::Middle);
+        shift_click(&mut press, Some((10.0, 10.0)), true, m, true);
+        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, m, false), None);
+    }
+
+    #[test]
+    fn left_click_not_drag() {
+        let (mut press, l, r) = (None, Some(MouseButton::Left), Some(MouseButton::Right));
+        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), false, l, true), None);
+        assert_eq!(left_click(&mut press, Some((11.0, 10.0)), false, l, false), Some((11.0, 10.0)));
+        // a drag orbits; Shift picks; the right button pans
+        left_click(&mut press, Some((10.0, 10.0)), false, l, true);
+        assert_eq!(left_click(&mut press, Some((40.0, 10.0)), false, l, false), None);
+        left_click(&mut press, Some((10.0, 10.0)), true, l, true);
+        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), true, l, false), None);
+        left_click(&mut press, Some((10.0, 10.0)), false, r, true);
+        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), false, r, false), None);
+    }
+
+    #[test]
+    fn shift_click_needs_shift_on_the_same_button_throughout() {
+        let (mut press, l, r) = (None, Some(MouseButton::Left), Some(MouseButton::Right));
+        // pressed without Shift, released with it: no pick
+        shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
+        shift_click(&mut press, Some((10.0, 10.0)), false, l, false);
+        shift_click(&mut press, Some((50.0, 50.0)), false, l, true);
+        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, l, false), None);
+        // Shift + left pressed, right released: neither picks nor removes
+        shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
+        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, r, false), None);
+    }
+
+    // a touchpad's small turns add up to whole steps, a notch at a time
+    #[test]
+    fn wheel_steps_on_whole_notches() {
+        let mut pending = 0.0;
+        let steps: Vec<i32> = iter::repeat_n(WHEEL_NOTCH / 4.0, 8).map(|d| notches(&mut pending, d)).collect();
+        assert_eq!(steps, [0, 0, 0, 1, 0, 0, 0, 1]);
+        assert_eq!(notches(&mut pending, WHEEL_NOTCH * 3.0), 3);
+        // a turn back starts from nothing: no step owed either way
+        notches(&mut pending, WHEEL_NOTCH * 0.75);
+        assert_eq!(notches(&mut pending, -WHEEL_NOTCH * 0.5), 0);
+        assert_eq!(notches(&mut pending, -WHEEL_NOTCH * 0.5), -1);
+        // a turn that isn't a number counts for nothing, and spoils nothing
+        notches(&mut pending, WHEEL_NOTCH * 0.5);
+        for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(notches(&mut pending, odd), 0);
+        }
+        assert_eq!(notches(&mut pending, WHEEL_NOTCH * 0.5), 1);
+        let mut spoilt = f32::NAN;
+        assert_eq!(notches(&mut spoilt, WHEEL_NOTCH), 1);
+        assert_eq!(spoilt, 0.0);
+    }
+
+    /// The field of view after a wheel turn of `delta`, as the app applies
+    /// `fov_steps`: a whole step a notch; short of one, `fov` as it is.
+    fn wheel_fov(fov: f32, pending: &mut f32, delta: f32) -> f32 {
+        fov_steps(pending, delta).map_or(fov, |steps| step_fov(fov, steps))
+    }
+
+    // Shift + wheel: a notch is a whole step of the field of view, a
+    // touchpad's small turns adding up to one
+    #[test]
+    #[expect(clippy::float_cmp_const, reason = "a step must land on the grid exactly")]
+    fn fov_wheel_in_whole_steps() {
+        let (mut fov, mut pending) = (FOV, 0.0);
+        let mut turn = |fov: f32, d: f32| wheel_fov(fov, &mut pending, d);
+        fov = turn(fov, WHEEL_NOTCH);
+        fov = turn(fov, -WHEEL_NOTCH);
+        assert_eq!(fov, FOV);
+        for _ in 0..3 {
+            fov = turn(fov, WHEEL_NOTCH / 3.0 + 0.01);
+        }
+        assert_eq!(fov, FOV + FOV_STEP);
+        fov = turn(fov, f32::NAN);
+        assert_eq!(fov, FOV + FOV_STEP);
+        // a pasted view off the grid stays as it is until a whole notch
+        let mut pending = 0.0;
+        assert_eq!(wheel_fov(46.3, &mut pending, WHEEL_NOTCH / 3.0), 46.3);
+        assert_eq!(wheel_fov(46.3, &mut pending, f32::NAN), 46.3);
+        assert_eq!(wheel_fov(46.3, &mut pending, WHEEL_NOTCH), 50.0);
+    }
+
+    // a turn short of a notch on one row isn't owed to another, nor to all files
+    #[test]
+    fn wheel_leftover_stays_with_its_target() {
+        let mut pending = (None, 0.0);
+        assert_eq!(size_notches(&mut pending, Some(FileId(1)), WHEEL_NOTCH * 0.75), 0);
+        assert_eq!(size_notches(&mut pending, Some(FileId(2)), WHEEL_NOTCH * 0.5), 0);
+        assert_eq!(size_notches(&mut pending, None, WHEEL_NOTCH * 0.5), 0);
+        assert_eq!(size_notches(&mut pending, None, WHEEL_NOTCH * 0.5), 1);
+    }
+}
+
+// }}}

@@ -12,39 +12,42 @@ use std::{
     io::Write,
     iter, mem,
     path::{Path, PathBuf},
-    ptr,
+    ptr, slice,
     sync::{
         Arc, Once,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
-use three_d::{ClearState, Event, Modifiers, MouseButton, PhysicalPoint, RenderTarget, SquareMatrix, Vec3, egui};
+use three_d::{ClearState, Event, Modifiers, PhysicalPoint, RenderTarget, SquareMatrix, Vec3};
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, StartCause, WindowEvent},
+    event::{ElementState, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow},
-    keyboard::{Key, NamedKey},
     platform::run_on_demand::EventLoopExtRunOnDemand,
     window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
 use super::{
     Shown, ViewError, ViewResult, Viewer,
+    action::{
+        Action, Panels, base_style, caps, close_picker, cycle, file_styles, file_tint, flip_switch, layer_styles, legend_mode, legend_size,
+        reset, resize, retint,
+    },
     camera::{
-        View, apply_view, depth_at, is_double, orbit_around, orbit_step, pan_step, parse_view, set_ortho, step_fov, unproject, view_dir,
-        view_text,
+        View, apply_view, depth_at, orbit_around, orbit_step, pan_step, parse_view, set_ortho, step_fov, unproject, view_dir, view_text,
     },
     document::{Document, Entry, done_line},
+    input::{self, mouse_button, wheel, wheel_either},
     load::{Generation, Loaded, Ready, Source, State, load_all},
-    navigate::{WHEEL_NOTCH, WHEEL_PIXEL, ZOOM_MAX, ZOOM_MIN, navigate, pans},
+    navigate::{ZOOM_MAX, ZOOM_MIN, navigate, pans},
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    overlay::{Click, Look, PanelView, click, draw_marks, draw_normals, hint, note, overlay, picker, picks_panel, row, status_line},
+    overlay::{Look, PanelView, draw_marks, draw_normals, hint, note, overlay, picker, picks_panel, row, status_line},
     window::{Gl, scale, viewport, visuals, with_event_loop},
 };
 use crate::{
     FOV, FileId, Input, LoadError, LoadResult, Style, Theme,
-    display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
+    display::{ColorMode, Display, settings},
     is_gltf,
     pick::{self, Pick},
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
@@ -101,12 +104,13 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     let mut app = App {
         generation,
         pending: doc.entries().len(),
-        legend: doc.entries().len() > 1,
+        panels: Panels {
+            legend: doc.entries().len() > 1,
+            ..Panels::default()
+        },
+        input: input::Input::default(),
         normal_lines: NormalLines::default(),
         doc,
-        press: None,
-        left_press: None,
-        last_click: None,
         orbit_at: None,
         orbit_point: false,
         pick_at: None,
@@ -119,30 +123,15 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         err: None,
         failed: vec![],
         display: Display::default(),
-        help: false,
         shot: false,
-        panel: false,
-        panel_rows: vec![],
-        panel_top: None,
-        panel_rect: None,
         clipboard: None,
         copied: None,
-        rows: vec![],
-        swatches: vec![],
-        picker: None,
-        picker_rect: None,
-        gui_events: vec![],
         moved: false,
         view: View::Iso,
         fov: FOV,
         ortho: false,
         axes: true,
         grid: false,
-        cursor: None,
-        button: None,
-        mods: Modifiers::default(),
-        size_wheel: (None, 0.0),
-        fov_wheel: 0.0,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let ran = with_event_loop(|events| {
@@ -180,15 +169,13 @@ struct App {
     generation: Generation,
     /// the files, in legend order, and the points picked on them
     doc: Document,
+    /// the legend, the help, the picks panel and the color picker
+    panels: Panels,
+    /// the keyboard's and the mouse's state, and what the last frame drew
+    /// that a click can land on
+    input: input::Input,
     /// N's lines on screen, kept while the view doesn't change
     normal_lines: NormalLines,
-    /// the button and where it was pressed with Shift, logical pixels
-    press: Option<(MouseButton, (f32, f32))>,
-    /// where the left button was pressed without Shift, logical pixels: a
-    /// click if released there, else a drag
-    left_press: Option<(f32, f32)>,
-    /// the last left click, when and where: the next one may make it double
-    last_click: Option<(Instant, (f32, f32))>,
     /// a double click's pixel, physical, from the top left: the next frame
     /// reads the depth there and orbits around what it hits
     orbit_at: Option<(f32, f32)>,
@@ -217,35 +204,12 @@ struct App {
     failed: Vec<(String, LoadError)>,
     /// how every file is drawn, unless its own overrides say otherwise
     display: Display,
-    /// I: the legend, on from the start with several files
-    legend: bool,
-    /// ? or F1: the keys
-    help: bool,
     /// F12: the next frame saves the scene to a PNG
     shot: bool,
-    /// P: the picks panel, opened by the first pick
-    panel: bool,
-    /// the picks panel's rows on screen, logical pixels, and their pick: a click copies it
-    panel_rows: Vec<(egui::Rect, usize)>,
-    /// the first pick the panel shows, scrolled with the wheel; None follows the newest
-    panel_top: Option<usize>,
-    /// where the picks panel is, logical pixels, while it shows: Ctrl+C on
-    /// it copies the picks, anywhere else the view
-    panel_rect: Option<egui::Rect>,
     /// made at the first copy, and kept: on X11 what's copied goes with it
     clipboard: Option<arboard::Clipboard>,
     /// when the last copy or paste was, and the note that says how it went
     copied: Option<(Instant, String)>,
-    /// the legend's rows on screen, logical pixels, and their file: a click toggles it
-    rows: Vec<(egui::Rect, FileId)>,
-    /// the legend's swatches on screen, logical pixels, and their file: a click opens its picker
-    swatches: Vec<(egui::Rect, FileId)>,
-    /// the file whose color picker is open: the mouse goes to egui, not to the view
-    picker: Option<FileId>,
-    /// where the picker was last drawn, logical pixels: a click outside closes it
-    picker_rect: Option<egui::Rect>,
-    /// the mouse's events for egui while the picker is open, until the next frame
-    gui_events: Vec<Event>,
     /// the user moved the view: a file read later no longer reframes it
     moved: bool,
     /// 1 3 7 9: the view a file read later reframes, R back to iso
@@ -259,16 +223,6 @@ struct App {
     axes: bool,
     /// G: the ground grid
     grid: bool,
-    /// last cursor position, logical pixels
-    cursor: Option<(f32, f32)>,
-    button: Option<MouseButton>,
-    mods: Modifiers,
-    /// the point size's wheel turned short of a notch, in notches, and the
-    /// file it was on (None: all files): a touchpad's small turns add up to
-    /// a step
-    size_wheel: (Option<FileId>, f32),
-    /// the field of view's wheel turned short of a notch, in notches
-    fov_wheel: f32,
 }
 
 impl App {
@@ -361,106 +315,137 @@ impl App {
         Ok(layer)
     }
 
-    /// A key pressed; true if the scene has to be drawn again.
-    fn key(&mut self, event_loop: &ActiveEventLoop, key: &Key) -> bool {
-        let Some(gl) = self.gl.as_mut() else { return false };
-        let Some(c) = key_name(key) else { return false };
-        let shift = self.mods.shift;
-        match c.as_str() {
-            "r" => self.reset_view(),
-            "9" => self.view(View::Iso),
-            "1" => self.view(View::Front),
-            "3" => self.view(View::Right),
-            "7" => self.view(View::Top),
-            "o" => {
+    /// Does what `a` says, on the document, the view and the panels.
+    #[expect(clippy::too_many_lines, reason = "one arm per action, each a line or a few")]
+    fn apply(&mut self, event_loop: &ActiveEventLoop, a: Action) {
+        match a {
+            Action::SetView(v) => self.view(v),
+            Action::Reset => self.reset_view(),
+            Action::Ortho => {
                 self.ortho = !self.ortho;
-                set_ortho(&mut gl.cam, self.ortho, self.fov);
+                if let Some(gl) = self.gl.as_mut() {
+                    set_ortho(&mut gl.cam, self.ortho, self.fov);
+                }
             }
-            // vim's left, down, up, right: as a drag that way, with Shift a pan
-            "h" | "j" | "k" | "l" => {
-                let (dx, dy) = match c.as_str() {
-                    "h" => (-1.0, 0.0),
-                    "j" => (0.0, 1.0),
-                    "k" => (0.0, -1.0),
-                    _ => (1.0, 0.0),
-                };
-                if shift {
-                    pan_step(&mut gl.cam, dx, dy);
-                    // the target leaves the double-clicked point
-                    self.orbit_point = false;
-                } else {
+            Action::Orbit { dx, dy } => {
+                if let Some(gl) = self.gl.as_mut() {
                     orbit_step(&mut gl.cam, self.up, dx, dy);
                 }
                 self.moved = true;
             }
-            "[" => self.zoom_fov(-1),
-            "]" => self.zoom_fov(1),
-            "+" | "=" => self.resize(1),
-            "-" => self.resize(-1),
-            "escape" if close_picker(&mut self.picker) => {}
-            "q" | "escape" => event_loop.exit(),
-            "?" | "f1" => self.help = !self.help,
-            "f11" => toggle_fullscreen(&gl.window),
-            "enter" if self.mods.alt => toggle_fullscreen(&gl.window),
-            "f12" => self.shot = true,
-            "p" => self.panel = !self.panel,
-            "delete" => {
-                while !self.doc.picks.is_empty() {
-                    self.unpick(None);
+            Action::Pan { dx, dy } => {
+                if let Some(gl) = self.gl.as_mut() {
+                    pan_step(&mut gl.cam, dx, dy);
                 }
+                // the target leaves the double-clicked point
+                self.orbit_point = false;
+                self.moved = true;
             }
-            // on the picks panel the picks, anywhere else the view
-            "c" if self.mods.ctrl => {
-                if (self.panel_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y))) {
-                    self.copy(None);
-                } else {
+            Action::Fov(steps) => self.zoom_fov(steps),
+            Action::Drag { button, delta, at, mods } => {
+                // a pan takes the target off the double-clicked point
+                self.orbit_point &= !pans(button, mods.shift);
+                self.navigate(Event::MouseMotion {
+                    button: Some(button),
+                    delta,
+                    position: at,
+                    modifiers: mods,
+                    handled: false,
+                });
+            }
+            Action::Zoom { y, mods } => self.navigate(Event::MouseWheel {
+                delta: (0.0, y),
+                position: PhysicalPoint { x: 0.0, y: 0.0 },
+                modifiers: mods,
+                handled: false,
+            }),
+            Action::OrbitAt(px) => self.orbit_at = Some(px),
+            Action::OrbitAround(at) => self.double_clicked(at),
+            Action::CopyView => {
+                if let Some(gl) = self.gl.as_ref() {
                     let text = view_text(&gl.cam, self.fov, self.ortho);
                     self.clip(text, "copied the view".to_owned());
                 }
             }
-            "v" if self.mods.ctrl => self.paste(),
-            "c" => {
-                let target = self.target();
-                cycle(&mut self.display, &mut self.doc, target);
-            }
-            // meshes' wireframe, flat shading, back faces, the normals, under the mouse rule
-            "w" | "s" | "b" | "n" => {
-                let own = self.target().and_then(|id| self.doc.get_mut(id)).map(|e| &mut e.overrides);
-                let d = &mut self.display;
-                let (all, own) = match c.as_str() {
-                    "w" => (&mut d.wire, own.map(|o| &mut o.wire)),
-                    "s" => (&mut d.flat, own.map(|o| &mut o.flat)),
-                    "n" => (&mut d.normals, own.map(|o| &mut o.normals)),
-                    _ => (&mut d.cull, own.map(|o| &mut o.cull)),
-                };
-                flip(all, own);
-            }
-            "x" => {
-                self.axes = !self.axes;
-                gl.scene.set_axes(self.axes);
-            }
-            "g" => {
-                self.grid = !self.grid;
-                gl.scene.set_grid(self.grid);
-            }
-            "i" => self.legend = !self.legend,
-            "a" => {
-                // any on: all off; all off: all on
-                let on = !gl.scene.visible().iter().any(|v| *v);
-                let flip: Vec<FileId> = (self.doc.entries().iter())
-                    .filter(|f| {
-                        matches!(f.state, State::Shown { layer, .. }
-                            if gl.scene.visible().get(layer).is_some_and(|v| *v != on))
-                    })
-                    .map(|f| f.id)
-                    .collect();
-                for id in flip {
-                    self.toggle(id);
+            Action::Paste => self.paste(event_loop),
+            Action::SetCamera(v) => {
+                if let Some(gl) = self.gl.as_mut() {
+                    self.fov = apply_view(&mut gl.cam, v, gl.scene.radius());
+                    self.ortho = v.4;
+                    self.moved = true;
+                    self.orbit_point = false;
                 }
             }
-            _ => return false,
+            Action::Axes => {
+                self.axes = !self.axes;
+                if let Some(gl) = self.gl.as_mut() {
+                    gl.scene.set_axes(self.axes);
+                }
+            }
+            Action::Grid => {
+                self.grid = !self.grid;
+                if let Some(gl) = self.gl.as_mut() {
+                    gl.scene.set_grid(self.grid);
+                }
+            }
+            Action::Resize { target, by } => resize(&mut self.display, &mut self.doc, target, by),
+            Action::Cycle(target) => cycle(&mut self.display, &mut self.doc, target),
+            Action::Flip { switch, target } => flip_switch(&mut self.display, &mut self.doc, switch, target),
+            Action::Toggle(id) => self.toggle(id),
+            Action::ToggleAll => self.toggle_all(),
+            Action::ResetFile(id) => reset(&mut self.doc, id),
+            Action::OpenPicker(id) => self.panels.picker = Some(id),
+            Action::ClosePicker => self.panels.picker = None,
+            Action::PickColor(id, tint) => self.picked(id, tint),
+            Action::Legend => self.panels.legend = !self.panels.legend,
+            Action::Help => self.panels.help = !self.panels.help,
+            Action::Pick(at) => self.pick(at),
+            Action::PickSurface(at) => self.pick_surface(at),
+            Action::Unpick(n) => self.unpick(n),
+            Action::ClearPicks => {
+                while !self.doc.picks.is_empty() {
+                    self.unpick(None);
+                }
+            }
+            Action::CopyPicks(n) => self.copy(n),
+            Action::ScrollPicks { up } => {
+                self.panels.top = pick::scroll(self.doc.picks.len(), self.panels.top, PANEL_ROWS, up);
+            }
+            Action::PicksPanel => self.panels.picks = !self.panels.picks,
+            Action::SetTheme(theme) => self.set_theme(theme),
+            Action::Screenshot => self.shot = true,
+            Action::Fullscreen => {
+                if let Some(gl) = self.gl.as_ref() {
+                    toggle_fullscreen(&gl.window);
+                }
+            }
+            Action::Escape if close_picker(&mut self.panels.picker) => {}
+            Action::Escape | Action::Quit => event_loop.exit(),
         }
-        true
+    }
+
+    /// A mouse drag or wheel turn on the view: orbit, pan or zoom.
+    fn navigate(&mut self, mut e: Event) {
+        let Some(gl) = self.gl.as_mut() else { return };
+        self.moved = true;
+        let (dpr, r) = (scale(&gl.window), gl.scene.radius());
+        navigate(&mut gl.cam, slice::from_mut(&mut e), dpr, r * ZOOM_MIN, r * ZOOM_MAX, self.up);
+    }
+
+    /// A: any on, all off; all off, all on.
+    fn toggle_all(&mut self) {
+        let Some(gl) = self.gl.as_ref() else { return };
+        let on = !gl.scene.visible().iter().any(|v| *v);
+        let flip: Vec<FileId> = (self.doc.entries().iter())
+            .filter(|f| {
+                matches!(f.state, State::Shown { layer, .. }
+                    if gl.scene.visible().get(layer).is_some_and(|v| *v != on))
+            })
+            .map(|f| f.id)
+            .collect();
+        for id in flip {
+            self.toggle(id);
+        }
     }
 
     /// Frames the scene from the view `v`, ortho and field of view as they
@@ -509,15 +494,6 @@ impl App {
             && let Some(on) = gl.scene.toggle(layer)
         {
             tell(&mut *self.out, format_args!("{}: {}", f.name, if on { "on" } else { "off" }));
-        }
-    }
-
-    /// A Shift click: left picks the point at `at`, right takes the last pick off.
-    fn clicked(&mut self, b: MouseButton, at: (f32, f32)) {
-        if b == MouseButton::Left {
-            self.pick(at);
-        } else {
-            self.unpick(None);
         }
     }
 
@@ -577,8 +553,8 @@ impl App {
             format_args!("{}", pick::line("picked", &p, pick::path_of(&p, |id| given(&self.doc, id)))),
         );
         // the panel shows up with the first pick: no terminal, no stdout
-        self.panel |= self.doc.picks.is_empty();
-        self.panel_top = None;
+        self.panels.picks |= self.doc.picks.is_empty();
+        self.panels.top = None;
         self.doc.picks.push(p);
     }
 
@@ -591,16 +567,6 @@ impl App {
                 &mut *self.out,
                 format_args!("{}", pick::line("removed", &p, pick::path_of(&p, |id| given(&self.doc, id)))),
             );
-        }
-    }
-
-    /// A click on the picks panel's row `n`: left copies that pick, right
-    /// takes it off.
-    fn panel_click(&mut self, b: Option<MouseButton>, n: usize) {
-        match b {
-            Some(MouseButton::Left) => self.copy(Some(n)),
-            Some(MouseButton::Right) => self.unpick(Some(n)),
-            _ => {}
         }
     }
 
@@ -638,20 +604,17 @@ impl App {
 
     /// Ctrl+V: the view the clipboard holds, as Ctrl+C wrote it; anything
     /// else leaves the view as it is and the note says so.
-    fn paste(&mut self) {
+    fn paste(&mut self, event_loop: &ActiveEventLoop) {
         let view = match self.clipboard().map(arboard::Clipboard::get_text) {
             Some(Ok(text)) => parse_view(&text),
             Some(Err(_)) => None,
             None => return self.copied = Some((Instant::now(), "no clipboard".to_owned())),
         };
-        let Some(gl) = self.gl.as_mut() else { return };
+        if self.gl.is_none() {
+            return;
+        }
         match view {
-            Some(v) => {
-                self.fov = apply_view(&mut gl.cam, v, gl.scene.radius());
-                self.ortho = v.4;
-                self.moved = true;
-                self.orbit_point = false;
-            }
+            Some(v) => self.apply(event_loop, Action::SetCamera(v)),
             None => self.copied = Some((Instant::now(), "not a view".to_owned())),
         }
     }
@@ -708,14 +671,14 @@ impl App {
     /// several files, and whether that file is shown.
     fn panel_view(&self) -> PanelView {
         let mut view = PanelView::default();
-        let Some(gl) = self.gl.as_ref().filter(|_| self.panel) else {
+        let Some(gl) = self.gl.as_ref().filter(|_| self.panels.picks) else {
             return view;
         };
         let shown = |file: Option<FileId>| {
             file.is_none_or(|f| (self.doc.get(f).and_then(layer)).is_some_and(|l| gl.scene.visible().get(l).is_some_and(|v| *v)))
         };
         let picks = &self.doc.picks;
-        let range = pick::shown(picks.len(), self.panel_top, PANEL_ROWS);
+        let range = pick::shown(picks.len(), self.panels.top, PANEL_ROWS);
         (view.above, view.below) = (range.start, picks.len() - range.end);
         for (n, p) in picks.iter().enumerate().take(range.end).skip(range.start) {
             let name = (self.doc.entries().len() > 1).then(|| {
@@ -727,26 +690,6 @@ impl App {
             view.rows.push((n, pick::row(n + 1, p, prev), name, shown(p.file)));
         }
         view
-    }
-
-    /// The file a display key acts on: the one whose legend row is under
-    /// the mouse; None, all files, anywhere else or with the legend hidden.
-    fn target(&self) -> Option<FileId> {
-        row(&self.rows, self.cursor).filter(|_| self.legend)
-    }
-
-    /// The point size `by` steps bigger, under the mouse rule.
-    fn resize(&mut self, by: i32) {
-        let target = self.target();
-        resize(&mut self.display, &mut self.doc, target, by);
-    }
-
-    /// The wheel turned `y` wheel units on the point size: its whole
-    /// notches, under the mouse rule.
-    fn wheel_size(&mut self, y: f32) {
-        let target = self.target();
-        let by = size_notches(&mut self.size_wheel, target, y);
-        self.resize(by);
     }
 
     /// Each layer's style this frame, sizes in physical pixels at `dpr`.
@@ -817,102 +760,13 @@ impl App {
         }
     }
 
-    /// A button pressed or released on the scene, `dpr` the window's scale:
-    /// Shift + click picks, Shift + right click takes the last pick off; the
-    /// second click of a double click orbits around the point under it from
-    /// the next frame, which reads the depth there.
-    fn scene_click(&mut self, b: Option<MouseButton>, pressed: bool, dpr: f32) {
-        if let Some((click, at)) = shift_click(&mut self.press, self.cursor, self.mods.shift, b, pressed) {
-            self.clicked(click, at);
+    /// The pointer for where the cursor is now, if it isn't `was` any more:
+    /// a hand on a legend or pick row.
+    fn set_icon(&self, was: CursorIcon) {
+        let now = self.input.icon();
+        if let Some(gl) = self.gl.as_ref().filter(|_| now != was) {
+            gl.window.set_cursor(now);
         }
-        let Some(at) = left_click(&mut self.left_press, self.cursor, self.mods.shift, b, pressed) else {
-            return;
-        };
-        let now = Instant::now();
-        if is_double(self.last_click, now, at) {
-            self.last_click = None;
-            self.orbit_at = Some((at.0 * dpr, at.1 * dpr));
-        } else {
-            self.last_click = Some((now, at));
-        }
-    }
-
-    /// The pointer for where the cursor is: a hand on a legend or pick row.
-    fn icon(&self) -> CursorIcon {
-        if row(&self.rows, self.cursor).is_some() || row(&self.panel_rows, self.cursor).is_some() {
-            CursorIcon::Pointer
-        } else {
-            CursorIcon::Default
-        }
-    }
-
-    /// The mouse while the picker is open: egui's, as three-d's events for
-    /// the next frame, not the view's nor the legend's; a press outside the
-    /// picker closes it and does nothing else. True if the event was the
-    /// picker's (false for any other event, or with the picker closed).
-    fn picker_mouse(&mut self, event: &WindowEvent) -> bool {
-        let Some(gl) = self.gl.as_ref().filter(|_| self.picker.is_some()) else {
-            return false;
-        };
-        let dpr = scale(&gl.window);
-        let height = gl.window.inner_size().cast::<f32>().height;
-        let modifiers = self.mods;
-        #[expect(clippy::wildcard_enum_match_arm, reason = "the mouse's events; the others go on as usual")]
-        let e = match event {
-            WindowEvent::CursorMoved { position, .. } => {
-                let p = position.to_logical::<f32>(f64::from(dpr));
-                // the pointer kept right for when the picker closes
-                let was = self.icon();
-                self.cursor = Some((p.x, p.y));
-                if let Some(gl) = self.gl.as_ref().filter(|_| self.icon() != was) {
-                    gl.window.set_cursor(self.icon());
-                }
-                Some(Event::MouseMotion {
-                    button: None,
-                    delta: (0.0, 0.0),
-                    position: gui_point((p.x, p.y), dpr, height),
-                    modifiers,
-                    handled: false,
-                })
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                let pressed = *state == ElementState::Pressed;
-                let inside = (self.picker_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y)));
-                if pressed && !inside {
-                    self.picker = None;
-                    self.request_redraw();
-                    return true;
-                }
-                let at = self.cursor.map(|c| gui_point(c, dpr, height));
-                mouse_button(*button).zip(at).map(|(button, position)| {
-                    if pressed {
-                        Event::MousePress {
-                            button,
-                            position,
-                            modifiers,
-                            handled: false,
-                        }
-                    } else {
-                        Event::MouseRelease {
-                            button,
-                            position,
-                            modifiers,
-                            handled: false,
-                        }
-                    }
-                })
-            }
-            WindowEvent::MouseWheel { delta, .. } => self.cursor.map(|c| Event::MouseWheel {
-                delta: (0.0, wheel(*delta, dpr)),
-                position: gui_point(c, dpr, height),
-                modifiers,
-                handled: false,
-            }),
-            _ => return false,
-        };
-        self.gui_events.extend(e);
-        self.request_redraw();
-        true
     }
 
     fn request_redraw(&self) {
@@ -939,7 +793,7 @@ impl App {
         }
         let status = self.copied.as_ref().map(|(_, s)| s.as_str());
         let looks = self.looks();
-        let tint = self.picker.and_then(|id| self.tint(id));
+        let tint = self.panels.picker.and_then(|id| self.tint(id));
         let Some(dpr) = self.gl.as_ref().map(|gl| scale(&gl.window)) else {
             return;
         };
@@ -972,7 +826,7 @@ impl App {
         if !files.is_empty() && !self.normal_lines.complete() {
             gl.window.request_redraw();
         }
-        let (visible, legend, help) = (gl.scene.visible(), self.legend, self.help);
+        let (visible, legend, help) = (gl.scene.visible(), self.panels.legend, self.panels.help);
         let state = status_line(
             self.ortho,
             self.fov,
@@ -981,11 +835,12 @@ impl App {
             gl.scene.grid_size(&gl.cam),
         );
         let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
-        let (hover, over) = (row(&self.rows, self.cursor), row(&self.panel_rows, self.cursor));
-        let (rows, swatches) = (&mut self.rows, &mut self.swatches);
-        let (panel_rows, panel_rect) = (&mut self.panel_rows, &mut self.panel_rect);
-        let mut events = mem::take(&mut self.gui_events);
-        let (open, mut color) = (self.picker, tint);
+        let input = &mut self.input;
+        let (hover, over) = (row(&input.rows, input.cursor), row(&input.panel_rows, input.cursor));
+        let (rows, swatches) = (&mut input.rows, &mut input.swatches);
+        let (panel_rows, panel_rect) = (&mut input.panel_rows, &mut input.panel_rect);
+        let mut events = mem::take(&mut input.gui_events);
+        let (open, mut color) = (self.panels.picker, tint);
         let mut shown = None;
         gl.gui.update(&mut events, ms, vp, dpr, |ui| {
             (*rows, *swatches) = overlay(ui, self.doc.entries(), visible, &looks, hover, legend, help);
@@ -1015,15 +870,15 @@ impl App {
             event_loop.exit();
         }
         // no row for the picker's file (the legend hidden): it closes
-        self.picker = self.picker.filter(|_| shown.is_some());
-        self.picker_rect = shown.map(|(r, _)| r);
-        if let (Some(id), Some((_, true)), Some(c)) = (self.picker, shown, color) {
+        self.panels.picker = self.panels.picker.filter(|_| shown.is_some());
+        self.input.picker_rect = shown.map(|(r, _)| r);
+        if let (Some(id), Some((_, true)), Some(c)) = (self.panels.picker, shown, color) {
             // the scene was drawn before the picker: again, with the new color
-            self.picked(id, c);
+            self.apply(event_loop, Action::PickColor(id, c));
             self.request_redraw();
         }
         if let Some(p) = picked {
-            self.pick_surface(p);
+            self.apply(event_loop, Action::PickSurface(p));
             self.request_redraw();
         }
         if let Some((pixels, width, height)) = shot {
@@ -1031,7 +886,7 @@ impl App {
             self.request_redraw();
         }
         if let Some(at) = center {
-            self.double_clicked(at);
+            self.apply(event_loop, Action::OrbitAround(at));
         }
     }
 
@@ -1072,7 +927,7 @@ impl ApplicationHandler<Loaded> for App {
         match event {
             Loaded::Part { id, ready, .. } => self.part(event_loop, id, *ready),
             Loaded::Done { id, result, .. } => self.done(event_loop, id, result),
-            Loaded::Scheme(scheme) if self.follow => self.set_theme(theme_of(Some(scheme))),
+            Loaded::Scheme(scheme) if self.follow => self.apply(event_loop, Action::SetTheme(theme_of(Some(scheme)))),
             // a forced theme stays
             Loaded::Scheme(_) => {}
         }
@@ -1084,118 +939,59 @@ impl ApplicationHandler<Loaded> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
-        if self.picker_mouse(&event) {
-            return;
-        }
-        let Some(gl) = self.gl.as_mut() else { return };
+        let Some(gl) = self.gl.as_ref() else { return };
         let dpr = scale(&gl.window);
-        let mut events = vec![];
+        let height = gl.window.inner_size().cast::<f32>().height;
+        let icon = self.input.icon();
+        // the picker open: the mouse is egui's
+        if let Some(a) = self.input.picker_event(&event, &self.panels, dpr, height) {
+            // the pointer kept right for when the picker closes
+            self.set_icon(icon);
+            if let Some(a) = a {
+                self.apply(event_loop, a);
+            }
+            return self.request_redraw();
+        }
         #[expect(clippy::wildcard_enum_match_arm, reason = "winit has dozens of events; these are ours")]
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(_) => gl.window.resize_surface(&gl.surface, &gl.ctx),
+        let a = match event {
+            WindowEvent::CloseRequested => Some(Action::Quit),
+            WindowEvent::Resized(_) => {
+                gl.window.resize_surface(&gl.surface, &gl.ctx);
+                None
+            }
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
-                self.mods = Modifiers {
+                self.input.mods = Modifiers {
                     alt: m.alt_key(),
                     ctrl: m.control_key(),
                     shift: m.shift_key(),
                     command: m.control_key(),
                 };
+                None
             }
-            WindowEvent::MouseInput { state, button, .. } => {
-                let (b, pressed) = (mouse_button(button), state == ElementState::Pressed);
-                // on a pick's row, left copies it, right takes it off
-                if let Some(n) = row(&self.panel_rows, self.cursor).filter(|_| pressed) {
-                    self.panel_click(b, n);
-                    return self.request_redraw();
-                }
-                // on a legend row, left turns its file off or on, or on its
-                // swatch opens its color picker; right brings it back to the
-                // all-files settings; none moves the view
-                if let Some(c) = click(&self.rows, &self.swatches, self.cursor).filter(|_| pressed) {
-                    match (b, c) {
-                        (Some(MouseButton::Left), Click::Swatch(id)) => self.picker = Some(id),
-                        (Some(MouseButton::Left), Click::Row(id)) => self.toggle(id),
-                        (Some(MouseButton::Right), Click::Swatch(id) | Click::Row(id)) => reset(&mut self.doc, id),
-                        _ => {}
-                    }
-                    self.button = None;
-                    return self.request_redraw();
-                }
-                self.button = b.filter(|_| pressed);
-                self.scene_click(b, pressed, dpr);
-                // a button moves nothing by itself: the cursor's motion does
-                return self.request_redraw();
-            }
+            WindowEvent::MouseInput { state, button, .. } => self.input.button(mouse_button(button), state == ElementState::Pressed, dpr),
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(f64::from(dpr));
-                if let (Some((x, y)), Some(b)) = (self.cursor, self.button) {
-                    // a pan takes the target off the double-clicked point
-                    self.orbit_point &= !pans(b, self.mods.shift);
-                    let at = position.cast::<f32>();
-                    events.push(Event::MouseMotion {
-                        button: Some(b),
-                        delta: (p.x - x, p.y - y),
-                        position: PhysicalPoint { x: at.x, y: at.y },
-                        modifiers: self.mods,
-                        handled: false,
-                    });
-                }
-                let on_row = |c| (row(&self.rows, c), row(&self.panel_rows, c));
-                let was = on_row(self.cursor);
-                self.cursor = Some((p.x, p.y));
+                let at = position.cast::<f32>();
+                let a = self.input.cursor((p.x, p.y), PhysicalPoint { x: at.x, y: at.y });
                 // the row under the cursor is highlighted: the one the wheel and clicks act on
-                let now = on_row(self.cursor);
-                if now != was {
-                    gl.window.set_cursor(if now == (None, None) {
-                        CursorIcon::Default
-                    } else {
-                        CursorIcon::Pointer
-                    });
-                    gl.window.request_redraw();
-                }
+                self.set_icon(icon);
+                a
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let y = wheel(delta, dpr);
-                // the wheel on the picks panel scrolls it, a row a step
-                if row(&self.panel_rows, self.cursor).is_some() {
-                    self.panel_top = pick::scroll(self.doc.picks.len(), self.panel_top, PANEL_ROWS, y > 0.0);
-                    return self.request_redraw();
-                }
-                // Alt + wheel sizes the points, and so does the wheel on a legend
-                // row, that file's: not the view
-                // (`target()`, spelled out: `gl` holds `self` for the view below)
-                if self.mods.alt || (self.legend && row(&self.rows, self.cursor).is_some()) {
-                    self.wheel_size(y);
-                    return self.request_redraw();
-                }
-                // Shift + wheel: the field of view, up narrows it as a zoom in
-                if self.mods.shift {
-                    let fov = wheel_fov(self.fov, &mut self.fov_wheel, -wheel_either(delta, dpr));
-                    self.set_fov(fov);
-                    return self.request_redraw();
-                }
-                events.push(Event::MouseWheel {
-                    delta: (0.0, y),
-                    position: PhysicalPoint { x: 0.0, y: 0.0 },
-                    modifiers: self.mods,
-                    handled: false,
-                });
-            }
+            WindowEvent::MouseWheel { delta, .. } => self.input.wheel(wheel(delta, dpr), wheel_either(delta, dpr), &self.panels),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if self.key(event_loop, &event.logical_key.clone()) {
-                    self.request_redraw();
-                }
-                return;
+                let Some(a) = self.input.key(&event.logical_key, &self.panels) else {
+                    return;
+                };
+                Some(a)
             }
             WindowEvent::RedrawRequested => return self.redraw(event_loop),
             _ => return,
+        };
+        if let Some(a) = a {
+            self.apply(event_loop, a);
         }
-        self.moved |= !events.is_empty();
-        let r = gl.scene.radius();
-        navigate(&mut gl.cam, &mut events, dpr, r * ZOOM_MIN, r * ZOOM_MAX, self.up);
-        gl.window.request_redraw();
+        self.request_redraw();
     }
 }
 
@@ -1208,276 +1004,9 @@ fn resolve(forced: Option<&'static Theme>, scheme: Option<u32>) -> &'static Them
     forced.unwrap_or_else(|| theme_of(scheme))
 }
 
-/// Each shown file's base tint from `theme`; a color picked is an override,
-/// left alone.
-fn retint(files: &mut [Entry], theme: &Theme) {
-    for f in files {
-        if let State::Shown { tint, .. } = &mut f.state {
-            *tint = theme.tint(f.slot);
-        }
-    }
-}
-
-/// A file's tint, its own or its base one, once it's shown.
-fn file_tint(f: &Entry) -> Option<[f32; 3]> {
-    let State::Shown { tint, .. } = &f.state else {
-        return None;
-    };
-    Some(f.overrides.tint.unwrap_or(*tint))
-}
-
-/// What a file can show, None while it isn't (loading, failed).
-fn caps(f: &Entry) -> Option<&Caps> {
-    match &f.state {
-        State::Shown { caps, .. } => Some(caps),
-        State::Loading | State::Failed => None,
-    }
-}
-
-/// Each file's style, in legend order (None while it isn't shown): its
-/// settings over `all`, its tint `theme.tint(slot)`, sizes times `dpr`.
-fn file_styles(all: &Display, files: &[Entry], theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
-    (files.iter())
-        .map(|f| {
-            let c = caps(f)?;
-            let s = settings(all, &f.overrides, c, theme.tint(f.slot));
-            Some(Style {
-                size: s.size * dpr,
-                shade: shade(&s.color, &c.fields),
-                tint: s.tint,
-                wire: s.wire,
-                flat: s.flat,
-                cull: s.cull,
-                ..Style::default()
-            })
-        })
-        .collect()
-}
-
-/// The style of a layer no shown file owns (a STEP file that failed after
-/// some solids were in): the all-files settings, its own colors.
-fn base_style(all: &Display, dpr: f32) -> Style {
-    Style {
-        size: point_size(all.size_step) * dpr,
-        wire: all.wire,
-        flat: all.flat,
-        cull: all.cull,
-        ..Style::default()
-    }
-}
-
-/// Each of the scene's `layers` styles: a shown file's own on its layer,
-/// `base` on any other. `files` is each file's layer and style, if shown.
-fn layer_styles(layers: usize, base: Style, files: impl Iterator<Item = (Option<usize>, Option<Style>)>) -> Vec<Style> {
-    let mut styles = vec![base; layers];
-    for (layer, s) in files {
-        if let (Some(slot), Some(s)) = (layer.and_then(|l| styles.get_mut(l)), s) {
-            *slot = s;
-        }
-    }
-    styles
-}
-
-/// W, S, B: a switch flipped, the `own` file's from what it shows (its
-/// value or `all`'s), else `all`, its overrides kept.
-fn flip(all: &mut bool, own: Option<&mut Option<bool>>) {
-    match own {
-        Some(o) => *o = Some(!o.unwrap_or(*all)),
-        None => *all = !*all,
-    }
-}
-
-/// C: the `target` file's next color mode among its own, from the one it
-/// shows (auto when the mode it's given is one it lacks); without a target,
-/// all files' next mode among any file's, overrides kept. A step that
-/// changes no file's colors (RGB right after auto, when auto is RGB) is
-/// skipped, so every press shows; auto never is, so C always comes back to
-/// the startup look. A file not shown yet has no modes:
-/// nothing changes.
-fn cycle(all: &mut Display, doc: &mut Document, target: Option<FileId>) {
-    // the colors every shown file gets: what a step must change
-    let colors = |all: &Display, doc: &Document| -> Vec<ColorMode> {
-        (doc.entries().iter())
-            .filter_map(|f| Some(settings(all, &f.overrides, caps(f)?, [0.0; 3]).color))
-            .collect()
-    };
-    let before = colors(all, doc);
-    let Some(id) = target else {
-        let among = union_modes(doc.entries().iter().filter_map(caps));
-        for _ in 0..among.len() {
-            all.color = next(&all.color, &among);
-            if all.color == ColorMode::Auto || colors(all, doc) != before {
-                break;
-            }
-        }
-        return;
-    };
-    let Some(f) = doc.get(id) else { return };
-    let Some(c) = caps(f) else { return };
-    let among = modes(c);
-    let wanted = f.overrides.color.as_ref().unwrap_or(&all.color);
-    let mut m = if among.contains(wanted) { wanted.clone() } else { ColorMode::Auto };
-    for _ in 0..among.len() {
-        m = next(&m, &among);
-        if let Some(f) = doc.get_mut(id) {
-            f.overrides.color = Some(m.clone());
-        }
-        if m == ColorMode::Auto || colors(all, doc) != before {
-            break;
-        }
-    }
-}
-
-/// The point size a file's legend row says, logical px: the file's as
-/// drawn, when it isn't all files' drawn size.
-fn legend_size(all: &Display, s: &Settings) -> Option<f32> {
-    // the same step is the very same size, bit for bit
-    (s.size.to_bits() != point_size(all.size_step).to_bits()).then_some(s.size)
-}
-
-/// The mode a file's legend row names, `shown` the one it's drawn in: the
-/// one it wants when that isn't auto and it has it; auto when C left the
-/// file there while all files are on another mode, which it then won't follow.
-fn legend_mode(all: &Display, o: &Overrides, shown: &ColorMode) -> Option<ColorMode> {
-    if o.color == Some(ColorMode::Auto) && all.color != ColorMode::Auto {
-        return Some(ColorMode::Auto);
-    }
-    let wanted = o.color.as_ref().unwrap_or(&all.color);
-    (*wanted != ColorMode::Auto && shown == wanted).then(|| shown.clone())
-}
-
-/// The point size `by` steps bigger (+ and -, Alt + wheel, the wheel on a
-/// legend row), within `STEP_MIN..=STEP_MAX`: the `target` file's, from the
-/// size it's drawn at, kept as steps from all files'; or all files', each
-/// file's steps from theirs kept.
-fn resize(all: &mut Display, doc: &mut Document, target: Option<FileId>, by: i32) {
-    let within = |k: i32| k.clamp(STEP_MIN, STEP_MAX);
-    match target.and_then(|id| doc.get_mut(id)).map(|f| &mut f.overrides) {
-        Some(o) => {
-            let drawn = within(all.size_step.saturating_add(o.size_offset.unwrap_or(0)));
-            o.size_offset = Some(within(drawn.saturating_add(by)) - all.size_step);
-        }
-        None => all.size_step = within(all.size_step.saturating_add(by)),
-    }
-}
-
-/// The field of view after a wheel turn of `delta` wheel units, `pending`
-/// the turn left short of a notch: a whole step a notch; short of one,
-/// `fov` as it is, even off the 5° grid (a pasted view).
-fn wheel_fov(fov: f32, pending: &mut f32, delta: f32) -> f32 {
-    match notches(pending, delta) {
-        0 => fov,
-        steps => step_fov(fov, steps),
-    }
-}
-
-/// The point size's whole steps for a wheel turn of `delta` on `target`
-/// (a legend row's file, or None for all files), `pending` the turn left
-/// short of a notch and the target it was on: another target starts over.
-fn size_notches(pending: &mut (Option<FileId>, f32), target: Option<FileId>, delta: f32) -> i32 {
-    if pending.0 != target {
-        *pending = (target, 0.0);
-    }
-    notches(&mut pending.1, delta)
-}
-
-/// The whole notches in `pending` and a turn of `delta` wheel units, the
-/// rest kept in `pending` for the next turn; a turn the other way starts
-/// over, so a touchpad never stalls nor jumps. A turn that isn't a number
-/// is no turn, and leaves nothing behind.
-fn notches(pending: &mut f32, delta: f32) -> i32 {
-    if !pending.is_finite() {
-        *pending = 0.0;
-    }
-    let turn = delta / WHEEL_NOTCH;
-    if !turn.is_finite() {
-        return 0;
-    }
-    if *pending * turn < 0.0 {
-        *pending = 0.0;
-    }
-    *pending += turn;
-    let whole = pending.trunc();
-    *pending -= whole;
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "a finite wheel turn's notches, far below i32's range"
-    )]
-    let whole = whole as i32;
-    whole
-}
-
-/// A right click on the file `id`'s legend row: back to the all-files settings.
-fn reset(doc: &mut Document, id: FileId) {
-    if let Some(f) = doc.get_mut(id) {
-        f.overrides = Overrides::default();
-    }
-}
-
 // }}}
 
 // ========================================== Helpers ========================================== {{{
-
-/// A Shift click from the mouse buttons' events: the button and where it
-/// was kept in `press` when pressed; on release, where it ended, if Shift is
-/// still down, it's the same button and it moved too little to be a drag (a
-/// Shift drag pans). Only left and right count.
-fn shift_click(
-    press: &mut Option<(MouseButton, (f32, f32))>,
-    cursor: Option<(f32, f32)>,
-    shift: bool,
-    b: Option<MouseButton>,
-    pressed: bool,
-) -> Option<(MouseButton, (f32, f32))> {
-    if pressed {
-        // every press starts over: one without Shift leaves nothing behind
-        *press = b
-            .zip(cursor)
-            .filter(|(b, _)| shift && matches!(b, MouseButton::Left | MouseButton::Right));
-        return None;
-    }
-    let (down, from) = press.take()?;
-    let to = cursor?;
-    (shift && b == Some(down) && pick::is_click(from, to)).then_some((down, to))
-}
-
-/// A plain left click from the buttons' events, as `shift_click` without
-/// Shift: where it ended, if it moved too little to be a drag (a drag
-/// orbits).
-fn left_click(
-    press: &mut Option<(f32, f32)>,
-    cursor: Option<(f32, f32)>,
-    shift: bool,
-    b: Option<MouseButton>,
-    pressed: bool,
-) -> Option<(f32, f32)> {
-    let left = !shift && b == Some(MouseButton::Left);
-    if pressed {
-        *press = cursor.filter(|_| left);
-        return None;
-    }
-    let from = press.take()?;
-    let to = cursor?;
-    (left && pick::is_click(from, to)).then_some(to)
-}
-
-/// A key as `App::key` matches it: a character in lower case, a named key
-/// we use by its name; None for any other.
-fn key_name(key: &Key) -> Option<String> {
-    #[expect(clippy::wildcard_enum_match_arm, reason = "the keys we use; every other one does nothing")]
-    let name = match key {
-        Key::Character(c) => return Some(c.to_lowercase()),
-        Key::Named(NamedKey::Escape) => "escape",
-        Key::Named(NamedKey::Delete) => "delete",
-        Key::Named(NamedKey::Enter) => "enter",
-        Key::Named(NamedKey::F1) => "f1",
-        Key::Named(NamedKey::F11) => "f11",
-        Key::Named(NamedKey::F12) => "f12",
-        _ => return None,
-    };
-    Some(name.to_owned())
-}
 
 /// F11, Alt+Enter: borderless full screen on the window's monitor, or back.
 fn toggle_fullscreen(w: &Window) {
@@ -1518,54 +1047,6 @@ fn local_now() -> (i32, u32, u32, u32, u32, u32) {
         u(tm.tm_min),
         u(tm.tm_sec),
     )
-}
-
-/// Esc: closes the color picker if it's open (true); else it quits.
-fn close_picker(picker: &mut Option<FileId>) -> bool {
-    picker.take().is_some()
-}
-
-/// A point in logical pixels from the top, as the cursor is, where three-d's
-/// egui reads it: physical pixels from the bottom of a window `height`
-/// physical pixels high.
-fn gui_point((x, y): (f32, f32), dpr: f32, height: f32) -> PhysicalPoint {
-    PhysicalPoint {
-        x: x * dpr,
-        y: height - y * dpr,
-    }
-}
-
-/// A wheel turn in three-d's wheel units, up positive.
-fn wheel(delta: MouseScrollDelta, dpr: f32) -> f32 {
-    wheel_xy(delta, dpr).1
-}
-
-/// The wheel's larger axis, in the same units: with Shift held macOS and
-/// some mice send the vertical wheel as horizontal.
-fn wheel_either(delta: MouseScrollDelta, dpr: f32) -> f32 {
-    let (x, y) = wheel_xy(delta, dpr);
-    if x.abs() > y.abs() { x } else { y }
-}
-
-fn wheel_xy(delta: MouseScrollDelta, dpr: f32) -> (f32, f32) {
-    match delta {
-        MouseScrollDelta::LineDelta(x, y) => (x * WHEEL_NOTCH, y * WHEEL_NOTCH),
-        MouseScrollDelta::PixelDelta(d) => {
-            let d = d.to_logical::<f32>(f64::from(dpr));
-            (d.x * WHEEL_PIXEL, d.y * WHEEL_PIXEL)
-        }
-    }
-}
-
-/// The buttons that move the view, click legend rows and pick.
-fn mouse_button(b: WinitButton) -> Option<MouseButton> {
-    #[expect(clippy::wildcard_enum_match_arm, reason = "the three buttons that move the view")]
-    match b {
-        WinitButton::Left => Some(MouseButton::Left),
-        WinitButton::Right => Some(MouseButton::Right),
-        WinitButton::Middle => Some(MouseButton::Middle),
-        _ => None,
-    }
 }
 
 /// The normals for N of `f`, the `i`-th file in the legend: its points (a
@@ -1643,8 +1124,7 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DARK, LIGHT, Shade, display::POINT_STEP, viewer::camera::FOV_STEP};
-    use three_d::AxisAlignedBoundingBox;
+    use crate::{DARK, LIGHT};
 
     // F12's file: in the current directory, or the pictures' from `/`
     #[test]
@@ -1661,423 +1141,10 @@ mod tests {
     }
 
     #[test]
-    fn esc_closes_the_picker_before_it_quits() {
-        let mut picker = Some(FileId(1));
-        assert!(close_picker(&mut picker), "the first Esc closes the picker");
-        assert_eq!(picker, None);
-        assert!(!close_picker(&mut picker), "the next one quits");
-    }
-
-    // egui reads three-d's points from the bottom, in physical pixels
-    #[test]
-    fn gui_points_land_on_the_cursor() {
-        let (dpr, height) = (2.0, 600.0);
-        let p = gui_point((30.0, 40.0), dpr, height);
-        assert_eq!((p.x / dpr, (height - p.y) / dpr), (30.0, 40.0));
-    }
-
-    #[test]
-    fn shift_click_not_drag() {
-        let (mut press, l) = (None, Some(MouseButton::Left));
-        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, l, true), None);
-        assert_eq!(
-            shift_click(&mut press, Some((11.0, 12.0)), true, l, false),
-            Some((MouseButton::Left, (11.0, 12.0)))
-        );
-        // a drag pans, and without Shift (or with the middle button) nothing picks
-        shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
-        assert_eq!(shift_click(&mut press, Some((40.0, 10.0)), true, l, false), None);
-        shift_click(&mut press, Some((10.0, 10.0)), false, l, true);
-        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), false, l, false), None);
-        let m = Some(MouseButton::Middle);
-        shift_click(&mut press, Some((10.0, 10.0)), true, m, true);
-        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, m, false), None);
-    }
-
-    #[test]
-    fn left_click_not_drag() {
-        let (mut press, l, r) = (None, Some(MouseButton::Left), Some(MouseButton::Right));
-        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), false, l, true), None);
-        assert_eq!(left_click(&mut press, Some((11.0, 10.0)), false, l, false), Some((11.0, 10.0)));
-        // a drag orbits; Shift picks; the right button pans
-        left_click(&mut press, Some((10.0, 10.0)), false, l, true);
-        assert_eq!(left_click(&mut press, Some((40.0, 10.0)), false, l, false), None);
-        left_click(&mut press, Some((10.0, 10.0)), true, l, true);
-        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), true, l, false), None);
-        left_click(&mut press, Some((10.0, 10.0)), false, r, true);
-        assert_eq!(left_click(&mut press, Some((10.0, 10.0)), false, r, false), None);
-    }
-
-    #[test]
-    fn shift_click_needs_shift_on_the_same_button_throughout() {
-        let (mut press, l, r) = (None, Some(MouseButton::Left), Some(MouseButton::Right));
-        // pressed without Shift, released with it: no pick
-        shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
-        shift_click(&mut press, Some((10.0, 10.0)), false, l, false);
-        shift_click(&mut press, Some((50.0, 50.0)), false, l, true);
-        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, l, false), None);
-        // Shift + left pressed, right released: neither picks nor removes
-        shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
-        assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, r, false), None);
-    }
-
-    fn tinted(fields: &[&str]) -> Caps {
-        Caps {
-            mesh: false,
-            rgb: false,
-            normals: false,
-            fields: fields.iter().map(|s| (*s).to_owned()).collect(),
-            auto: ColorMode::Tint,
-        }
-    }
-
-    /// A document of files shown with these caps, each on its own layer
-    /// and with its slot's tint.
-    fn shown(caps: Vec<Caps>) -> (Document, Vec<FileId>) {
-        let mut doc = Document::new();
-        let ids = (caps.into_iter().enumerate())
-            .map(|(i, caps)| {
-                let id = doc.add(format!("f{i}"), format!("f{i}"));
-                doc.get_mut(id).unwrap().state = State::Shown {
-                    layer: i,
-                    caps,
-                    tint: LIGHT.tint(i),
-                    count: 1,
-                    unit: "points",
-                    bb: AxisAlignedBoundingBox::EMPTY,
-                    loading: false,
-                    skipped: 0,
-                };
-                id
-            })
-            .collect();
-        (doc, ids)
-    }
-
-    /// The i-th file's overrides.
-    fn own(doc: &Document, i: usize) -> &Overrides {
-        &doc.entries()[i].overrides
-    }
-
-    #[test]
     fn forced_theme_wins() {
         assert_eq!(resolve(Some(&LIGHT), Some(1)).name, LIGHT.name);
         assert_eq!(resolve(None, Some(1)).name, DARK.name);
         assert_eq!(resolve(None, None).name, LIGHT.name);
-    }
-
-    // a switch while a file has a picked color: it keeps it, the rest follow
-    #[test]
-    fn switch_keeps_picked_colors() {
-        let (mut doc, _) = shown(vec![tinted(&[]), tinted(&[])]);
-        let picked = [0.1, 0.2, 0.3];
-        let o = &mut doc.entries_mut()[0].overrides;
-        o.tint = Some(picked);
-        o.color = Some(ColorMode::Tint);
-        retint(doc.entries_mut(), &DARK);
-        assert_eq!(file_tint(&doc.entries()[0]), Some(picked));
-        assert_eq!(file_tint(&doc.entries()[1]), Some(DARK.tint(1)));
-        assert_ne!(DARK.tint(1), LIGHT.tint(1), "the themes' tints differ");
-        let styles = file_styles(&Display::default(), doc.entries(), &DARK, 1.0);
-        let drawn: Vec<[f32; 3]> = styles.iter().map(|s| s.unwrap().tint).collect();
-        assert_eq!(drawn, [picked, DARK.tint(1)]);
-    }
-
-    #[test]
-    fn display_for_many_files() {
-        let (mut doc, ids) = shown(iter::repeat_with(|| tinted(&[])).take(12).collect());
-        let mut all = Display::default();
-        let before = file_styles(&all, doc.entries(), &LIGHT, 1.0);
-        let tints: Vec<[f32; 3]> = before.iter().map(|s| s.unwrap().tint).collect();
-        assert!(tints.iter().enumerate().all(|(i, t)| !tints[..i].contains(t)), "{tints:?}");
-        assert!(before.iter().all(|s| s.unwrap().shade == Shade::Tint));
-        cycle(&mut all, &mut doc, Some(ids[10]));
-        let after = file_styles(&all, doc.entries(), &LIGHT, 1.0);
-        for (i, (b, a)) in before.iter().zip(&after).enumerate() {
-            assert_eq!(i == 10, b != a, "file {i}");
-        }
-        // C on all files clears no override: file 10 keeps its own mode
-        let ten = own(&doc, 10).color.clone();
-        cycle(&mut all, &mut doc, None);
-        // and skips tint, which every other file shows already
-        assert_eq!((own(&doc, 10).color.clone(), all.color.clone()), (ten, ColorMode::Axis(0)));
-    }
-
-    #[test]
-    fn right_click_resets_every_override() {
-        let (mut doc, ids) = shown(vec![tinted(&["intensity"])]);
-        let all = Display::default();
-        let clean = file_styles(&all, doc.entries(), &LIGHT, 1.0);
-        doc.entries_mut()[0].overrides = Overrides {
-            size_offset: Some(7),
-            color: Some(ColorMode::Field("intensity".into())),
-            tint: Some([0.1, 0.2, 0.3]),
-            ..Overrides::default()
-        };
-        assert_ne!(file_styles(&all, doc.entries(), &LIGHT, 1.0), clean);
-        reset(&mut doc, ids[0]);
-        assert_eq!(file_styles(&all, doc.entries(), &LIGHT, 1.0), clean);
-    }
-
-    #[test]
-    fn size_on_the_target_from_the_all_files_value() {
-        let ((mut doc, ids), mut all) = (shown(vec![tinted(&[]), tinted(&[])]), Display::default());
-        resize(&mut all, &mut doc, Some(ids[1]), 1);
-        assert_eq!(
-            (all.size_step, own(&doc, 0).size_offset, own(&doc, 1).size_offset),
-            (0, None, Some(1))
-        );
-        for _ in 0..40 {
-            resize(&mut all, &mut doc, None, 1);
-        }
-        assert_eq!((all.size_step, own(&doc, 1).size_offset), (STEP_MAX, Some(1)));
-        for _ in 0..40 {
-            resize(&mut all, &mut doc, Some(ids[1]), -1);
-        }
-        assert_eq!(own(&doc, 1).size_offset, Some(STEP_MIN - STEP_MAX));
-    }
-
-    // + then - is the very size it started from; a file sized down to the
-    // bottom and back up is the others' size again, and its row says no ×
-    #[test]
-    fn sizes_come_back_exactly() {
-        let ((mut doc, ids), mut all) = (shown(vec![tinted(&[])]), Display::default());
-        let size = |all: &Display, doc: &Document| file_styles(all, doc.entries(), &LIGHT, 1.0)[0].unwrap().size;
-        let start = size(&all, &doc);
-        resize(&mut all, &mut doc, None, 1);
-        resize(&mut all, &mut doc, None, -1);
-        assert_eq!(size(&all, &doc), start);
-        for _ in 0..40 {
-            resize(&mut all, &mut doc, Some(ids[0]), -1);
-        }
-        for _ in 0..-STEP_MIN {
-            resize(&mut all, &mut doc, Some(ids[0]), 1);
-        }
-        assert_eq!(size(&all, &doc) / point_size(all.size_step), 1.0);
-    }
-
-    // the legend says a file's own size in px, as drawn, and only when it
-    // isn't all files' drawn size
-    #[test]
-    fn legend_says_a_files_own_size_in_px() {
-        let caps = tinted(&[]);
-        let ((mut doc, ids), mut all) = (
-            shown(vec![tinted(&[])]),
-            Display {
-                size_step: 1,
-                ..Display::default()
-            },
-        );
-        let said = |all: &Display, doc: &Document| legend_size(all, &settings(all, own(doc, 0), &caps, [0.0; 3]));
-        assert_eq!(said(&all, &doc), None);
-        for _ in 0..40 {
-            resize(&mut all, &mut doc, Some(ids[0]), -1);
-        }
-        assert_eq!(said(&all, &doc), Some(point_size(STEP_MIN)));
-        // all files down to the bound too: the same size, nothing to say
-        for _ in 0..40 {
-            resize(&mut all, &mut doc, None, -1);
-        }
-        assert_eq!(said(&all, &doc), None);
-    }
-
-    // a file's own size is steps from all files': it follows them, and at
-    // the top, where the bound eats its steps, is drawn at all files' size
-    #[test]
-    fn a_files_size_follows_all_files() {
-        let ((mut doc, ids), mut all) = (shown(vec![tinted(&[])]), Display::default());
-        let ratio =
-            |all: &Display, doc: &Document| file_styles(all, doc.entries(), &LIGHT, 1.0)[0].unwrap().size / point_size(all.size_step);
-        resize(&mut all, &mut doc, Some(ids[0]), 2);
-        for _ in 0..3 {
-            resize(&mut all, &mut doc, None, 1);
-        }
-        assert_eq!(ratio(&all, &doc), point_size(5) / point_size(3));
-        assert!((ratio(&all, &doc) - POINT_STEP.powi(2)).abs() < 1e-5);
-        for _ in 0..40 {
-            resize(&mut all, &mut doc, None, 1);
-        }
-        assert_eq!(ratio(&all, &doc), 1.0, "at the top both are drawn at the bound");
-        // - on the row from what it shows, + back: the others' size exactly
-        resize(&mut all, &mut doc, Some(ids[0]), -1);
-        assert_eq!(ratio(&all, &doc), point_size(STEP_MAX - 1) / point_size(STEP_MAX));
-        resize(&mut all, &mut doc, Some(ids[0]), 1);
-        assert_eq!(ratio(&all, &doc), 1.0);
-    }
-
-    // a touchpad's small turns add up to whole steps, a notch at a time
-    #[test]
-    fn wheel_steps_on_whole_notches() {
-        let mut pending = 0.0;
-        let steps: Vec<i32> = iter::repeat_n(WHEEL_NOTCH / 4.0, 8).map(|d| notches(&mut pending, d)).collect();
-        assert_eq!(steps, [0, 0, 0, 1, 0, 0, 0, 1]);
-        assert_eq!(notches(&mut pending, WHEEL_NOTCH * 3.0), 3);
-        // a turn back starts from nothing: no step owed either way
-        notches(&mut pending, WHEEL_NOTCH * 0.75);
-        assert_eq!(notches(&mut pending, -WHEEL_NOTCH * 0.5), 0);
-        assert_eq!(notches(&mut pending, -WHEEL_NOTCH * 0.5), -1);
-        // a turn that isn't a number counts for nothing, and spoils nothing
-        notches(&mut pending, WHEEL_NOTCH * 0.5);
-        for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(notches(&mut pending, odd), 0);
-        }
-        assert_eq!(notches(&mut pending, WHEEL_NOTCH * 0.5), 1);
-        let mut spoilt = f32::NAN;
-        assert_eq!(notches(&mut spoilt, WHEEL_NOTCH), 1);
-        assert_eq!(spoilt, 0.0);
-    }
-
-    // Shift + wheel: a notch is a whole step of the field of view, a
-    // touchpad's small turns adding up to one
-    #[test]
-    #[expect(clippy::float_cmp_const, reason = "a step must land on the grid exactly")]
-    fn fov_wheel_in_whole_steps() {
-        let (mut fov, mut pending) = (FOV, 0.0);
-        let mut turn = |fov: f32, d: f32| wheel_fov(fov, &mut pending, d);
-        fov = turn(fov, WHEEL_NOTCH);
-        fov = turn(fov, -WHEEL_NOTCH);
-        assert_eq!(fov, FOV);
-        for _ in 0..3 {
-            fov = turn(fov, WHEEL_NOTCH / 3.0 + 0.01);
-        }
-        assert_eq!(fov, FOV + FOV_STEP);
-        fov = turn(fov, f32::NAN);
-        assert_eq!(fov, FOV + FOV_STEP);
-        // a pasted view off the grid stays as it is until a whole notch
-        let mut pending = 0.0;
-        assert_eq!(wheel_fov(46.3, &mut pending, WHEEL_NOTCH / 3.0), 46.3);
-        assert_eq!(wheel_fov(46.3, &mut pending, f32::NAN), 46.3);
-        assert_eq!(wheel_fov(46.3, &mut pending, WHEEL_NOTCH), 50.0);
-    }
-
-    // a turn short of a notch on one row isn't owed to another, nor to all files
-    #[test]
-    fn wheel_leftover_stays_with_its_target() {
-        let mut pending = (None, 0.0);
-        assert_eq!(size_notches(&mut pending, Some(FileId(1)), WHEEL_NOTCH * 0.75), 0);
-        assert_eq!(size_notches(&mut pending, Some(FileId(2)), WHEEL_NOTCH * 0.5), 0);
-        assert_eq!(size_notches(&mut pending, None, WHEEL_NOTCH * 0.5), 0);
-        assert_eq!(size_notches(&mut pending, None, WHEEL_NOTCH * 0.5), 1);
-    }
-
-    #[test]
-    fn c_on_a_file_starts_from_what_it_shows() {
-        let (mut doc, ids) = shown(vec![tinted(&[])]);
-        // all files on a field this file lacks: it shows auto (its tint), so
-        // C goes on from auto, past tint, which looks the same
-        let mut all = Display {
-            color: ColorMode::Field("intensity".into()),
-            ..Display::default()
-        };
-        cycle(&mut all, &mut doc, Some(ids[0]));
-        assert_eq!(own(&doc, 0).color, Some(ColorMode::Axis(0)));
-        // around, back to auto
-        for _ in 0..3 {
-            cycle(&mut all, &mut doc, Some(ids[0]));
-        }
-        assert_eq!(own(&doc, 0).color, Some(ColorMode::Auto));
-        // a file still loading has no modes: C on it does nothing
-        doc.entries_mut()[0].state = State::Loading;
-        cycle(&mut all, &mut doc, Some(ids[0]));
-        assert_eq!(own(&doc, 0).color, Some(ColorMode::Auto));
-    }
-
-    // a file C left on auto, while all files are on another mode: its row
-    // says auto, why C on all files passes it by
-    #[test]
-    fn legend_names_a_files_own_auto() {
-        let all = Display {
-            color: ColorMode::Axis(2),
-            ..Display::default()
-        };
-        let own = Overrides {
-            color: Some(ColorMode::Auto),
-            ..Overrides::default()
-        };
-        assert_eq!(legend_mode(&all, &own, &ColorMode::Tint), Some(ColorMode::Auto));
-        // without its own, on the all-files mode it lacks: nothing
-        assert_eq!(legend_mode(&all, &Overrides::default(), &ColorMode::Tint), None);
-        // all files on auto too: the file's auto is no news
-        assert_eq!(legend_mode(&Display::default(), &own, &ColorMode::Tint), None);
-    }
-
-    // a file whose auto is the height ramp: C stops on auto, and on Z,
-    // whose scale is another look
-    #[test]
-    fn c_always_comes_back_to_auto() {
-        let z = Caps {
-            auto: ColorMode::Height,
-            ..tinted(&[])
-        };
-        let presses = modes(&z).len();
-        let ((mut doc, ids), mut all) = (shown(vec![z]), Display::default());
-        let seen: Vec<ColorMode> = iter::repeat_with(|| {
-            cycle(&mut all, &mut doc, None);
-            all.color.clone()
-        })
-        .take(presses)
-        .collect();
-        assert!(
-            seen.contains(&ColorMode::Auto) && seen.contains(&ColorMode::Axis(2)),
-            "all files: {seen:?}"
-        );
-        let seen: Vec<ColorMode> = iter::repeat_with(|| {
-            cycle(&mut all, &mut doc, Some(ids[0]));
-            own(&doc, 0).color.clone().unwrap()
-        })
-        .take(presses)
-        .collect();
-        assert!(
-            seen.contains(&ColorMode::Auto) && seen.contains(&ColorMode::Axis(2)),
-            "one file: {seen:?}"
-        );
-    }
-
-    #[test]
-    fn flip_on_the_target_from_what_it_shows() {
-        let (mut all, mut own) = (true, None);
-        flip(&mut all, Some(&mut own));
-        assert_eq!((all, own), (true, Some(false)));
-        // all files: the override stays
-        flip(&mut all, None);
-        flip(&mut all, None);
-        flip(&mut all, None);
-        assert_eq!((all, own), (false, Some(false)));
-        flip(&mut all, Some(&mut own));
-        assert_eq!(own, Some(true));
-    }
-
-    // a layer whose file failed after some solids: still a style, the all-files one
-    #[test]
-    fn every_layer_has_a_style() {
-        let all = Display {
-            wire: true,
-            size_step: 1,
-            ..Display::default()
-        };
-        let own = Style {
-            shade: Shade::Tint,
-            ..Style::default()
-        };
-        let styles = layer_styles(2, base_style(&all, 2.0), [(None, None), (Some(1), Some(own))].into_iter());
-        assert_eq!(styles.len(), 2);
-        assert_eq!(
-            (styles[0].wire, styles[0].size, styles[0].shade),
-            (true, 2.0 * point_size(1), Shade::Rgb)
-        );
-        assert_eq!(styles[1], own);
-    }
-
-    #[test]
-    fn field_shade_is_the_index_in_the_file() {
-        let (doc, _) = shown(vec![tinted(&["z_score", "intensity"])]);
-        let all = Display {
-            color: ColorMode::Field("intensity".into()),
-            size_step: 1,
-            ..Display::default()
-        };
-        let s = file_styles(&all, doc.entries(), &LIGHT, 2.0)[0].unwrap();
-        assert_eq!((s.shade, s.size), (Shade::Field(1), 2.0 * point_size(1)));
     }
 }
 

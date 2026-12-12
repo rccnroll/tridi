@@ -4,9 +4,11 @@
 
 // ======================================== Sub-modules ======================================== {{{
 
+mod action;
 mod app;
 mod camera;
 mod document;
+mod input;
 mod load;
 mod navigate;
 mod normals;
