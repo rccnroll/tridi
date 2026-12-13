@@ -3,9 +3,13 @@
 //! For tridi's own use: what three-d-asset reads whole, these read in one
 //! pass (STL) or two (OBJ, whose faces name vertices read before them).
 //!
-//! A sample is uniform over the triangles (`sample.rs`), not weighed by
-//! their size: past the budget, at a thumbnail's scale, a triangle is a
-//! speck, and the many left out are as many specks.
+//! An OBJ's sample is uniform over its triangles (`sample.rs`), not weighed
+//! by their size: its faces are chosen before their vertices are read. Past
+//! the budget most triangles are specks at a thumbnail's scale, but a big
+//! one (a floor of two triangles under a detailed part) can be left out,
+//! a hole. An STL's facets carry their corners, so the read keeps every big
+//! one (an area over 1/budget of the box's squared diagonal: a CAD part's
+//! flat faces) and samples the rest; that takes a first pass for the box.
 
 // ========================================== Imports ========================================== {{{
 
@@ -57,36 +61,93 @@ pub fn load_stl(path: &Path, triangles: Option<usize>) -> FormatResult<Stl> {
 /// The reader proper, on a stream of `len` bytes.
 pub(crate) fn read_stl(r: &mut dyn Source, len: u64, triangles: Option<usize>) -> Result<Stl, ReadError> {
     let mut head = [0; 84];
-    let got = r.read(&mut head)?;
+    let got = read_up_to(r, &mut head)?;
     let count = head.get(80..84).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes);
-    let binary = len == STL_HEAD + STL_FACET * u64::from(count);
-    r.seek(SeekFrom::Start(0))?;
-    let reservoir = Reservoir::new(triangles);
-    let mut kept: Vec<[[f32; 3]; 3]> = vec![];
-    let facets = if binary || !head.get(..got).unwrap_or_default().starts_with(b"solid") {
-        binary_facets(r, count, reservoir, &mut kept)?
-    } else {
-        ascii_facets(r, reservoir, &mut kept)?
+    let binary = len == STL_HEAD + STL_FACET * u64::from(count) || !head.get(..got).unwrap_or_default().starts_with(b"solid");
+    let pass = |r: &mut dyn Source, each: &mut dyn FnMut(usize, [[f32; 3]; 3])| {
+        if binary {
+            binary_facets(r, count, each)
+        } else {
+            r.seek(SeekFrom::Start(0))?;
+            ascii_facets(r, each)
+        }
     };
+    let mut kept: Vec<[[f32; 3]; 3]> = vec![];
+    let Some(budget) = triangles else {
+        pass(r, &mut |_, f| kept.push(f))?;
+        return stl(kept, None);
+    };
+    // pass 1: the box, which says what a big facet is
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    pass(r, &mut |_, f| {
+        for p in f {
+            for ((l, h), v) in lo.iter_mut().zip(&mut hi).zip(p) {
+                (*l, *h) = (l.min(v), h.max(v));
+            }
+        }
+    })?;
+    let diagonal2: f32 = lo.iter().zip(&hi).map(|(l, h)| (h - l).powi(2)).sum();
+    let big = diagonal2 / f32::from(u16::try_from(budget.isqrt().min(65535)).unwrap_or(u16::MAX)).powi(2);
+    // pass 2: every big facet (up to a budget of them), an even sample of the rest
+    let (bigs, smalls) = (Reservoir::new(Some(budget)), Reservoir::new(Some(budget)));
+    let (mut kept_big, mut seen_big, mut seen_small) = (vec![], 0, 0);
+    let facets = pass(r, &mut |_, f| {
+        // area >= big: the cross product's length is twice the area
+        let (res, list, seen) = if cross2(f) >= 4.0 * big * big {
+            (bigs, &mut kept_big, &mut seen_big)
+        } else {
+            (smalls, &mut kept, &mut seen_small)
+        };
+        if let Some(slot) = res.slot(*seen, list.len()) {
+            slot.put(list, f);
+        }
+        *seen += 1;
+    })?;
+    let left_out = seen_big > kept_big.len() || seen_small > kept.len();
+    kept.extend(kept_big);
+    stl(kept, left_out.then_some(facets))
+}
+
+/// The squared length of a facet's cross product: twice its area, squared.
+fn cross2([a, b, c]: [[f32; 3]; 3]) -> f32 {
+    let [ux, uy, uz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let [vx, vy, vz] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]
+        .iter()
+        .map(|x| x * x)
+        .sum()
+}
+
+/// The facets kept as an `Stl`, an error if there are none.
+fn stl(kept: Vec<[[f32; 3]; 3]>, sampled_from: Option<usize>) -> Result<Stl, ReadError> {
     if kept.is_empty() {
         return Err("no facet".into());
     }
     Ok(Stl {
         positions: kept.into_flattened(),
-        sampled_from: reservoir.of(facets),
+        sampled_from,
     })
 }
 
-/// `count` binary facets, those `reservoir` keeps put in `kept`; how many.
-fn binary_facets(r: &mut dyn Source, count: u32, reservoir: Reservoir, kept: &mut Vec<[[f32; 3]; 3]>) -> Result<usize, ReadError> {
+/// Fills `buf` from `r` as far as `r` goes; how many bytes.
+fn read_up_to(r: &mut dyn Source, buf: &mut [u8]) -> Result<usize, ReadError> {
+    let mut got = 0;
+    while got < buf.len() {
+        match r.read(buf.get_mut(got..).unwrap_or_default())? {
+            0 => break,
+            n => got += n,
+        }
+    }
+    Ok(got)
+}
+
+/// `count` binary facets, each given to `each` with its number; how many.
+fn binary_facets(r: &mut dyn Source, count: u32, each: &mut dyn FnMut(usize, [[f32; 3]; 3])) -> Result<usize, ReadError> {
     r.seek(SeekFrom::Start(STL_HEAD))?;
     let n = usize::try_from(count).map_err(|_err| "bad facet count")?;
     let mut rec = [0; 50];
     for i in 0..n {
         r.read_exact(&mut rec)?;
-        let Some(slot) = reservoir.slot(i, kept.len()) else {
-            continue;
-        };
         // the facet's normal (12 bytes) is left: it is the corners' anyway,
         // or zero, as many writers leave it
         let corner = |c: usize| -> [f32; 3] {
@@ -97,31 +158,28 @@ fn binary_facets(r: &mut dyn Source, count: u32, reservoir: Reservoir, kept: &mu
                     .map_or(f32::NAN, f32::from_le_bytes)
             })
         };
-        slot.put(kept, [corner(0), corner(1), corner(2)]);
+        each(i, [corner(0), corner(1), corner(2)]);
     }
     Ok(n)
 }
 
-/// The ascii facets (`facet` ... three `vertex x y z` ... `endfacet`),
-/// those `reservoir` keeps put in `kept`; how many there were.
-fn ascii_facets(r: &mut dyn BufRead, reservoir: Reservoir, kept: &mut Vec<[[f32; 3]; 3]>) -> Result<usize, ReadError> {
+/// The ascii facets (`facet` ... three `vertex x y z` ... `endfacet`), each
+/// given to `each` with its number; how many there were.
+fn ascii_facets(r: &mut dyn BufRead, each: &mut dyn FnMut(usize, [[f32; 3]; 3])) -> Result<usize, ReadError> {
     let mut lines = Lines::new(r, 0);
-    let (mut facets, mut slot, mut corners) = (0, None, Vec::with_capacity(3));
+    let (mut facets, mut corners) = (0, Vec::with_capacity(3));
     while let Some(line) = lines.next_line()? {
         let mut words = line.split_whitespace();
         match words.next() {
-            Some("facet") => {
-                slot = reservoir.slot(facets, kept.len());
-                facets += 1;
-                corners.clear();
-            }
-            Some("vertex") if slot.is_some() => {
+            Some("facet") => corners.clear(),
+            Some("vertex") => {
                 let mut num = || words.next().and_then(|w| w.parse::<f32>().ok()).ok_or("bad STL vertex");
                 corners.push([num()?, num()?, num()?]);
             }
             Some("endfacet") => {
-                if let (Some(s), [a, b, c]) = (slot.take(), corners.as_slice()) {
-                    s.put(kept, [*a, *b, *c]);
+                if let [a, b, c] = corners.as_slice() {
+                    each(facets, [*a, *b, *c]);
+                    facets += 1;
                 }
             }
             _ => {}
@@ -308,6 +366,19 @@ mod tests {
                 assert!(a[0] + 1.0 == b[0] && b[0] == c[0] && c[1] == 1.0, "{name}: {a:?} {b:?} {c:?}");
             }
         }
+    }
+
+    // a big facet among many small ones is kept: a sample of CAD part
+    // keeps its flat faces whole
+    #[test]
+    fn an_stl_sample_keeps_its_big_facets() {
+        let (_, ascii, _) = strip(1000);
+        let mut file = ascii;
+        file.extend(b"facet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1000 0 0\nvertex 1000 900 0\nendloop\nendfacet\n");
+        let len = u64::try_from(file.len()).unwrap();
+        let sample = read_stl(&mut Cursor::new(&file), len, Some(10)).unwrap();
+        assert!(sample.positions.len() <= 33 && sample.sampled_from == Some(1001));
+        assert!(sample.positions.contains(&[1000.0, 900.0, 0.0]), "the big facet was left out");
     }
 
     #[test]

@@ -38,7 +38,7 @@ mod text;
 #[doc(hidden)]
 pub use mesh::{Obj, Stl, load_obj, load_stl};
 #[doc(hidden)]
-pub use sample::Triangles;
+pub use sample::{Triangles, wanted};
 
 // }}}
 

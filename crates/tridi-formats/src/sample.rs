@@ -229,7 +229,9 @@ impl Triangles {
 
 /// Whether vertex `i` is wanted, asked for `i` in increasing order: those in
 /// `needed` (sorted), or every one when it is None.
-pub(crate) fn wanted(needed: Option<&[u32]>) -> impl FnMut(usize) -> bool + '_ {
+// for tridi's own mesh readers; not part of the semver promise
+#[doc(hidden)]
+pub fn wanted(needed: Option<&[u32]>) -> impl FnMut(usize) -> bool + '_ {
     let mut next = needed.map(|v| v.iter().peekable());
     move |i| match &mut next {
         Some(v) => v.next_if(|&&k| usize::try_from(k) == Ok(i)).is_some(),
