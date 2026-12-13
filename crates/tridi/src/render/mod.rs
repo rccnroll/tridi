@@ -4,11 +4,15 @@
 // ======================================== Sub-modules ======================================== {{{
 
 pub(crate) mod framing;
+mod guides;
 #[cfg(feature = "thumbnail")]
 mod headless;
+mod mesh;
 #[cfg(feature = "thumbnail")]
 mod offscreen;
+mod points;
 mod scene;
+mod types;
 
 // }}}
 
@@ -18,7 +22,8 @@ mod scene;
 pub use headless::headless;
 #[cfg(feature = "thumbnail")]
 pub use offscreen::offscreen;
-pub use scene::{FOV, Input, PointsIn, Scene, Shade, Style};
+pub use scene::Scene;
+pub use types::{FOV, Input, PointsIn, Shade, Style};
 
 // }}}
 
