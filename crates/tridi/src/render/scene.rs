@@ -62,7 +62,10 @@ impl Scene {
             bb.expand_with_aabb(bounds(&i));
             scene.add(id, i)?;
         }
-        scene.set_bounds(bb);
+        // no inputs, no box: the triad waits for the first `set_bounds`
+        if !bb.is_empty() {
+            scene.set_bounds(bb);
+        }
         Ok(scene)
     }
 
@@ -319,6 +322,22 @@ mod tests {
             })
             .unwrap();
             inputs
+        }
+
+        // a window may open before any file: nothing but the background,
+        // the triad included, until a file comes in and is drawn as any other
+        #[test]
+        fn an_empty_scene_draws_the_background() {
+            llvmpipe();
+            let (ctx, _keep) = headless().unwrap();
+            let mut scene = Scene::new(&ctx, vec![], true, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
+            assert!(scene.bounds().is_empty());
+            assert_eq!(drawn(&image(&ctx, &scene)), 0, "only the clear color");
+            let input = square(-0.25, RED);
+            let bb = bounds(&input);
+            scene.add(FileId(0), input).unwrap();
+            scene.set_bounds(bb);
+            assert_ne!(of(&image(&ctx, &scene), RED), Vec::<usize>::new());
         }
 
         // one file taken out: the other drawn as it was

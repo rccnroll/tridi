@@ -28,8 +28,8 @@ use winit::{
     window::Window,
 };
 
-use super::{ViewError, ViewResult, document::Entry, load::Loaded};
-use crate::{FileId, Input, RenderError, Scene, Theme, quiet_stderr};
+use super::{ViewError, ViewResult, load::Loaded};
+use crate::{RenderError, Scene, Theme, quiet_stderr};
 
 // }}}
 
@@ -88,16 +88,8 @@ pub(crate) struct Gl {
 }
 
 impl Gl {
-    /// Opens the window with the first piece read, `first`'s file id and input.
-    pub(crate) fn open(
-        event_loop: &ActiveEventLoop,
-        files: &[Entry],
-        app_id: &str,
-        theme: &Theme,
-        up: Vec3,
-        first: (FileId, Input),
-    ) -> ViewResult<Self> {
-        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    /// Opens the window on an empty scene, titled by the files' `names`.
+    pub(crate) fn open(event_loop: &ActiveEventLoop, names: &[&str], app_id: &str, theme: &Theme, up: Vec3) -> ViewResult<Self> {
         let attrs = Window::default_attributes()
             .with_title(format!("tridi — {}", names.join(", ")))
             // the app_id the dock groups the window by, matching the .desktop
@@ -148,10 +140,7 @@ impl Gl {
         let context = Context::from_gl_context(Arc::new(gl)).map_err(|source| RenderError::Gl { step: "load GL", source })?;
         // SAFETY: a plain query on the current context
         debug!(renderer = unsafe { context.get_parameter_string(context::RENDERER) }, "GL");
-        // the first piece under its file's id, which needn't be the first file's
-        let mut scene = Scene::new(&context, vec![], true, up, theme.ramp, theme.scale())?;
-        let (id, input) = first;
-        scene.add(id, input)?;
+        let scene = Scene::new(&context, vec![], true, up, theme.ramp, theme.scale())?;
         let gui = GUI::new(&context);
         gui.context().set_visuals(visuals(theme));
         Ok(Self {

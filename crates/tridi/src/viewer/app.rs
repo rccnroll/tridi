@@ -294,27 +294,20 @@ impl App {
     }
 
     /// Puts a piece of the file `id` in the scene, in its layer if it has
-    /// one already (a STEP file's next solid), the window opened with the
-    /// first; the scene's bounds and, unless the user moved it, the view
-    /// follow the document's, the piece's already in.
+    /// one already (a STEP file's next solid), the window opened, empty,
+    /// for the first; the scene's bounds and, unless the user moved it, the
+    /// view follow the document's, the piece's already in.
     fn show(&mut self, event_loop: &ActiveEventLoop, id: FileId, input: Input) -> ViewResult<()> {
-        if let Some(gl) = self.gl.as_mut() {
-            gl.scene.add(id, input)?;
-        } else {
-            let gl = Gl::open(
-                event_loop,
-                self.model.doc.entries(),
-                &self.app_id,
-                self.model.theme,
-                self.model.view.up,
-                (id, input),
-            )?;
+        if self.gl.is_none() {
+            let names: Vec<&str> = self.model.doc.entries().iter().map(|f| f.name.as_str()).collect();
+            let gl = Gl::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up)?;
             fit_window(&mut self.model.view, &gl.window);
             self.drawn = Drawn::opened(self.model.theme);
             self.gl = Some(gl);
         }
         let bounds = self.model.doc.bounds();
         if let Some(gl) = self.gl.as_mut() {
+            gl.scene.add(id, input)?;
             gl.scene.set_bounds(bounds);
         }
         if !self.model.view.moved {
