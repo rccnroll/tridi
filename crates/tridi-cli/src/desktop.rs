@@ -212,15 +212,19 @@ pub fn clear_thumbnails(dir: &Path) -> usize {
             let p = e.path();
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 dirs.push(p);
-            } else if p.extension().is_some_and(|x| x == "png")
-                && head(&folder, &e.file_name()).and_then(|b| thumb_uri(&b)).is_some_and(|u| ours(&u))
-                && fs::remove_file(&p).is_ok()
-            {
+            } else if p.extension().is_some_and(|x| x == "png") && clear(&folder, &e.file_name()) {
                 n += 1;
             }
         }
     }
     n
+}
+
+/// Deletes `name` in `folder` if it's our thumbnail. Checked and deleted
+/// through the folder held, never by path: a user who swaps the folder for a
+/// link in between can't point root's delete at someone else's files.
+fn clear(folder: &Folder, name: &OsStr) -> bool {
+    head(folder, name).and_then(|b| thumb_uri(&b)).is_some_and(|u| ours(&u)) && folder.remove(name).is_ok()
 }
 
 /// The first `THUMB_HEAD` bytes of `name` in `folder`, if it's a regular
@@ -363,6 +367,29 @@ pub mod tests {
         let n = rx.recv_timeout(Duration::from_secs(5));
         assert_eq!(n, Ok(1), "only the regular file is cleared, without blocking");
         assert!(dir.join("normal/link.png").is_symlink(), "the link stays");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // the file checked is the file deleted: once root has read a thumbnail
+    // through the held folder, the user swapping that folder for a link
+    // (to another user's files) can't redirect the delete
+    #[test]
+    fn clearing_deletes_in_the_folder_it_checked() {
+        let dir = env::temp_dir().join(format!("tridi-thumbs-swap-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        let (normal, moved, other) = (dir.join("normal"), dir.join("moved"), dir.join("other"));
+        fs::create_dir_all(&normal).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(normal.join("secret.png"), png("file:///home/x/scan.stl")).unwrap();
+        fs::write(other.join("secret.png"), "someone else's").unwrap();
+        let folder = Folder::open(&normal).unwrap();
+        fs::rename(&normal, &moved).unwrap();
+        symlink(&other, &normal).unwrap();
+        assert!(clear(&folder, OsStr::new("secret.png")), "ours, cleared");
+        assert!(other.join("secret.png").exists(), "the delete followed the link");
+        assert!(!moved.join("secret.png").exists(), "the file checked is deleted");
         fs::remove_dir_all(dir).unwrap();
     }
 

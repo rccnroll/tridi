@@ -77,6 +77,17 @@ impl Folder {
         Ok(f)
     }
 
+    /// Deletes the file `name` in this folder, not a folder and not
+    /// through a link: in the folder held, whatever its path now leads to.
+    pub fn remove(&self, name: &OsStr) -> io::Result<()> {
+        let name = c_name(name)?;
+        // SAFETY: a valid fd and a NUL-terminated name, alive for the call
+        if unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// `rel` opened with `flags`, through no link: in the kernel, or a
     /// component at a time where `openat2` is missing (Linux < 5.6) or
     /// filtered (a seccomp sandbox answers EPERM).
