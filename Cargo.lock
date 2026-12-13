@@ -2544,6 +2544,7 @@ dependencies = [
  "clap_mangen",
  "eyre",
  "image",
+ "libc",
  "toml_edit",
  "tracing",
  "tracing-subscriber",

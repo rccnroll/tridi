@@ -3,7 +3,16 @@
 // ========================================== Imports ========================================== {{{
 
 use eyre::WrapErr;
-use std::{env, path::Path, time::Instant};
+use std::{env, io, path::Path, time::Instant};
+
+// }}}
+
+// ========================================= Constants ========================================= {{{
+
+/// The most a thumbnail may take: its heap and private maps (`RLIMIT_DATA`),
+/// the STEP helper's and Mesa's included. Past it an allocation fails and
+/// the thumbnailer dies, a failed thumbnail; the desktop is unaffected.
+const MEMORY_MAX: u64 = 2 << 30;
 
 // }}}
 
@@ -14,6 +23,9 @@ use std::{env, path::Path, time::Instant};
 #[instrument]
 pub fn thumb(inp: &Path, out: &Path, size: u32) -> eyre::Result<()> {
     let t0 = Instant::now();
+    if let Err(e) = limit_memory() {
+        warn!("cannot limit the thumbnailer's memory: {e}");
+    }
     // Nautilus's sandbox clears the environment: without this glvnd would
     // also load NVIDIA's EGL, even for a user who limited it to Mesa.
     // NixOS keeps Mesa's entry under /run/opengl-driver
@@ -41,6 +53,34 @@ pub fn thumb(inp: &Path, out: &Path, size: u32) -> eyre::Result<()> {
     Ok(())
 }
 
+/// `MEMORY_MAX` on this process and its children, and no core dump: a file
+/// manager runs one thumbnailer per file, and an allocation that fails
+/// aborts the process, which would otherwise dump its memory each time.
+fn limit_memory() -> io::Result<()> {
+    limit(libc::RLIMIT_CORE, 0)?;
+    limit(libc::RLIMIT_DATA, MEMORY_MAX)
+}
+
+/// Lowers `resource` to `max`, for good: soft and hard limit both, never
+/// above a hard limit already lower.
+fn limit(resource: libc::__rlimit_resource_t, max: u64) -> io::Result<()> {
+    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: a valid rlimit to write
+    if unsafe { libc::getrlimit(resource, &raw mut r) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let max = max.min(r.rlim_max);
+    let r = libc::rlimit {
+        rlim_cur: max,
+        rlim_max: max,
+    };
+    // SAFETY: a valid rlimit to read
+    if unsafe { libc::setrlimit(resource, &raw const r) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 // }}}
 
 // =========================================== Tests =========================================== {{{
@@ -49,6 +89,30 @@ pub fn thumb(inp: &Path, out: &Path, size: u32) -> eyre::Result<()> {
 mod tests {
     use super::*;
     use std::{fs, process};
+
+    // in a child: the limits are the whole process's
+    #[test]
+    fn past_the_limit_an_allocation_fails_and_nothing_is_dumped() {
+        // SAFETY: the child only calls setrlimit/getrlimit, allocates and
+        // leaves with _exit, all of it on its own copy of the memory
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            let mut big: Vec<u8> = Vec::new();
+            let refused = limit_memory().is_ok() && big.try_reserve(usize::try_from(MEMORY_MAX).unwrap()).is_err();
+            let mut core = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
+            // SAFETY: a valid rlimit to write
+            let no_core = unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut core) } == 0 && core.rlim_cur == 0;
+            // SAFETY: leaves the child without running the parent's destructors
+            unsafe { libc::_exit(i32::from(!(refused && no_core))) };
+        }
+        let mut status = 0;
+        // SAFETY: the child just forked, a valid status to write
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid, "waitpid");
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "the limits are not set: {status}"
+        );
+    }
 
     // yazi's cache paths have no extension
     #[test]
