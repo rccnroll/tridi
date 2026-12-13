@@ -12,6 +12,11 @@ use std::{env, io, path::Path, time::Instant};
 /// The most a thumbnail may take: its heap and private maps (`RLIMIT_DATA`),
 /// the STEP helper's and Mesa's included. Past it an allocation fails and
 /// the thumbnailer dies, a failed thumbnail; the desktop is unaffected.
+///
+/// Measured on a 16-core laptop, Mesa iris and llvmpipe: a cloud of any size
+/// needs under 1 GiB, most of it llvmpipe's threads and JIT on 16 cores; a
+/// 5M-triangle STL under 1 GiB, the same as an OBJ about 1.9 GiB. 2 GiB
+/// keeps those meshes; 1 GiB would fail them, and nothing else measured.
 const MEMORY_MAX: u64 = 2 << 30;
 
 // }}}

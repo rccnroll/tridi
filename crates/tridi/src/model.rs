@@ -87,9 +87,8 @@ impl Purpose {
     }
 
     /// What of a cloud is read. A thumbnail draws a sample: rendered against
-    /// the whole cloud, 1M points looked the same at 256 pixels and 2M at
-    /// 512 (`docs/superpowers/specs/2026-12-13-memory-design.md`): a million
-    /// points per 256 pixels of side, started.
+    /// the whole cloud of a 10M-point scan, 1M points looked the same at 256
+    /// pixels and 2M at 512: a million points per 256 pixels of side, started.
     fn read_options(self) -> ReadOptions {
         const POINTS_PER_256_PX: usize = 1_000_000;
         match self {
