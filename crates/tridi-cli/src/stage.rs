@@ -8,11 +8,7 @@
 use clap::CommandFactory;
 use clap_complete::Shell;
 use eyre::WrapErr;
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-    path::Path,
-};
+use std::{fs, os::unix::fs::symlink, path::Path};
 
 // }}}
 
@@ -71,42 +67,28 @@ const MAN: &str = "man/man1";
 // ========================================== Staging ========================================== {{{
 
 /// Writes the man pages, the completions, the desktop entry, the mime type,
-/// the thumbnailer, the metainfo and the icons under `root/usr/share/`:
-/// files 0644, the directories it creates 0755. Into a new or emptied root:
-/// the links are not replaced.
+/// the thumbnailer, the metainfo and the icons under `root/usr/share/`. Into
+/// a new or emptied root: the links are not replaced.
 pub fn install_root(root: &Path) -> eyre::Result<()> {
     let share = root.join("usr/share");
     let man = share.join(MAN);
-    mkdirs(root, &man)?;
     write_man(&man)?;
-    for e in fs::read_dir(&man).wrap_err_with(|| format!("cannot read {}", man.display()))? {
-        chmod(&e?.path(), 0o644)?;
-    }
     let completions = COMPLETIONS.map(|(sh, rel)| (rel, completion(sh)));
     for (rel, bytes) in FILES.into_iter().chain(completions.iter().map(|(rel, b)| (*rel, b.as_slice()))) {
         let p = share.join(rel);
-        mkdirs(root, parent(&p)?)?;
+        mkdir(parent(&p)?)?;
         fs::write(&p, bytes).wrap_err_with(|| format!("cannot write {}", p.display()))?;
-        chmod(&p, 0o644)?;
     }
     for (rel, target) in LINKS {
         let p = share.join(rel);
-        mkdirs(root, parent(&p)?)?;
+        mkdir(parent(&p)?)?;
         symlink(target, &p).wrap_err_with(|| format!("cannot link {}", p.display()))?;
     }
     Ok(())
 }
 
-/// Creates `dir` and its missing parents, 0755 whatever the umask; leaves
-/// alone those already there (`root` itself, a package's `usr/`).
-fn mkdirs(root: &Path, dir: &Path) -> eyre::Result<()> {
-    let missing: Vec<&Path> = dir.ancestors().take_while(|d| *d != root && !d.exists()).collect();
-    fs::create_dir_all(dir).wrap_err_with(|| format!("cannot create {}", dir.display()))?;
-    missing.into_iter().try_for_each(|d| chmod(d, 0o755))
-}
-
-fn chmod(p: &Path, mode: u32) -> eyre::Result<()> {
-    fs::set_permissions(p, fs::Permissions::from_mode(mode)).wrap_err_with(|| format!("cannot set the mode of {}", p.display()))
+fn mkdir(dir: &Path) -> eyre::Result<()> {
+    fs::create_dir_all(dir).wrap_err_with(|| format!("cannot create {}", dir.display()))
 }
 
 fn parent(p: &Path) -> eyre::Result<&Path> {
@@ -115,7 +97,7 @@ fn parent(p: &Path) -> eyre::Result<&Path> {
 
 /// The man pages, tridi.1 and one per subcommand, in `dir`.
 fn write_man(dir: &Path) -> eyre::Result<()> {
-    fs::create_dir_all(dir).wrap_err_with(|| format!("cannot create {}", dir.display()))?;
+    mkdir(dir)?;
     clap_mangen::generate_to(crate::Cli::command(), dir).wrap_err("cannot write the man pages")
 }
 
@@ -142,8 +124,8 @@ mod tests {
         Link(PathBuf),
     }
 
-    /// Every file and link under `top`, and every directory's and file's mode.
-    fn walk(top: &Path, dir: &Path, nodes: &mut BTreeMap<PathBuf, Node>, modes: &mut BTreeMap<PathBuf, u32>) {
+    /// Every file and link under `top`.
+    fn walk(top: &Path, dir: &Path, nodes: &mut BTreeMap<PathBuf, Node>) {
         for e in fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
             let rel = p.strip_prefix(top).unwrap().to_path_buf();
@@ -152,9 +134,8 @@ mod tests {
                 nodes.insert(rel, Node::Link(fs::read_link(&p).unwrap()));
                 continue;
             }
-            modes.insert(rel.clone(), meta.permissions().mode() & 0o7777);
             if meta.is_dir() {
-                walk(top, &p, nodes, modes);
+                walk(top, &p, nodes);
             } else {
                 nodes.insert(rel, Node::File(fs::read(&p).unwrap()));
             }
@@ -175,13 +156,13 @@ mod tests {
 
         let mut want = BTreeMap::new();
         let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share");
-        walk(&share, &share, &mut want, &mut BTreeMap::new());
+        walk(&share, &share, &mut want);
         assert_eq!(want.len(), FILES.len(), "the repo's share/: {want:?}");
         for (rel, target) in LINKS {
             want.insert(PathBuf::from(rel), Node::Link(PathBuf::from(target)));
         }
-        let (mut generated, mut ignore) = (BTreeMap::new(), BTreeMap::new());
-        walk(&docs, &docs, &mut generated, &mut ignore);
+        let mut generated = BTreeMap::new();
+        walk(&docs, &docs, &mut generated);
         for (name, node) in generated {
             want.insert(Path::new(MAN).join(name), node);
         }
@@ -191,8 +172,8 @@ mod tests {
         assert!(want.keys().any(|p| p.ends_with("man1/tridi-thumb.1")), "{want:?}");
 
         let usr = root.join("usr");
-        let (mut got, mut modes) = (BTreeMap::new(), BTreeMap::new());
-        walk(&root, &usr, &mut got, &mut modes);
+        let mut got = BTreeMap::new();
+        walk(&root, &usr, &mut got);
         let got: BTreeMap<_, _> = got
             .into_iter()
             .map(|(p, n)| (p.strip_prefix("usr/share").unwrap().to_path_buf(), n))
@@ -201,10 +182,6 @@ mod tests {
         assert!(got == want, "the staged files' bytes and links' targets");
         for (rel, _) in LINKS {
             assert!(root.join("usr/share").join(rel).exists(), "{rel} points nowhere");
-        }
-        for (p, m) in modes {
-            let mode = if root.join(&p).is_dir() { 0o755 } else { 0o644 };
-            assert_eq!(m, mode, "{}", p.display());
         }
         fs::remove_dir_all(tmp).unwrap();
     }
