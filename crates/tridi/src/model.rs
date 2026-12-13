@@ -29,11 +29,6 @@ use tridi_step::{StepError, StepMesh};
 
 // ========================================= Constants ========================================= {{{
 
-/// The most one file a model names may hold: a glTF buffer of 512 MiB is
-/// about 16 M vertices with normals and UVs, and a texture at 16384², the
-/// most a GPU samples, is rarely a tenth of that as a PNG or JPEG.
-const REFERENCE_MAX: u64 = 512 << 20;
-
 /// The most the files one model names may hold together. three-d-asset
 /// keeps the bytes, copies them into vertex vectors, and the renderer copies
 /// those to the GPU: about three times this at the peak, which a laptop
@@ -227,7 +222,7 @@ fn load_asset(path: &Path, ext: &str) -> LoadResult<CpuModel> {
     // a bare file name's folder is the current one
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let folder = Folder::open(dir).map_err(|e| failed(dir, e))?;
-    let mut budget = Budget::new(REFERENCE_MAX, REFERENCES_MAX);
+    let mut budget = Budget::new(REFERENCES_MAX);
     let mut raw = RawAssets::new();
     let mut seen = HashSet::from([key.clone()]);
     let mut todo = vec![(key.clone(), bytes)];
@@ -360,19 +355,17 @@ fn model(mesh: TriMesh) -> CpuModel {
 
 // ========================================== Budget =========================================== {{{
 
-/// What the files one model names may still take: each at most `file`
-/// bytes, all together `left`, each file once whatever its names (a link
-/// loop or hard links would name one big file many times).
+/// What the files one model names may still take: all together `left`
+/// bytes, each file once whatever its names (a link loop or hard links
+/// would name one big file many times).
 struct Budget {
-    file: u64,
     left: u64,
     read: HashSet<(u64, u64)>,
 }
 
 impl Budget {
-    fn new(file: u64, total: u64) -> Self {
+    fn new(total: u64) -> Self {
         Self {
-            file,
             left: total,
             read: HashSet::new(),
         }
@@ -382,10 +375,6 @@ impl Budget {
     /// an error, taking nothing, if it doesn't fit or was taken already.
     fn charge(&mut self, m: &Metadata) -> io::Result<u64> {
         let size = m.len();
-        if size > self.file {
-            let why = format!("{size} bytes, over the {} one file a model names may hold", self.file);
-            return Err(io::Error::new(ErrorKind::FileTooLarge, why));
-        }
         if size > self.left {
             let why = format!("{size} bytes, over the {} left to the files the model names", self.left);
             return Err(io::Error::new(ErrorKind::FileTooLarge, why));
@@ -643,13 +632,13 @@ mod tests {
         gltf("tri.bin", "tex/a.png").replacen(r#""byteLength":36}"#, &format!(r#""byteLength":36}}{more}"#), 1)
     }
 
-    // a file bigger than a model's file may be is refused before it's read:
+    // a file bigger than a model's files may be is refused before it's read:
     // a sparse file costs nothing on disk and its size in memory
     #[test]
     fn model_reads_no_file_over_its_cap() {
         let dir = folder("sparse");
         write_bin_and_png(&dir);
-        File::create(dir.join("big.bin")).unwrap().set_len(REFERENCE_MAX + 1).unwrap();
+        File::create(dir.join("big.bin")).unwrap().set_len(REFERENCES_MAX + 1).unwrap();
         fs::write(dir.join("m.gltf"), gltf_naming(&["big.bin".to_owned()])).unwrap();
         let r = load_within(dir.join("m.gltf"), 20);
         assert!(matches!(r, Some(Err(_))), "the sparse file was read: {r:?}");
@@ -671,26 +660,25 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    // each file once, each under its cap, all under the total; a refused
-    // file takes nothing from what's left
+    // each file once, all under the total, one big file as well as small
+    // ones; a refused file takes nothing from what's left
     #[test]
     fn budget_takes_each_file_once() {
         let dir = folder("budget");
-        for (name, len) in [("a", 10), ("b", 10), ("c", 11), ("d", 10), ("e", 5)] {
+        for (name, len) in [("a", 10), ("b", 10), ("c", 11), ("d", 5), ("e", 4)] {
             fs::write(dir.join(name), vec![0; len]).unwrap();
         }
         fs::hard_link(dir.join("a"), dir.join("hard")).unwrap();
         let folder = Folder::open(&dir).unwrap();
-        let mut budget = Budget::new(10, 25);
+        let mut budget = Budget::new(25);
         let mut read = |name: &str| beside(&folder, Path::new(name), &mut budget).map(|b| b.len());
         assert_eq!(read("a").unwrap(), 10);
         assert!(read("hard").is_err(), "a's hard link was read again, with 15 left");
-        assert!(read("c").is_err(), "11 bytes, over the 10 of one file");
-        assert_eq!(read("b").unwrap(), 10);
-        assert!(read("d").is_err(), "10 bytes, over the 5 left");
-        assert_eq!(read("e").unwrap(), 5, "what's left");
+        assert_eq!(read("c").unwrap(), 11, "one file may take most of the total");
+        assert!(read("d").is_err(), "5 bytes, over the 4 left");
+        assert_eq!(read("e").unwrap(), 4, "what's left");
         // read into a buffer of the file's size, not one doubled as it grew
-        let mut budget = Budget::new(10, 25);
+        let mut budget = Budget::new(25);
         let b = beside(&folder, Path::new("b"), &mut budget).unwrap();
         assert_eq!(b.capacity(), b.len(), "the buffer is the file's size");
         fs::remove_dir_all(dir).unwrap();
