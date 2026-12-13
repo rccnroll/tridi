@@ -36,7 +36,6 @@ build() {
   # no build paths in the binary (panic messages carry source paths)
   export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build --remap-path-prefix=$HOME/.cargo=/cargo"
   cargo build --frozen --release
-  target/release/tridi generate target/assets
 }
 
 check() {
@@ -49,17 +48,10 @@ check() {
 package() {
   cd tridi
   install -Dm755 target/release/tridi "$pkgdir/usr/bin/tridi"
-  install -Dm644 share/thumbnailers/tridi.thumbnailer -t "$pkgdir/usr/share/thumbnailers"
-  install -Dm644 share/mime/packages/tridi.xml -t "$pkgdir/usr/share/mime/packages"
-  install -Dm644 share/applications/io.github.rccnroll.tridi.desktop -t "$pkgdir/usr/share/applications"
-  install -Dm644 share/metainfo/io.github.rccnroll.tridi.metainfo.xml -t "$pkgdir/usr/share/metainfo"
-  # one SVG, the rest are relative symlinks to it
-  cp -a share/icons "$pkgdir/usr/share/"
+  # thumbnailer, MIME types, .desktop, metainfo, icons (one SVG, the rest
+  # relative symlinks to it), man pages, completions
+  target/release/tridi generate --install-root "$pkgdir"
   install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/tridi"
   # the fonts egui builds into the binary (the legend and keys panels)
   install -Dm644 packaging/licenses/egui-fonts/* -t "$pkgdir/usr/share/licenses/tridi/egui-fonts"
-  install -Dm644 target/assets/*.1 -t "$pkgdir/usr/share/man/man1"
-  install -Dm644 target/assets/tridi.bash "$pkgdir/usr/share/bash-completion/completions/tridi"
-  install -Dm644 target/assets/_tridi -t "$pkgdir/usr/share/zsh/site-functions"
-  install -Dm644 target/assets/tridi.fish -t "$pkgdir/usr/share/fish/vendor_completions.d"
 }

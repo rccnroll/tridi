@@ -26,9 +26,8 @@ rm -rf "$pkg/tridi/_bin" "$pkg/.venv"
 bin=$pkg/tridi/_bin
 mkdir -p "$bin/licenses"
 cp "$CARGO_TARGET_DIR/release/tridi" "$bin/"
-occt=$(cargo metadata --format-version 1 --locked |
-    "$PY" -c 'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "occt-sys").rsplit("/", 1)[0])')
-cp "$occt/OCCT/LICENSE_LGPL_21.txt" "$occt/OCCT/OCCT_LGPL_EXCEPTION.txt" LICENSE-MIT LICENSE-APACHE "$bin/licenses/"
+occt=$(packaging/occt-licenses.sh "$bin/licenses")
+cp LICENSE-MIT LICENSE-APACHE "$bin/licenses/"
 
 "$PY" -m pip install -q build wheel
 mkdir -p "$OUT"

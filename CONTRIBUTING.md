@@ -81,11 +81,11 @@ way, down this list, and nothing depends on `tridi-cli`:
 - `crates/tridi-formats/` — the point cloud readers, one file per format
   (pcd, ply, off, xyz/xyzrgb/pts). Every byte is untrusted, and the crate
   depends on nothing of tridi's, so the fuzz targets build it alone.
-- `share/` — what the packages install: thumbnailer entry, MIME types,
-  `.desktop`, AppStream metainfo, icons. Under `Papirus/` only symlinks to
-  our mimetype icon: GTK looks for every name of a file's icon, generic
-  ones included, in the current theme before hicolor, so without them
-  Papirus users get its generic file icon.
+- `share/` — the thumbnailer entry, MIME types, `.desktop`, AppStream
+  metainfo and app icon that `tridi-cli` embeds. The packages install what
+  `tridi generate --install-root` stages from them, with the man pages,
+  the completions and the mimetype icon links (`LINKS` in
+  `crates/tridi-cli/src/stage.rs`).
 - `packaging/` — the PKGBUILD and the `.deb` build (cargo-deb, metadata in
   `crates/tridi-cli/Cargo.toml`) with their install scripts, and the
   licenses of the fonts egui builds into the binary.
@@ -151,9 +151,10 @@ commit.
        mv CHANGELOG.new CHANGELOG.md
 3. Commit `chore(release): X.Y.Z`, then
    `git tag vX.Y.Z && git push origin main vX.Y.Z`.
-4. The Release workflow builds both packages and the Python wheel, tries
-   the wheel in a clean Debian, and opens a draft release with them and
-   this version's changelog. Edit the notes, publish.
+4. The Release workflow builds the Arch, Debian and Fedora packages, the
+   Python wheel and the AUR `PKGBUILD`, tries the rpm in a clean Fedora
+   and the wheel in a clean Debian, and opens a draft release with them
+   and this version's changelog. Edit the notes, publish.
 5. Publishing starts two workflows that wait for an approval (Actions,
    the run, Review deployments): PyPI sends the wheel, crates.io publishes
    `tridi-formats`, `tridi-step`, `tridi` and `tridi-cli`, dependencies
@@ -162,5 +163,8 @@ commit.
    `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`). The Repo
    workflow, which needs no approval, puts the packages in the APT, pacman
    and dnf repositories on GitHub Pages.
-6. In `packaging/aur/PKGBUILD`, set `pkgver` and run `updpkgsums` (the
-   tag's tarball now exists), commit `build(aur): X.Y.Z`.
+6. The AUR package is the release's `PKGBUILD` and `tridi.install`
+   assets, rendered from `packaging/arch/PKGBUILD` by
+   `packaging/aur/render.sh` for the tag's tarball. Copy those two files
+   into the AUR checkout, run `makepkg --printsrcinfo > .SRCINFO` there
+   (the AUR refuses a push without it), commit the three and push.

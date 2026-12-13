@@ -7,13 +7,14 @@ set -eu
 rpm=$(realpath "$1")
 image=registry.fedoraproject.org/${2:-fedora:latest}
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-podman run --rm -v "$(dirname "$rpm"):/pkg:ro" -v "$repo/tests/data:/data:ro" -v "$repo/share:/share:ro" "$image" sh -ec "
+podman run --rm -v "$(dirname "$rpm"):/pkg:ro" -v "$repo/tests/data:/data:ro" "$image" sh -ec "
     # the container image skips docs (tsflags=nodocs); a desktop Fedora installs them
     dnf install -y -q --setopt=tsflags= /pkg/${rpm##*/} >/dev/null
     tridi --version
     rpm -q --requires tridi | grep -v '^rpmlib'
-    # every file of share/ where the other packages put it, icon dirs kept
-    cd /share && find . ! -type d | while read -r f; do
+    # every file the installed tridi stages, where the other packages put it
+    tridi generate --install-root /tmp/root
+    cd /tmp/root/usr/share && find . ! -type d | while read -r f; do
         test -e /usr/share/\$f || { echo \"missing /usr/share/\$f\"; exit 1; }
     done && cd /
     test -f /usr/share/licenses/tridi/opencascade/LICENSE_LGPL_21.txt

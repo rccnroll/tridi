@@ -40,6 +40,8 @@
 mod desktop;
 mod dolphin;
 mod migrate;
+mod post_install;
+mod stage;
 mod thumb;
 mod yazi;
 
@@ -51,10 +53,9 @@ mod yazi;
 extern crate tracing;
 
 use clap::{CommandFactory, Parser};
-use clap_complete::Shell;
-use eyre::WrapErr;
+use post_install::Install;
 use std::{
-    env, fmt, fs,
+    env, fmt,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -143,9 +144,22 @@ enum Cmd {
         /// Thumbnail cache directories
         dirs: Vec<PathBuf>,
     },
-    /// Packaging: write the man page and the bash, zsh and fish completions to DIR
+    /// Packaging: stage every file the packages install under ROOT/usr/share
     #[command(hide = true)]
-    Generate { dir: PathBuf },
+    Generate {
+        #[arg(long, value_name = "ROOT")]
+        install_root: PathBuf,
+    },
+    /// Packaging: what the package hooks run once tridi is installed or upgraded
+    #[command(hide = true)]
+    PostInstall {
+        /// The version upgraded from, as pacman or dpkg pass it
+        #[arg(long, value_name = "VERSION")]
+        upgrade_from: Option<String>,
+        /// An upgrade from a version the package manager doesn't tell (RPM)
+        #[arg(long, conflicts_with = "upgrade_from")]
+        upgrade: bool,
+    },
 }
 
 // }}}
@@ -157,7 +171,17 @@ fn main() -> ExitCode {
     init_logging();
     let mut out = io::stdout();
     let r = match cli.cmd {
-        Some(Cmd::Generate { dir }) => generate(&dir),
+        Some(Cmd::Generate { install_root }) => stage::install_root(&install_root),
+        Some(Cmd::PostInstall { upgrade_from, upgrade }) => {
+            let how = match (upgrade_from, upgrade) {
+                (Some(v), _) => Install::Upgrade(Some(v)),
+                (None, true) => Install::Upgrade(None),
+                (None, false) => Install::First,
+            };
+            // never fails the package's install: errors are only logged
+            post_install::run(&mut out, &how, &post_install::caches());
+            Ok(())
+        }
         // transparent, the same on any theme: an old entry's or yazi rule's
         // `--theme` still parses (it's global) and goes unused
         Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size),
@@ -227,18 +251,6 @@ pub fn tell(out: &mut dyn Write, line: fmt::Arguments) {
     let _ = writeln!(out, "{line}");
 }
 
-/// `tridi generate DIR`: the man pages (tridi.1, one per subcommand), and
-/// tridi.bash, _tridi and tridi.fish, which the packages install.
-fn generate(dir: &Path) -> eyre::Result<()> {
-    let mut cmd = Cli::command();
-    fs::create_dir_all(dir).wrap_err_with(|| format!("cannot create {}", dir.display()))?;
-    clap_mangen::generate_to(cmd.clone(), dir).wrap_err("cannot write the man pages")?;
-    for sh in [Shell::Bash, Shell::Zsh, Shell::Fish] {
-        clap_complete::generate_to(sh, &mut cmd, "tridi", dir).wrap_err_with(|| format!("cannot write the {sh} completions"))?;
-    }
-    Ok(())
-}
-
 // }}}
 
 // =========================================== Tests =========================================== {{{
@@ -246,7 +258,6 @@ fn generate(dir: &Path) -> eyre::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process;
 
     // old Nautilus entries and yazi rules still pass a theme to `thumb`
     #[test]
@@ -291,21 +302,35 @@ mod tests {
     }
 
     #[test]
-    fn generate_writes_what_the_packages_install() {
-        let dir = env::temp_dir().join(format!("tridi-generate-{}", process::id()));
-        generate(&dir).unwrap();
-        for f in [
-            "tridi.1",
-            "tridi-thumb.1",
-            "tridi-theme.1",
-            "tridi-clear-thumbnails.1",
-            "tridi.bash",
-            "_tridi",
-            "tridi.fish",
-        ] {
-            assert!(dir.join(f).is_file(), "{f}");
-        }
-        fs::remove_dir_all(dir).unwrap();
+    fn generate_takes_only_install_root() {
+        let g = |a: &[&str]| Cli::try_parse_from(["tridi", "generate"].iter().chain(a)).map(|c| c.cmd);
+        assert!(matches!(g(&["--install-root", "r"]), Ok(Some(Cmd::Generate { .. }))));
+        assert!(g(&[]).is_err(), "the root is required");
+        assert!(g(&["d"]).is_err(), "no DIR form");
+    }
+
+    #[test]
+    fn post_install_parses() {
+        let p = |a: &[&str]| Cli::try_parse_from(["tridi", "post-install"].iter().chain(a)).map(|c| c.cmd);
+        assert!(matches!(
+            p(&[]),
+            Ok(Some(Cmd::PostInstall {
+                upgrade_from: None,
+                upgrade: false
+            }))
+        ));
+        assert!(matches!(
+            p(&["--upgrade-from", "2.5.0-1"]),
+            Ok(Some(Cmd::PostInstall { upgrade_from: Some(v), upgrade: false })) if v == "2.5.0-1"
+        ));
+        assert!(matches!(
+            p(&["--upgrade"]),
+            Ok(Some(Cmd::PostInstall {
+                upgrade_from: None,
+                upgrade: true
+            }))
+        ));
+        assert!(p(&["--upgrade", "--upgrade-from", "2.5.0-1"]).is_err(), "one or the other");
     }
 }
 

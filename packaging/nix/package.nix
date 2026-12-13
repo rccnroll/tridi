@@ -9,7 +9,6 @@
   libglvnd,
   wayland,
   libxkbcommon,
-  installShellFiles,
 }:
 
 let
@@ -37,7 +36,6 @@ rustPlatform.buildRustPackage {
   # of which the build sandbox has; CI runs them
   doCheck = false;
 
-  nativeBuildInputs = [ installShellFiles ];
   buildInputs = [ opencascade-occt ];
   # tridi-step's build.rs: OpenCASCADE outside /usr, its lib dir kept as the
   # helper's rpath
@@ -47,17 +45,9 @@ rustPlatform.buildRustPackage {
   };
 
   postInstall = ''
-    $out/bin/tridi generate assets
-    installManPage assets/*.1
-    installShellCompletion --bash --name tridi assets/tridi.bash
-    installShellCompletion --zsh assets/_tridi
-    installShellCompletion --fish assets/tridi.fish
-    install -Dm644 share/thumbnailers/tridi.thumbnailer -t $out/share/thumbnailers
+    $out/bin/tridi generate --install-root root
+    cp -a root/usr/share/. $out/share/
     substituteInPlace $out/share/thumbnailers/tridi.thumbnailer --replace-fail /usr/bin/tridi $out/bin/tridi
-    install -Dm644 share/mime/packages/tridi.xml -t $out/share/mime/packages
-    install -Dm644 share/applications/io.github.rccnroll.tridi.desktop -t $out/share/applications
-    install -Dm644 share/metainfo/io.github.rccnroll.tridi.metainfo.xml -t $out/share/metainfo
-    cp -a share/icons $out/share/
   '';
 
   # GL/EGL, Wayland and xkbcommon are dlopened: where to find them

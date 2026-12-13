@@ -30,8 +30,8 @@ toml_edit.workspace = true
 [lints]
 workspace = true
 
-# `packaging/deb/build.sh`; same files as the PKGBUILD's package(). target/assets
-# is `tridi generate`'s output: man pages and completions
+# `packaging/deb/build.sh`; same files as the PKGBUILD's package(). target/root
+# is `tridi generate --install-root`'s output: the files under usr/share
 [package.metadata.deb]
 name = "tridi"
 maintainer = "Rocco Caccioppoli <caccioppolirocco@gmail.com>"
@@ -47,14 +47,11 @@ section = "graphics"
 depends = "libc6 (>= 2.36), libgcc-s1, libstdc++6, ca-certificates, libegl1, libgl1-mesa-dri, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, xdg-utils"
 maintainer-scripts = "../../packaging/deb/"
 # cargo-deb special-cases only target/release/ (it finds the workspace's);
-# its "will not be built" warnings for ../../target/assets are expected
+# its "will not be built" warnings for ../../target/root are expected
 assets = [
     ["target/release/tridi", "usr/bin/", "755"],
-    ["../../share/thumbnailers/tridi.thumbnailer", "usr/share/thumbnailers/", "644"],
-    ["../../share/mime/packages/tridi.xml", "usr/share/mime/packages/", "644"],
-    ["../../share/applications/io.github.rccnroll.tridi.desktop", "usr/share/applications/", "644"],
-    ["../../share/metainfo/io.github.rccnroll.tridi.metainfo.xml", "usr/share/metainfo/", "644"],
-    ["../../share/icons/**/*", "usr/share/icons/", "644"],
+    # the whole staged tree, subfolders kept (zsh's moved to vendor-completions)
+    ["../../target/root/usr/share/**/*", "usr/share/", "644"],
     ["../../LICENSE-MIT", "usr/share/doc/tridi/", "644"],
     ["../../LICENSE-APACHE", "usr/share/doc/tridi/", "644"],
     ["../../packaging/licenses/egui-fonts/*", "usr/share/doc/tridi/egui-fonts/", "644"],
@@ -66,10 +63,6 @@ assets = [
     # source names
     ["../../packaging/repo/tridi.asc", "etc/apt/keyrings/", "644"],
     ["../../packaging/deb/tridi.sources", "etc/apt/sources.list.d/", "644"],
-    ["../../target/assets/*.1", "usr/share/man/man1/", "644"],
-    ["../../target/assets/tridi.bash", "usr/share/bash-completion/completions/tridi", "644"],
-    ["../../target/assets/_tridi", "usr/share/zsh/vendor-completions/", "644"],
-    ["../../target/assets/tridi.fish", "usr/share/fish/vendor_completions.d/", "644"],
     # Dolphin on KDE 5, as packaging/kde/ installs it; only KIO loads it, so
     # its KDE libraries are there whenever it runs: no dependency for them
     ["../../target/kde-root/usr/lib/x86_64-linux-gnu/qt5/plugins/kf5/thumbcreator/tridithumbnail.so", "usr/lib/x86_64-linux-gnu/qt5/plugins/kf5/thumbcreator/", "644"],
@@ -85,20 +78,14 @@ summary = "Point cloud and mesh viewer, with file manager thumbnails"
 post_install_script = "packaging/rpm/post_install.sh"
 assets = [
     { source = "target/release/tridi", dest = "/usr/bin/tridi", mode = "755" },
-    { source = "share/thumbnailers/tridi.thumbnailer", dest = "/usr/share/thumbnailers/", mode = "644" },
-    { source = "share/mime/packages/tridi.xml", dest = "/usr/share/mime/packages/", mode = "644" },
-    { source = "share/applications/io.github.rccnroll.tridi.desktop", dest = "/usr/share/applications/", mode = "644" },
-    { source = "share/metainfo/io.github.rccnroll.tridi.metainfo.xml", dest = "/usr/share/metainfo/", mode = "644" },
-    { source = "share/icons/hicolor/**/*", dest = "/usr/share/icons/hicolor/", mode = "644" },
-    { source = "share/icons/Papirus/**/*", dest = "/usr/share/icons/Papirus/", mode = "644" },
+    # the whole staged tree, subfolders kept; the man pages, %doc, were moved
+    # out of it to target/man: one path can't come from two entries
+    { source = "target/root/usr/share/**/*", dest = "/usr/share/", mode = "644" },
+    { source = "target/man/**/*", dest = "/usr/share/man/", mode = "644", doc = true },
     { source = "LICENSE-MIT", dest = "/usr/share/licenses/tridi/", mode = "644", doc = true },
     { source = "LICENSE-APACHE", dest = "/usr/share/licenses/tridi/", mode = "644", doc = true },
     { source = "packaging/licenses/egui-fonts/*", dest = "/usr/share/licenses/tridi/egui-fonts/", mode = "644", doc = true },
     { source = "target/occt-licenses/*", dest = "/usr/share/licenses/tridi/opencascade/", mode = "644", doc = true },
-    { source = "target/assets/*.1", dest = "/usr/share/man/man1/", mode = "644", doc = true },
-    { source = "target/assets/tridi.bash", dest = "/usr/share/bash-completion/completions/tridi", mode = "644" },
-    { source = "target/assets/_tridi", dest = "/usr/share/zsh/site-functions/", mode = "644" },
-    { source = "target/assets/tridi.fish", dest = "/usr/share/fish/vendor_completions.d/", mode = "644" },
     # tridi's package repository, the file the README has dnf fetch
     { source = "packaging/repo/tridi.repo", dest = "/etc/yum.repos.d/tridi.repo", mode = "644", config = "noreplace" },
 ]

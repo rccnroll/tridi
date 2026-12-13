@@ -2,11 +2,11 @@ name: Release
 
 # git tag vX.Y.Z && git push origin vX.Y.Z: the packages, built as by hand
 # (makepkg, packaging/deb/build.sh with Dolphin's KDE 5 plugin,
-# packaging/rpm/build.sh), and the Python wheel
-# (packaging/wheel/build.sh), in a draft release whose notes are the
-# Conventional Commits since the last tag. Review the notes, then publish:
-# that starts repo.yml, and pypi.yml and crates.yml, which wait for an
-# approval.
+# packaging/rpm/build.sh), the Python wheel (packaging/wheel/build.sh)
+# and the AUR PKGBUILD (packaging/aur/render.sh), in a draft release
+# whose notes are the Conventional Commits since the last tag. Review the
+# notes, then publish: that starts repo.yml, and pypi.yml and crates.yml,
+# which wait for an approval.
 
 on:
   push:
@@ -47,6 +47,35 @@ jobs:
         with:
           name: arch
           path: packaging/arch/*.pkg.tar.zst
+
+  # the AUR PKGBUILD for this tag, attached to the release: it builds the
+  # tag's tarball, so its checksum is known only now
+  aur:
+    needs: version
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v7
+      # makepkg refuses root
+      - run: |
+          v=${GITHUB_REF_NAME#v}
+          # to a file: sh has no pipefail, a failed curl would hash nothing
+          curl -fsSL -o tag.tar.gz "https://github.com/rccnroll/tridi/archive/$GITHUB_REF_NAME.tar.gz"
+          sha=$(sha256sum tag.tar.gz | cut -d' ' -f1)
+          mkdir aur
+          packaging/aur/render.sh "$v" "$sha" > aur/PKGBUILD
+          cp packaging/arch/tridi.install aur/
+          useradd -m builder
+          chown -R builder aur
+          cd aur
+          sudo -u builder sh -c 'makepkg --printsrcinfo > .SRCINFO'
+          sed 's/^\t//' .SRCINFO | grep -qx "pkgver = $v" || { cat .SRCINFO; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aur
+          path: |
+            aur/PKGBUILD
+            aur/tridi.install
 
   # OpenCASCADE built in, as in the rpm: ~10 minutes more, uncached
   deb:
@@ -122,7 +151,7 @@ jobs:
           test -s /tmp/s.png && test -s /tmp/p.png && test -s /tmp/m.png
 
   release:
-    needs: [arch, deb, rpm, wheel-test]
+    needs: [arch, aur, deb, rpm, wheel-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
