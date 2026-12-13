@@ -26,9 +26,7 @@ podman run --rm -v "$src:/src" -v "$out:/out" -v tridi-cargo:/usr/local/cargo/re
     target/release/tridi generate --install-root target/root
     mv target/root/usr/share/zsh/site-functions target/root/usr/share/zsh/vendor-completions
     # OpenCASCADE is LGPL-2.1, linked in: its license goes with it
-    occt=$(dirname "$(cargo metadata --format-version 1 --locked | grep -o "\"manifest_path\":\"[^\"]*/occt-sys-[^\"]*/Cargo.toml\"" | cut -d\" -f4)")
-    mkdir -p target/occt-licenses
-    cp "$occt/OCCT/LICENSE_LGPL_21.txt" "$occt/OCCT/OCCT_LGPL_EXCEPTION.txt" target/occt-licenses/
+    packaging/occt-licenses.sh target/occt-licenses >/dev/null
     cmake -S packaging/kde -B target/kde -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr >/dev/null
     cmake --build target/kde >/dev/null
     DESTDIR=$PWD/target/kde-root cmake --install target/kde >/dev/null
