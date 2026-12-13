@@ -273,8 +273,13 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
             }
         }
     };
-    // the box the scene places it in, once `input` has it all
-    ready.bounds = bounds(&ready.input);
+    // the box the scene places it in: a cloud's is its tight box, already
+    // taken; a mesh's parts are boxed apart
+    ready.bounds = if matches!(ready.input, Input::Points(_)) {
+        ready.bb
+    } else {
+        bounds(&ready.input)
+    };
     ready
 }
 
@@ -304,7 +309,10 @@ fn vertex_normals(m: &CpuModel) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
 
 fn bbox<I: Iterator<Item = Vec3>>(pts: I) -> AxisAlignedBoundingBox {
     let mut bb = AxisAlignedBoundingBox::EMPTY;
-    bb.expand(&pts.collect::<Vec<_>>());
+    // one point at a time: a cloud's points are not copied to get its box
+    for p in pts {
+        bb.expand(&[p]);
+    }
     bb
 }
 

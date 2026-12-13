@@ -21,8 +21,9 @@ pub(crate) fn bounds(input: &Input) -> AxisAlignedBoundingBox {
     let mut bb = AxisAlignedBoundingBox::EMPTY;
     match input {
         Input::Points(p) => {
-            let points: Vec<Vec3> = p.points.iter().copied().map(Vec3::from).collect();
-            bb.expand(&points);
+            for &pt in &p.points {
+                bb.expand(&[Vec3::from(pt)]);
+            }
         }
         Input::Mesh(m) => {
             for g in &m.geometries {
