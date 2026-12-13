@@ -2,8 +2,10 @@
 
 // ========================================== Imports ========================================== {{{
 
+use std::io::BufRead;
+
 use crate::{
-    Cloud,
+    Cloud, Lines, ReadError,
     sample::{Reservoir, Slot},
 };
 
@@ -16,13 +18,16 @@ use crate::{
 /// start with three numbers is skipped. With a `budget`, about that many
 /// lines are parsed, a uniform sample (`sample.rs`).
 #[expect(clippy::many_single_char_names, reason = "x y z and r g b, as the formats name them")]
-pub(crate) fn read(raw: &[u8], ext: &str, budget: Option<usize>) -> Cloud {
+pub(crate) fn read(r: &mut dyn BufRead, ext: &str, budget: Option<usize>) -> Result<Cloud, ReadError> {
     let reservoir = Reservoir::new(budget);
     let mut points = vec![];
     let mut colors = vec![];
     let mut all_colored = true;
-    for (i, line) in String::from_utf8_lossy(raw).lines().enumerate() {
-        let Some(slot) = reservoir.slot(i, points.len()) else {
+    let mut lines = Lines::new(r);
+    let mut i = 0;
+    while let Some(line) = lines.next_line()? {
+        i += 1;
+        let Some(slot) = reservoir.slot(i - 1, points.len()) else {
             continue;
         };
         let mut words = line.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty());
@@ -56,12 +61,12 @@ pub(crate) fn read(raw: &[u8], ext: &str, budget: Option<usize>) -> Cloud {
         }
     }
     let colors = (all_colored && !points.is_empty()).then_some(colors);
-    Cloud {
+    Ok(Cloud {
         points,
         colors,
         faces: None,
         index: None,
-    }
+    })
 }
 
 // }}}

@@ -1,0 +1,120 @@
+//! What a read holds: the cloud it keeps, not the file. A counting
+//! allocator measures the peak, in this test binary of its own, one test.
+
+#![expect(clippy::unwrap_used, reason = "a test may panic: that is its failure")]
+
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    env, fs, process,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use tridi_formats::{ReadOptions, load_cloud_with_fields};
+
+/// The system allocator, counting the bytes allocated now and at most.
+struct Counting;
+
+static NOW: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+fn grew(by: usize) {
+    let now = NOW.fetch_add(by, Ordering::Relaxed) + by;
+    PEAK.fetch_max(now, Ordering::Relaxed);
+}
+
+// SAFETY: every call goes to the system allocator as it came
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's layout, as GlobalAlloc requires
+        let p = unsafe { System.alloc(layout) };
+        if !p.is_null() {
+            grew(layout.size());
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        NOW.fetch_sub(layout.size(), Ordering::Relaxed);
+        // SAFETY: a block this allocator gave, with its layout
+        unsafe { System.dealloc(ptr, layout) };
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: a block this allocator gave, with its layout
+        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            NOW.fetch_sub(layout.size(), Ordering::Relaxed);
+            grew(new_size);
+        }
+        p
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// The most `f` held at once, past what was held before it.
+fn peak(f: impl FnOnce()) -> usize {
+    let before = NOW.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    f();
+    PEAK.load(Ordering::Relaxed) - before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const THUMBNAIL: ReadOptions = ReadOptions {
+        points: Some(1000),
+        fields: false,
+    };
+
+    // a thumbnail of a 12-24 MB cloud holds its 1000 points, not the file; and a
+    // compressed PCD whose header claims 2M points over a few KB of LZF (each
+    // 3-byte instruction unpacking 264 bytes) holds no unpacked block
+    #[test]
+    fn a_thumbnail_read_holds_the_sample_not_the_file() {
+        let n = 2_000_000;
+        let dir = env::temp_dir().join(format!("tridi-held-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let header = |data: &str| format!("FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS {n}\nDATA {data}\n").into_bytes();
+        let mut binary = header("binary");
+        binary.resize(binary.len() + n * 12, 1);
+        let total = n * 12;
+        // whole back references, then single-byte literals
+        let refs = (total - 1).div_euclid(264);
+        let mut lzf = vec![0, 1];
+        for _ in 0..refs {
+            lzf.extend([7 << 5, 255, 0]);
+        }
+        for _ in 0..total - 1 - refs * 264 {
+            lzf.extend([0, 1]);
+        }
+        let mut compressed = header("binary_compressed");
+        compressed.extend(u32::try_from(lzf.len()).unwrap().to_le_bytes());
+        compressed.extend(u32::try_from(total).unwrap().to_le_bytes());
+        compressed.extend(lzf);
+        let mut ply = format!(
+            "ply\nformat binary_little_endian 1.0\nelement vertex {n}\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
+        )
+        .into_bytes();
+        ply.resize(ply.len() + n * 12, 1);
+        let xyz = "1 2 3\n".repeat(n).into_bytes();
+        for (name, file) in [
+            ("binary.pcd", binary),
+            ("compressed.pcd", compressed),
+            ("binary.ply", ply),
+            ("text.xyz", xyz),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, file).unwrap();
+            let held = peak(|| {
+                let (c, _) = load_cloud_with_fields(&path, THUMBNAIL).unwrap();
+                assert!(c.points.len() < 1200, "{name}: {} points", c.points.len());
+            });
+            assert!(held < 1 << 20, "{name}: {held} bytes held at once");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,7 +1,13 @@
 //! Point cloud readers: PCD (ascii, binary, `binary_compressed`), PLY with or
 //! without faces, OFF/COFF, and the text formats xyz, xyzrgb, pts. Every byte
-//! is untrusted: the readers are fuzzed (`fuzz/` in the repository), never
-//! panic, and never allocate past what the file's size allows.
+//! is untrusted: the readers are fuzzed (`fuzz/` in the repository) and never
+//! panic.
+//!
+//! A file is read as a stream, a record at a time (OFF, small, whole): what
+//! stays in memory is the cloud kept, not the file. That cloud is bounded by
+//! the file's size, a byte per point at least, with one exception: LZF
+//! (`binary_compressed` PCD) unpacks up to 88 bytes per byte. A budgeted
+//! read ([`ReadOptions::points`]) bounds it in every case.
 
 // ======================================= Lint Settings ======================================= {{{
 
@@ -31,7 +37,12 @@ mod text;
 
 // ========================================== Imports ========================================== {{{
 
-use std::{fs, io, path::Path};
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::{self, BufRead, BufReader, ErrorKind, Read},
+    path::Path,
+};
 
 // }}}
 
@@ -54,6 +65,46 @@ pub enum FormatError {
 }
 
 pub type FormatResult<T> = Result<T, FormatError>;
+
+/// Why a reader stopped: the stream failed, or the file is invalid (the
+/// reason). A file that ends too soon is invalid: "truncated file".
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    Io(io::Error),
+    Invalid(String),
+}
+
+impl ReadError {
+    /// The error of a reader of `format`.
+    pub(crate) fn of(self, format: &'static str) -> FormatError {
+        match self {
+            Self::Io(e) => FormatError::Io(e),
+            Self::Invalid(reason) => FormatError::Invalid { format, reason },
+        }
+    }
+}
+
+impl From<io::Error> for ReadError {
+    fn from(e: io::Error) -> Self {
+        if e.kind() == ErrorKind::UnexpectedEof {
+            Self::Invalid("truncated file".into())
+        } else {
+            Self::Io(e)
+        }
+    }
+}
+
+impl From<String> for ReadError {
+    fn from(reason: String) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
+impl From<&str> for ReadError {
+    fn from(reason: &str) -> Self {
+        Self::Invalid(reason.to_owned())
+    }
+}
 
 // }}}
 
@@ -118,10 +169,13 @@ pub fn load_cloud(path: &Path) -> FormatResult<Cloud> {
 }
 
 /// Like [`load_cloud`], with the scalar fields of the file, and what
-/// `opts` keeps.
+/// `opts` keeps. The file is read as a stream, never whole.
 pub fn load_cloud_with_fields(path: &Path, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+    const BUFFER: usize = 1 << 16;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    parse_cloud_with_fields(&fs::read(path).map_err(FormatError::Io)?, &ext, opts)
+    let f = File::open(path).map_err(FormatError::Io)?;
+    let len = f.metadata().map_err(FormatError::Io)?.len();
+    read_cloud(&mut BufReader::with_capacity(BUFFER, f), len, &ext, opts)
 }
 
 /// A cloud from a file's bytes, `ext` lowercase. What the fuzz targets call.
@@ -133,11 +187,23 @@ pub fn parse_cloud(raw: &[u8], ext: &str) -> FormatResult<Cloud> {
 /// only: the other formats have none), and what `opts` keeps. Each field
 /// has one value per point kept, in the same order.
 pub fn parse_cloud_with_fields(raw: &[u8], ext: &str, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+    let len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+    read_cloud(&mut &*raw, len, ext, opts)
+}
+
+/// The cloud in the stream `r`, `len` bytes at most (the file's size, which
+/// bounds what a header may make us reserve).
+fn read_cloud(r: &mut dyn BufRead, len: u64, ext: &str, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+    let len = usize::try_from(len).unwrap_or(usize::MAX);
     let (mut c, mut fields) = match ext {
-        "pcd" => pcd::read(raw, opts)?,
-        "ply" => ply::read(raw, opts)?,
-        "off" => (off::read(raw)?, vec![]),
-        "xyz" | "xyzrgb" | "pts" => (text::read(raw, ext, opts.points), vec![]),
+        "pcd" => pcd::read(r, len, opts).map_err(|e| e.of("PCD"))?,
+        "ply" => ply::read(r, len, opts).map_err(|e| e.of("PLY"))?,
+        "off" => {
+            let mut raw = Vec::new();
+            r.read_to_end(&mut raw).map_err(FormatError::Io)?;
+            (off::read(&raw)?, vec![])
+        }
+        "xyz" | "xyzrgb" | "pts" => (text::read(r, ext, opts.points).map_err(|e| e.of("text"))?, vec![]),
         _ => return Err(FormatError::Unsupported { ext: ext.to_owned() }),
     };
     // NaNs: PCL organized clouds mark missing points that way (a mesh keeps
@@ -322,16 +388,21 @@ pub(crate) fn key(line: &[String]) -> &str {
     line.first().map_or("", String::as_str)
 }
 
-/// Splits `raw` after the header line that starts with `last`; returns the
-/// header lines (comments dropped) and the body. The error is the reason,
-/// for the reader's `FormatError::Invalid`.
-pub(crate) fn split_header<'a>(raw: &'a [u8], last: &str) -> Result<(Vec<Vec<String>>, &'a [u8]), String> {
-    const MAX_HEADER: usize = 64 * 1024;
+/// The header lines of `r` up to the one that starts with `last`, comments
+/// dropped; `r` is left at the body.
+pub(crate) fn read_header(r: &mut dyn BufRead, last: &str) -> Result<Vec<Vec<String>>, ReadError> {
+    const MAX_HEADER: u64 = 64 * 1024;
     let mut lines = vec![];
+    let mut line = vec![];
     let mut off = 0;
-    for line in raw.split_inclusive(|&b| b == b'\n') {
-        off += line.len();
-        let words: Vec<String> = String::from_utf8_lossy(line).split_whitespace().map(str::to_owned).collect();
+    while off <= MAX_HEADER {
+        line.clear();
+        let got = (&mut *r).take(MAX_HEADER + 1 - off).read_until(b'\n', &mut line)?;
+        if got == 0 {
+            break;
+        }
+        off += u64::try_from(got).unwrap_or(u64::MAX);
+        let words: Vec<String> = String::from_utf8_lossy(&line).split_whitespace().map(str::to_owned).collect();
         let k = key(&words);
         if k.is_empty() || k.starts_with('#') || k == "comment" || k == "obj_info" {
             continue;
@@ -339,13 +410,37 @@ pub(crate) fn split_header<'a>(raw: &'a [u8], last: &str) -> Result<(Vec<Vec<Str
         let done = k == last;
         lines.push(words);
         if done {
-            return Ok((lines, raw.get(off..).unwrap_or_default()));
-        }
-        if off > MAX_HEADER {
-            break;
+            return Ok(lines);
         }
     }
-    Err(format!("no {last} line: not a valid header"))
+    Err(format!("no {last} line: not a valid header").into())
+}
+
+/// The non-blank lines of a stream, one at a time in a buffer of its own.
+pub(crate) struct Lines<'a> {
+    r: &'a mut dyn BufRead,
+    buf: Vec<u8>,
+}
+
+impl<'a> Lines<'a> {
+    pub(crate) fn new(r: &'a mut dyn BufRead) -> Self {
+        Self { r, buf: vec![] }
+    }
+
+    /// The next line that isn't blank (as text: invalid UTF-8 replaced, as
+    /// `String::from_utf8_lossy` does), None at the end.
+    pub(crate) fn next_line(&mut self) -> Result<Option<Cow<'_, str>>, ReadError> {
+        loop {
+            self.buf.clear();
+            if self.r.read_until(b'\n', &mut self.buf)? == 0 {
+                return Ok(None);
+            }
+            if !String::from_utf8_lossy(&self.buf).trim().is_empty() {
+                break;
+            }
+        }
+        Ok(Some(String::from_utf8_lossy(&self.buf)))
+    }
 }
 
 // }}}

@@ -3,30 +3,27 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::{
-    Cloud, Field, FormatError, FormatResult, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, sample::Sample, split_header,
-};
+use std::io::{self, BufRead, Read};
+
+use crate::{Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, read_header, sample::Sample};
 
 // }}}
 
 // ============================================ PLY ============================================ {{{
 
-pub(crate) fn read(raw: &[u8], opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
-    parse(raw, opts).map_err(|reason| FormatError::Invalid { format: "PLY", reason })
-}
-
-/// The reader proper; the error is the reason the file is invalid.
-fn parse(raw: &[u8], opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), String> {
-    if !raw.starts_with(b"ply") {
+/// The cloud in `r`, `len` bytes at most, read a vertex and a face at a
+/// time.
+pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), ReadError> {
+    if !r.fill_buf()?.starts_with(b"ply") {
         return Err("not a PLY file".into());
     }
-    let (head, body) = split_header(raw, "end_header")?;
+    let head = read_header(r, "end_header")?;
     let format = head.iter().find(|l| key(l) == "format").ok_or("PLY without format")?;
     let (ascii, big) = match word(format, 1) {
         "ascii" => (true, false),
         "binary_little_endian" => (false, false),
         "binary_big_endian" => (false, true),
-        f => return Err(format!("unsupported PLY format {f}")),
+        f => return Err(format!("unsupported PLY format {f}").into()),
     };
     // only the vertex element is read, so it has to come first
     let el = head.iter().position(|l| key(l) == "element").ok_or("PLY without elements")?;
@@ -65,7 +62,7 @@ fn parse(raw: &[u8], opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), Str
     let unit = |f: &Field, v: f64| if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 };
 
     // capped by the file's size, as in pcd.rs
-    let cap = sample.most(n.min(body.len()));
+    let cap = sample.most(n.min(len));
     let mut points = Vec::with_capacity(cap);
     let mut colors = rgb.map(|_| Vec::with_capacity(cap));
     // no capacity reserved: n comes from the header and a field costs a
@@ -81,8 +78,8 @@ fn parse(raw: &[u8], opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), Str
             vals.push(narrow(v(f)));
         }
     };
-    let mut faces = list.as_ref().map(|_| Vec::with_capacity(m.min(body.len()) * 3));
-    let mut add_face = |idx: &[u32]| -> Result<(), String> {
+    let mut faces = list.as_ref().map(|_| Vec::with_capacity(m.min(len) * 3));
+    let mut add_face = |idx: &[u32]| -> Result<(), ReadError> {
         if idx.iter().any(|&i| usize::try_from(i).map_or(true, |i| i >= n)) {
             return Err("PLY face index out of range".into());
         }
@@ -98,26 +95,15 @@ fn parse(raw: &[u8], opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), Str
     };
 
     if ascii {
-        let text = String::from_utf8_lossy(body);
-        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-        for (_, line) in lines.by_ref().take(n).enumerate().filter(|&(i, _)| sample.keeps(i)) {
-            let t: Vec<f64> = line.split_whitespace().map(|s| s.parse().unwrap_or(f64::NAN)).collect();
-            if t.len() < col {
-                return Err("PLY vertex line too short".into());
-            }
-            push(&|f: &Field| t.get(f.col).copied().unwrap_or(f64::NAN));
-        }
+        let mut lines = Lines::new(r);
+        ascii_vertices(&mut lines, n, col, sample, &mut push)?;
         if let Some(list) = &list {
             ascii_faces(&mut lines, list, m, &mut add_face)?;
         }
     } else {
-        let len = n.checked_mul(stride).ok_or("bad vertex count")?;
-        let data = body.get(..len).ok_or("truncated file")?;
-        for (_, row) in data.chunks_exact(stride).enumerate().filter(|&(i, _)| sample.keeps(i)) {
-            push(&|f: &Field| row.get(f.off..).and_then(|b| f.kind.read(b, big)).unwrap_or(f64::NAN));
-        }
+        binary_vertices(r, n, stride, big, sample, &mut push)?;
         if let Some(list) = &list {
-            binary_faces(body.get(len..).unwrap_or_default(), list, m, big, &mut add_face)?;
+            binary_faces(r, list, m, big, &mut add_face)?;
         }
     }
     let cloud = Cloud {
@@ -225,17 +211,56 @@ fn face_list(head: &[Vec<String>], fel: usize, m: usize) -> Result<Option<FaceLi
     Ok(Some(FaceList { props, index }))
 }
 
+/// What a vertex gives: the value of each of its fields.
+type Push<'a> = dyn FnMut(&dyn Fn(&Field) -> f64) + 'a;
+
+/// Up to `n` ascii vertex lines of `col` words from `lines`, those `sample`
+/// keeps given to `push`.
+fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, sample: Sample, push: &mut Push) -> Result<(), ReadError> {
+    for i in 0..n {
+        let Some(line) = lines.next_line()? else {
+            break;
+        };
+        if !sample.keeps(i) {
+            continue;
+        }
+        let t: Vec<f64> = line.split_whitespace().map(|s| s.parse().unwrap_or(f64::NAN)).collect();
+        if t.len() < col {
+            return Err("PLY vertex line too short".into());
+        }
+        push(&|f: &Field| t.get(f.col).copied().unwrap_or(f64::NAN));
+    }
+    Ok(())
+}
+
+/// `n` binary vertices of `stride` bytes from `r`, those `sample` keeps
+/// given to `push`.
+fn binary_vertices(r: &mut dyn Read, n: usize, stride: usize, big: bool, sample: Sample, push: &mut Push) -> Result<(), ReadError> {
+    n.checked_mul(stride).ok_or("bad vertex count")?;
+    let mut row = vec![0; stride];
+    for i in 0..n {
+        r.read_exact(&mut row)?;
+        if sample.keeps(i) {
+            push(&|f: &Field| row.get(f.off..).and_then(|b| f.kind.read(b, big)).unwrap_or(f64::NAN));
+        }
+    }
+    Ok(())
+}
+
 /// `m` ascii face lines from `lines`: the words of the properties before
 /// the index list skipped, a list's as many as its count says, then the
 /// index list read; the words after it are ignored.
 fn ascii_faces(
-    lines: &mut dyn Iterator<Item = &str>,
+    lines: &mut Lines,
     list: &FaceList,
     m: usize,
-    add_face: &mut dyn FnMut(&[u32]) -> Result<(), String>,
-) -> Result<(), String> {
+    add_face: &mut dyn FnMut(&[u32]) -> Result<(), ReadError>,
+) -> Result<(), ReadError> {
     let mut idx = vec![];
-    for line in lines.take(m) {
+    for _ in 0..m {
+        let Some(line) = lines.next_line()? else {
+            break;
+        };
         let mut words = line.split_whitespace();
         let mut next = || words.next().ok_or("PLY face line too short");
         for prop in list.props.get(..list.index).unwrap_or_default() {
@@ -258,45 +283,48 @@ fn ascii_faces(
     Ok(())
 }
 
-/// `m` binary faces from `body`: each property in turn, the index list
+/// `m` binary faces from `r`: each property in turn, the index list
 /// read, the others skipped by their size (a list's from its count).
 fn binary_faces(
-    mut body: &[u8],
+    r: &mut dyn Read,
     list: &FaceList,
     m: usize,
     big: bool,
-    add_face: &mut dyn FnMut(&[u32]) -> Result<(), String>,
-) -> Result<(), String> {
-    /// The next `n` bytes of `body`.
-    fn next<'a>(body: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
-        let (a, b) = body.split_at_checked(n).ok_or("truncated file")?;
-        *body = b;
-        Ok(a)
-    }
-    let take = |body: &mut &[u8], kind: Scalar| -> Result<u64, String> {
-        kind.read_int(next(body, kind.size())?, big)
-            .ok_or_else(|| "bad PLY face index".to_owned())
+    add_face: &mut dyn FnMut(&[u32]) -> Result<(), ReadError>,
+) -> Result<(), ReadError> {
+    let take = |r: &mut dyn Read, kind: Scalar| -> Result<u64, ReadError> {
+        let mut b = [0; 8];
+        let b = b.get_mut(..kind.size()).unwrap_or_default();
+        r.read_exact(b)?;
+        kind.read_int(b, big).ok_or_else(|| "bad PLY face index".into())
     };
     let mut idx = vec![];
     for _ in 0..m {
         idx.clear();
         for (i, prop) in list.props.iter().enumerate() {
             match *prop {
-                FaceProp::Value(kind) => {
-                    next(&mut body, kind.size())?;
-                }
+                FaceProp::Value(kind) => skip(r, u64::try_from(kind.size()).unwrap_or(u64::MAX))?,
                 FaceProp::List(count, item) if i == list.index => {
-                    for _ in 0..take(&mut body, count)? {
-                        idx.push(u32::try_from(take(&mut body, item)?).map_err(|_err| "PLY face index out of range")?);
+                    for _ in 0..take(r, count)? {
+                        idx.push(u32::try_from(take(r, item)?).map_err(|_err| "PLY face index out of range")?);
                     }
                 }
                 FaceProp::List(count, item) => {
-                    let k = usize::try_from(take(&mut body, count)?).map_err(|_err| "truncated file")?;
-                    next(&mut body, k.checked_mul(item.size()).ok_or("truncated file")?)?;
+                    let size = u64::try_from(item.size()).unwrap_or(u64::MAX);
+                    let bytes = take(r, count)?.checked_mul(size).ok_or("truncated file")?;
+                    skip(r, bytes)?;
                 }
             }
         }
         add_face(&idx)?;
+    }
+    Ok(())
+}
+
+/// Skips `n` bytes of `r`; "truncated file" if it has fewer.
+fn skip(r: &mut dyn Read, n: u64) -> Result<(), ReadError> {
+    if io::copy(&mut r.take(n), &mut io::sink())? < n {
+        return Err("truncated file".into());
     }
     Ok(())
 }

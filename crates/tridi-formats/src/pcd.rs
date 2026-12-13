@@ -1,30 +1,45 @@
 //! PCD: ascii, binary and `binary_compressed` (LZF), as PCL and `Open3D` write it.
+//!
+//! Read as a stream: ascii a line at a time, binary a point at a time.
+//! `binary_compressed` holds one field after the other (all x, then all y,
+//! ...), compressed with LZF: it's unpacked through a window of the last
+//! 8 KiB (as far back as LZF copies from), each value going straight to
+//! the point it belongs to, and the fields not kept skipped. The unpacked
+//! block, which a lying header can make 88 times the file, never exists.
 
 // ========================================== Imports ========================================== {{{
 
-use std::borrow::Cow;
+use std::{
+    io::{self, BufRead, ErrorKind, Read},
+    mem, ptr,
+};
 
 use crate::{
-    Cloud, Field, FormatError, FormatResult, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, sample::Sample, split_header,
-    unpack_rgb,
+    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, read_header, sample::Sample, unpack_rgb,
 };
 
 // }}}
 
-// ============================================ PCD ============================================ {{{
+// ========================================= Constants ========================================= {{{
 
 /// Most scalar fields read from one file. A short ascii row gives a NaN to
 /// every field, so without a cap a header could multiply the file's size by
 /// its number of fields.
 const MAX_SCALARS: usize = 64;
 
-pub(crate) fn read(raw: &[u8], opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
-    parse(raw, opts).map_err(|reason| FormatError::Invalid { format: "PCD", reason })
-}
+/// How far back an LZF back reference reaches: 13 bits of offset.
+const LZF_REACH: usize = 1 << 13;
 
-/// The reader proper; the error is the reason the file is invalid.
-fn parse(raw: &[u8], opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), String> {
-    let (head, body) = split_header(raw, "DATA")?;
+/// The LZF window, past which its oldest bytes (but `LZF_REACH`) are dropped.
+const LZF_WINDOW: usize = 1 << 16;
+
+// }}}
+
+// ============================================ PCD ============================================ {{{
+
+/// The cloud in `r`, `len` bytes at most.
+pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), ReadError> {
+    let head = read_header(r, "DATA")?;
     let get = |k: &str| head.iter().find(|l| key(l) == k).and_then(|l| l.get(1..));
     let names = get("FIELDS").ok_or("PCD without FIELDS")?;
     let sizes = get("SIZE").ok_or("PCD without SIZE")?;
@@ -45,93 +60,310 @@ fn parse(raw: &[u8], opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), Str
     let (Some(fx), Some(fy), Some(fz)) = (field("x"), field("y"), field("z")) else {
         return Err("PCD without x y z fields".into());
     };
-    let frgb = field("rgb").or_else(|| field("rgba"));
-    let scalar_fields = if opts.fields { scalar_columns(&fields) } else { vec![] };
     let sample = Sample::new(n, opts.points);
-    let mode = get("DATA").and_then(|v| v.first()).map_or("", String::as_str);
-
-    // every point takes at least a byte: a header can't make us allocate
+    // every point takes at least a byte: a header can't make us reserve
     // more than the file could hold
-    let cap = sample.most(n.min(body.len()));
-    let mut points = Vec::with_capacity(cap);
-    let mut colors = frgb.map(|_| Vec::with_capacity(cap));
-    // no capacity reserved: n comes from the header, and a field's values
-    // exist only for rows actually read (a short ascii row gives NaNs, hence
-    // the cap on their number)
-    let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::new()).collect();
-    match mode {
-        "ascii" => {
-            let text = String::from_utf8_lossy(body);
-            for (i, line) in text.lines().filter(|l| !l.trim().is_empty()).take(n).enumerate() {
-                if !sample.keeps(i) {
-                    continue;
-                }
-                // a short row is still a point, NaN: dropped later, but counted,
-                // so the points after it keep their index in the file
-                let t: Vec<&str> = line.split_whitespace().collect();
-                let t = if t.len() < columns { vec![] } else { t };
-                let v = |f: &Field| t.get(f.col).and_then(|s| s.parse::<f32>().ok()).unwrap_or(f32::NAN);
-                points.push([v(fx), v(fy), v(fz)]);
-                for (f, vals) in scalar_fields.iter().zip(&mut scalars) {
-                    vals.push(v(f));
-                }
-                if let (Some(f), Some(cols)) = (frgb, &mut colors) {
-                    let word = t.get(f.col).copied().unwrap_or("");
-                    let bits = if f.kind.is_float() {
-                        word.parse::<f32>().map_or(0, f32::to_bits)
-                    } else {
-                        word.parse::<u32>().unwrap_or(0)
-                    };
-                    cols.push(unpack_rgb(bits));
-                }
-            }
-        }
-        "binary" | "binary_compressed" => {
-            let total = n.checked_mul(stride).ok_or("POINTS too large")?;
-            let data = binary_data(mode == "binary", body, total)?;
-            // binary is one point after the other; binary_compressed is one
-            // field after the other (all x, then all y, ...). Both stay
-            // inside `data`: n * stride bytes, checked above
-            let at = |i: usize, f: &Field| -> &[u8] {
-                let o = if mode == "binary" {
-                    i * stride + f.off
-                } else {
-                    n * f.off + i * f.kind.size() * f.count
-                };
-                data.get(o..).unwrap_or_default()
-            };
-            for i in (0..n).filter(|&i| sample.keeps(i)) {
-                let v = |f: &Field| f.kind.read(at(i, f), false).map_or(f32::NAN, narrow);
-                points.push([v(fx), v(fy), v(fz)]);
-                for (f, vals) in scalar_fields.iter().zip(&mut scalars) {
-                    vals.push(v(f));
-                }
-                if let (Some(f), Some(cols)) = (frgb, &mut colors) {
-                    let b = at(i, f);
-                    // a 4-byte rgb is the packed bits, whatever its TYPE says
-                    let bits = if f.kind.size() == 4 {
-                        b.get(..4).and_then(|w| w.try_into().ok()).map_or(0, u32::from_le_bytes)
-                    } else {
-                        f.kind.read_int(b, false).and_then(|v| u32::try_from(v).ok()).unwrap_or(0)
-                    };
-                    cols.push(unpack_rgb(bits));
-                }
-            }
-        }
-        _ => return Err(format!("unsupported DATA {mode}")),
+    let mut kept = Kept::new([fx, fy, fz], field("rgb").or_else(|| field("rgba")), sample.most(n.min(len)));
+    if opts.fields {
+        kept.scalars = scalar_columns(&fields).into_iter().map(|f| (f, vec![])).collect();
     }
+    match get("DATA").and_then(|v| v.first()).map_or("", String::as_str) {
+        "ascii" => {
+            let mut lines = Lines::new(r);
+            for i in 0..n {
+                let Some(line) = lines.next_line()? else {
+                    break;
+                };
+                if sample.keeps(i) {
+                    kept.ascii_row(&line, columns);
+                }
+            }
+        }
+        "binary" => {
+            n.checked_mul(stride).ok_or("POINTS too large")?;
+            let mut row = vec![0; stride];
+            for i in 0..n {
+                r.read_exact(&mut row)?;
+                if sample.keeps(i) {
+                    kept.binary_row(&row);
+                }
+            }
+        }
+        "binary_compressed" => {
+            let total = n.checked_mul(stride).ok_or("POINTS too large")?;
+            let mut word = [0; 4];
+            r.read_exact(&mut word)?;
+            let packed = u64::from(u32::from_le_bytes(word));
+            r.read_exact(&mut word)?;
+            if usize::try_from(u32::from_le_bytes(word)).ok() != Some(total) {
+                return Err("binary_compressed size doesn't match POINTS".into());
+            }
+            let mut columns = FieldMajor::new(&fields, n, total, sample, &mut kept);
+            lzf(&mut r.take(packed), &mut |b| columns.feed(b))?;
+            if columns.left > 0 {
+                return Err(corrupt());
+            }
+        }
+        mode => return Err(format!("unsupported DATA {mode}").into()),
+    }
+    let scalar_fields: Vec<&Field> = kept.scalars.iter().map(|(f, _)| *f).collect();
+    let values = kept.scalars.iter_mut().map(|(_, v)| mem::take(v)).collect();
     let cloud = Cloud {
-        points,
-        colors,
+        points: kept.points,
+        colors: kept.colors,
         faces: None,
         index: None,
     };
-    Ok((cloud, named_fields(&scalar_fields, scalars)))
+    Ok((cloud, named_fields(&scalar_fields, values)))
+}
+
+// }}}
+
+// =========================================== Kept ============================================ {{{
+
+/// The points kept and what they carry, filled a point at a time (ascii,
+/// binary) or a field at a time (`binary_compressed`).
+struct Kept<'f> {
+    xyz: [&'f Field; 3],
+    rgb: Option<&'f Field>,
+    points: Vec<[f32; 3]>,
+    colors: Option<Vec<[f32; 3]>>,
+    /// each scalar field read, with its values
+    scalars: Vec<(&'f Field, Vec<f32>)>,
+}
+
+impl<'f> Kept<'f> {
+    fn new(xyz: [&'f Field; 3], rgb: Option<&'f Field>, cap: usize) -> Self {
+        Self {
+            xyz,
+            rgb,
+            points: Vec::with_capacity(cap),
+            colors: rgb.map(|_| Vec::with_capacity(cap)),
+            // no capacity reserved: a field's values exist only for rows
+            // actually read (a short ascii row gives NaNs, hence the cap on
+            // their number)
+            scalars: vec![],
+        }
+    }
+
+    /// An ascii row of `columns` words. A short row is still a point, NaN:
+    /// dropped later, but counted, so the points after it keep their index
+    /// in the file.
+    fn ascii_row(&mut self, line: &str, columns: usize) {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        let t = if t.len() < columns { vec![] } else { t };
+        let v = |f: &Field| t.get(f.col).and_then(|s| s.parse::<f32>().ok()).unwrap_or(f32::NAN);
+        self.points.push(self.xyz.map(v));
+        for (f, vals) in &mut self.scalars {
+            vals.push(v(f));
+        }
+        if let (Some(f), Some(cols)) = (self.rgb, &mut self.colors) {
+            let word = t.get(f.col).copied().unwrap_or("");
+            let bits = if f.kind.is_float() {
+                word.parse::<f32>().map_or(0, f32::to_bits)
+            } else {
+                word.parse::<u32>().unwrap_or(0)
+            };
+            cols.push(unpack_rgb(bits));
+        }
+    }
+
+    /// A binary row: each field at its offset.
+    fn binary_row(&mut self, row: &[u8]) {
+        let at = |f: &Field| row.get(f.off..).unwrap_or_default();
+        self.points.push(self.xyz.map(|f| value(f, at(f))));
+        for (f, vals) in &mut self.scalars {
+            vals.push(value(f, at(f)));
+        }
+        if let (Some(f), Some(cols)) = (self.rgb, &mut self.colors) {
+            cols.push(unpack_rgb(rgb_bits(f, at(f))));
+        }
+    }
+
+    /// The value `b` of field `f` for the `k`-th point kept, in a file read
+    /// a field at a time: the first field read makes the point, the others
+    /// fill it in.
+    fn set(&mut self, f: &Field, k: usize, b: &[u8]) {
+        if let Some(axis) = self.xyz.iter().position(|x| ptr::eq(*x, f)) {
+            if let Some(c) = slot(&mut self.points, k, [f32::NAN; 3]).and_then(|p| p.get_mut(axis)) {
+                *c = value(f, b);
+            }
+        } else if self.rgb.is_some_and(|c| ptr::eq(c, f)) {
+            if let Some(c) = self.colors.as_mut().and_then(|cols| slot(cols, k, unpack_rgb(0))) {
+                *c = unpack_rgb(rgb_bits(f, b));
+            }
+        } else if let Some((_, vals)) = self.scalars.iter_mut().find(|(s, _)| ptr::eq(*s, f))
+            && let Some(v) = slot(vals, k, f32::NAN)
+        {
+            *v = value(f, b);
+        }
+    }
+
+    /// Whether field `f` is read at all.
+    fn wants(&self, f: &Field) -> bool {
+        self.xyz.iter().any(|x| ptr::eq(*x, f))
+            || self.rgb.is_some_and(|c| ptr::eq(c, f))
+            || self.scalars.iter().any(|(s, _)| ptr::eq(*s, f))
+    }
+}
+
+// }}}
+
+// ======================================== Field-major ======================================== {{{
+
+/// The unpacked bytes of a `binary_compressed` body, as they come: each
+/// field's `n` values one after the other, then the next field's. Keeps
+/// the values of the points `sample` keeps, of the fields `kept` reads.
+struct FieldMajor<'a, 'f> {
+    fields: &'f [Field],
+    n: usize,
+    sample: Sample,
+    kept: &'a mut Kept<'f>,
+    /// bytes still to come
+    left: usize,
+    /// where the next byte goes: field `f`, point `i`, byte `at` of its
+    /// value; `k` points kept so far in this field
+    f: usize,
+    i: usize,
+    at: usize,
+    k: usize,
+    /// the bytes of the value being read (a field's first value, if its
+    /// COUNT is more)
+    value: [u8; 8],
+}
+
+impl<'a, 'f> FieldMajor<'a, 'f> {
+    fn new(fields: &'f [Field], n: usize, total: usize, sample: Sample, kept: &'a mut Kept<'f>) -> Self {
+        Self {
+            fields,
+            n,
+            sample,
+            kept,
+            left: total,
+            f: 0,
+            i: 0,
+            at: 0,
+            k: 0,
+            value: [0; 8],
+        }
+    }
+
+    /// Takes the next unpacked bytes; an error past the size the header
+    /// gave.
+    fn feed(&mut self, mut b: &[u8]) -> Result<(), ReadError> {
+        self.left = self.left.checked_sub(b.len()).ok_or_else(corrupt)?;
+        while !b.is_empty() {
+            let field = self.fields.get(self.f).ok_or_else(corrupt)?;
+            let (size, elem) = (field.kind.size(), field.kind.size() * field.count);
+            let (chunk, rest) = b.split_at(b.len().min(elem - self.at));
+            let wanted = self.kept.wants(field);
+            if wanted
+                && let (Some(dst), Some(src)) = (
+                    self.value.get_mut(self.at..size.max(self.at).min(self.at + chunk.len())),
+                    chunk.get(..size.saturating_sub(self.at).min(chunk.len())),
+                )
+            {
+                dst.copy_from_slice(src);
+            }
+            self.at += chunk.len();
+            b = rest;
+            if self.at < elem {
+                continue;
+            }
+            self.at = 0;
+            if wanted && self.sample.keeps(self.i) {
+                self.kept.set(field, self.k, self.value.get(..size).unwrap_or_default());
+                self.k += 1;
+            }
+            self.i += 1;
+            if self.i == self.n {
+                (self.f, self.i, self.k) = (self.f + 1, 0, 0);
+            }
+        }
+        Ok(())
+    }
 }
 
 // }}}
 
 // ========================================== Helpers ========================================== {{{
+
+/// LZF, as PCL uses it for `binary_compressed`: `inp` unpacked into `out`
+/// an instruction at a time. Only the last `LZF_REACH` bytes are kept, all
+/// a back reference can copy from.
+fn lzf(inp: &mut dyn Read, out: &mut dyn FnMut(&[u8]) -> Result<(), ReadError>) -> Result<(), ReadError> {
+    let mut win: Vec<u8> = Vec::with_capacity(LZF_WINDOW + LZF_REACH + 264);
+    while let Some(ctrl) = byte(inp)? {
+        let start = win.len();
+        let ctrl = usize::from(ctrl);
+        if ctrl < 32 {
+            // a literal run of ctrl + 1 bytes
+            win.resize(start + ctrl + 1, 0);
+            inp.read_exact(win.get_mut(start..).unwrap_or_default())?;
+        } else {
+            // a back reference: length (7 = more in the next byte) and
+            // offset, high bits in ctrl
+            let mut len = ctrl >> 5;
+            if len == 7 {
+                len += usize::from(byte(inp)?.ok_or_else(corrupt)?);
+            }
+            len += 2;
+            let back = ((ctrl & 0x1f) << 8) + usize::from(byte(inp)?.ok_or_else(corrupt)?) + 1;
+            let from = start.checked_sub(back).ok_or_else(corrupt)?;
+            for k in from..from + len {
+                // byte by byte: the copy may overlap itself
+                let b = *win.get(k).ok_or_else(corrupt)?;
+                win.push(b);
+            }
+        }
+        out(win.get(start..).unwrap_or_default())?;
+        if win.len() > LZF_WINDOW + LZF_REACH {
+            win.drain(..win.len() - LZF_REACH);
+        }
+    }
+    Ok(())
+}
+
+/// The next byte of `r`, None at its end.
+fn byte(r: &mut dyn Read) -> io::Result<Option<u8>> {
+    let mut b = [0];
+    match r.read_exact(&mut b) {
+        Ok(()) => {
+            let [b] = b;
+            Ok(Some(b))
+        }
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn corrupt() -> ReadError {
+    ReadError::from("corrupt binary_compressed data")
+}
+
+/// The value of field `f` at the start of `b`, NaN if `b` is short.
+fn value(f: &Field, b: &[u8]) -> f32 {
+    f.kind.read(b, false).map_or(f32::NAN, narrow)
+}
+
+/// The packed color of field `f` at the start of `b`: a 4-byte rgb is the
+/// packed bits, whatever its TYPE says.
+fn rgb_bits(f: &Field, b: &[u8]) -> u32 {
+    if f.kind.size() == 4 {
+        b.get(..4).and_then(|w| w.try_into().ok()).map_or(0, u32::from_le_bytes)
+    } else {
+        f.kind.read_int(b, false).and_then(|v| u32::try_from(v).ok()).unwrap_or(0)
+    }
+}
+
+/// The `k`-th item of `v`, pushed as `empty` if `v` has `k` items: the
+/// items come in order.
+fn slot<T>(v: &mut Vec<T>, k: usize, empty: T) -> Option<&mut T> {
+    if v.len() == k {
+        v.push(empty);
+    }
+    v.get_mut(k)
+}
 
 /// The fields read as scalars: every one of a single value that isn't a
 /// coordinate, the color or padding (a histogram has several values).
@@ -167,67 +399,6 @@ fn header_fields(names: &[String], sizes: &[String], types: &[String], counts: &
         col = col.checked_add(count).ok_or("bad COUNT")?;
     }
     Ok((fields, off, col))
-}
-
-/// The `total` bytes of points: the body as is (borrowed, not copied), or
-/// unpacked from LZF.
-fn binary_data(plain: bool, body: &[u8], total: usize) -> Result<Cow<'_, [u8]>, String> {
-    if plain {
-        return Ok(Cow::Borrowed(body.get(..total).ok_or("truncated file")?));
-    }
-    let word = |i: usize| -> Option<usize> {
-        let b = body.get(i..i.checked_add(4)?)?;
-        usize::try_from(u32::from_le_bytes(b.try_into().ok()?)).ok()
-    };
-    let (packed, unpacked) = (word(0).ok_or("truncated file")?, word(4).ok_or("truncated file")?);
-    if unpacked != total {
-        return Err("binary_compressed size doesn't match POINTS".into());
-    }
-    let packed = 8_usize
-        .checked_add(packed)
-        .and_then(|end| body.get(8..end))
-        .ok_or("truncated file")?;
-    lzf(packed, total).map(Cow::Owned)
-}
-
-/// LZF, as PCL uses it for `binary_compressed`.
-fn lzf(inp: &[u8], out_len: usize) -> Result<Vec<u8>, String> {
-    let bad = || "corrupt binary_compressed data".to_owned();
-    let mut out = Vec::with_capacity(out_len.min(inp.len().saturating_mul(64)));
-    let mut rest = inp;
-    while let Some((&ctrl, tail)) = rest.split_first() {
-        rest = tail;
-        let ctrl = usize::from(ctrl);
-        if ctrl < 32 {
-            let (lit, tail) = rest.split_at_checked(ctrl + 1).ok_or_else(bad)?;
-            out.extend_from_slice(lit);
-            rest = tail;
-        } else {
-            let mut len = ctrl >> 5;
-            if len == 7 {
-                let (&more, tail) = rest.split_first().ok_or_else(bad)?;
-                len += usize::from(more);
-                rest = tail;
-            }
-            len += 2;
-            let (&low, tail) = rest.split_first().ok_or_else(bad)?;
-            rest = tail;
-            let back = ((ctrl & 0x1f) << 8) + usize::from(low) + 1;
-            let start = out.len().checked_sub(back).ok_or_else(bad)?;
-            for k in start..start + len {
-                // byte by byte: the copy may overlap itself
-                let b = *out.get(k).ok_or_else(bad)?;
-                out.push(b);
-            }
-        }
-        if out.len() > out_len {
-            return Err(bad());
-        }
-    }
-    if out.len() != out_len {
-        return Err(bad());
-    }
-    Ok(out)
 }
 
 // }}}
@@ -270,7 +441,13 @@ mod tests {
     fn lzf_back_reference() {
         // "abcabcabc": literal "abc", then copy 6 bytes from 3 back (overlapping)
         let packed = [2, b'a', b'b', b'c', 4 << 5, 2]; // ctrl: length 4 (+2), offset high bits 0
-        assert_eq!(lzf(&packed, 9).unwrap(), b"abcabcabc");
+        let mut out = vec![];
+        lzf(&mut packed.as_slice(), &mut |b| {
+            out.extend_from_slice(b);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(out, b"abcabcabc");
     }
 }
 
