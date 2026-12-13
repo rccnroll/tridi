@@ -29,7 +29,8 @@ Files load in parallel and show up as they are read. The window has a legend,
 one color per file, and the keys listed in `tridi::KEYS`. Shift + click picks
 a point, of a cloud or a mesh's surface; `Viewer::output` gets a line for each
 (`picked #INDEX X Y Z NAME`, INDEX its place in the cloud as given, `#-` on a
-mesh), as the binary prints them on stdout.
+mesh or on a scan over 40M points, which shows an even sample of 40M and says
+so in the legend), as the binary prints them on stdout.
 
 winit allows one event loop per process: windows must be shown from the thread
 that showed the first one. `show()` blocks that thread until its window closes.

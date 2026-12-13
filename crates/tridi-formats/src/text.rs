@@ -61,11 +61,13 @@ pub(crate) fn read(r: &mut dyn BufRead, ext: &str, budget: Option<usize>) -> Res
         }
     }
     let colors = (all_colored && !points.is_empty()).then_some(colors);
+    let sampled_from = reservoir.of(i);
     Ok(Cloud {
         points,
         colors,
         faces: None,
         index: None,
+        sampled_from,
     })
 }
 

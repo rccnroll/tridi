@@ -89,6 +89,7 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
         colors,
         faces: Some(faces),
         index: None,
+        sampled_from: None,
     })
 }
 

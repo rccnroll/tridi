@@ -139,7 +139,7 @@ pub(crate) fn overlay(
                         (
                             f.visible,
                             look.and_then(|l| l.swatch),
-                            format!("{count} {unit}{size}{colors}{more}"),
+                            format!("{}{size}{colors}{more}", f.counted(*count, unit)),
                         )
                     }
                     State::Loading => (false, None, "loading…".to_owned()),

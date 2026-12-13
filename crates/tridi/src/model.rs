@@ -59,12 +59,18 @@ pub(crate) type LoadResult<T> = Result<T, LoadError>;
 
 // ========================================== Purpose ========================================== {{{
 
+/// The most points the window holds of one cloud. Each costs about 15 bytes
+/// in RAM (position, color) and as much on the GPU, plus 4 per field: 40M
+/// is about 1.2 GB with colors, what a laptop with 8 GB can still give one
+/// window. A bigger scan shows an even sample, and says so.
+const VIEW_POINTS: usize = 40_000_000;
+
 /// What a file is read for: it sets how a STEP file is tessellated, and how
 /// much of a cloud is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     /// the window: a fine pass, then a coarse one for what it missed; every
-    /// point and field
+    /// field, and every point up to `VIEW_POINTS`, past which a sample
     View,
     /// a thumbnail `size` pixels square: coarse, and what came in 15 s; a
     /// sample of the points, no fields
@@ -89,10 +95,14 @@ impl Purpose {
     /// What of a cloud is read. A thumbnail draws a sample: rendered against
     /// the whole cloud of a 10M-point scan, 1M points looked the same at 256
     /// pixels and 2M at 512: a million points per 256 pixels of side, started.
+    /// The window holds at most `VIEW_POINTS`, an even sample of a bigger scan.
     fn read_options(self) -> ReadOptions {
         const POINTS_PER_256_PX: usize = 1_000_000;
         match self {
-            Self::View => ReadOptions::ALL,
+            Self::View => ReadOptions {
+                points: Some(VIEW_POINTS),
+                fields: true,
+            },
             Self::Thumbnail { size } => ReadOptions {
                 points: Some(
                     usize::try_from(size.div_ceil(256).max(1))

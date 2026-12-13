@@ -98,23 +98,27 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
         Ok(())
     };
 
-    if ascii {
+    let sampled_from = if ascii {
         let mut lines = Lines::new(r, header_lines);
-        ascii_vertices(&mut lines, n, col, Reservoir::new(budget), &mut push)?;
+        let reservoir = Reservoir::new(budget);
+        let rows = ascii_vertices(&mut lines, n, col, reservoir, &mut push)?;
         if let Some(list) = &list {
             ascii_faces(&mut lines, list, m, &mut add_face)?;
         }
+        reservoir.of(rows)
     } else {
         binary_vertices(r, n, stride, big, sample, &mut push)?;
         if let Some(list) = &list {
             binary_faces(r, list, m, big, &mut add_face)?;
         }
-    }
+        sample.of()
+    };
     let cloud = Cloud {
         points,
         colors,
         faces,
         index: None,
+        sampled_from,
     };
     Ok((cloud, named_fields(&scalar_fields, scalars)))
 }
@@ -220,13 +224,14 @@ fn face_list(head: &[Vec<String>], fel: usize, m: usize) -> Result<Option<FaceLi
 type Push<'a> = dyn FnMut(Slot, &dyn Fn(&Field) -> f64) + 'a;
 
 /// Up to `n` ascii vertex lines of `col` words from `lines`, those
-/// `reservoir` keeps given to `push`. A reservoir, not a `Sample`: the
-/// lines may end before `n` does, and the file still be read.
-fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, reservoir: Reservoir, push: &mut Push) -> Result<(), ReadError> {
+/// `reservoir` keeps given to `push`; how many lines there were. A
+/// reservoir, not a `Sample`: the lines may end before `n` does, and the
+/// file still be read.
+fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, reservoir: Reservoir, push: &mut Push) -> Result<usize, ReadError> {
     let mut kept = 0;
     for i in 0..n {
         let Some(line) = lines.next_line()? else {
-            break;
+            return Ok(i);
         };
         let Some(slot) = reservoir.slot(i, kept) else {
             continue;
@@ -240,7 +245,7 @@ fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, reservoir: Reservoir,
             kept += 1;
         }
     }
-    Ok(())
+    Ok(n)
 }
 
 /// `n` binary vertices of `stride` bytes from `r`, those `sample` keeps

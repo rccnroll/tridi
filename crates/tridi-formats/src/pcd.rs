@@ -69,19 +69,22 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     if opts.fields {
         kept.scalars = scalar_columns(&fields).into_iter().map(|f| (f, vec![])).collect();
     }
-    match get("DATA").and_then(|v| v.first()).map_or("", String::as_str) {
+    let sampled_from = match get("DATA").and_then(|v| v.first()).map_or("", String::as_str) {
         "ascii" => {
             // a body that ends early is read, so POINTS may lie: no `sample`
             let reservoir = Reservoir::new(opts.points);
             let mut lines = Lines::new(r, header_lines);
-            for i in 0..n {
+            let mut rows = 0;
+            while rows < n {
                 let Some(line) = lines.next_line()? else {
                     break;
                 };
-                if let Some(slot) = reservoir.slot(i, kept.points.len()) {
+                if let Some(slot) = reservoir.slot(rows, kept.points.len()) {
                     kept.ascii_row(&line, columns, slot);
                 }
+                rows += 1;
             }
+            reservoir.of(rows)
         }
         "binary" => {
             n.checked_mul(stride).ok_or("POINTS too large")?;
@@ -92,6 +95,7 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
                     kept.binary_row(&row);
                 }
             }
+            sample.of()
         }
         "binary_compressed" => {
             let total = n.checked_mul(stride).ok_or("POINTS too large")?;
@@ -107,9 +111,10 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
             if columns.left > 0 {
                 return Err(corrupt());
             }
+            sample.of()
         }
         mode => return Err(format!("unsupported DATA {mode}").into()),
-    }
+    };
     let scalar_fields: Vec<&Field> = kept.scalars.iter().map(|(f, _)| *f).collect();
     let values = kept.scalars.iter_mut().map(|(_, v)| mem::take(v)).collect();
     let cloud = Cloud {
@@ -117,6 +122,7 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
         colors: kept.colors,
         faces: None,
         index: None,
+        sampled_from,
     };
     Ok((cloud, named_fields(&scalar_fields, values)))
 }

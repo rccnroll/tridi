@@ -40,8 +40,9 @@ pub struct Pick {
 }
 
 /// What a pick or a removal prints: `picked #48213 1.234 -0.45 2.1 path`,
-/// the path last so spaces in it don't split it. A surface point's index is
-/// `#-`; no path, no trailing space.
+/// the path last so spaces in it don't split it. A point with no record in
+/// a file (a mesh's surface, a point of a sample) is `#-`; no path, no
+/// trailing space.
 pub fn line(event: &str, p: &Pick, path: &str) -> String {
     let index = p.index.map_or_else(|| "-".to_owned(), |i| i.to_string());
     let l = format!("{event} #{index} {} {} {}", p.at.x, p.at.y, p.at.z);

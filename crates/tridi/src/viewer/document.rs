@@ -183,6 +183,16 @@ impl Document {
 }
 
 impl Entry {
+    /// How many of its points or triangles are shown, `count` of `unit`:
+    /// `12 points`, or for a sample of a scan too big to hold, `showing 40000000
+    /// of 120000000 points`. What the legend and stdout say.
+    pub(crate) fn counted(&self, count: usize, unit: &str) -> String {
+        match self.cloud.as_ref().and_then(|c| c.sampled_from) {
+            Some(all) => format!("showing {count} of {all} {unit}"),
+            None => format!("{count} {unit}"),
+        }
+    }
+
     /// Its cloud as the scene takes it: the points and normals it keeps,
     /// lent, with `colors` and `fields`, which only the GPU takes; None if
     /// it has no cloud.
@@ -236,8 +246,12 @@ fn done_line(e: &Entry, skipped: usize) -> Option<String> {
         String::new()
     };
     Some(format!(
-        "{}: {count} {unit}, extent [{:.3}, {:.3}, {:.3}]{tag}{skip}",
-        e.name, size.x, size.y, size.z
+        "{}: {}, extent [{:.3}, {:.3}, {:.3}]{tag}{skip}",
+        e.name,
+        e.counted(*count, unit),
+        size.x,
+        size.y,
+        size.z
     ))
 }
 
@@ -293,6 +307,21 @@ mod tests {
         // still loading: nothing to say
         let (d, [c]) = doc(["c.pcd"]);
         assert_eq!(done_line(d.get(c).unwrap(), 0), None);
+        // a sample of a scan too big to hold says so
+        let (mut d, [big]) = doc(["s.pcd"]);
+        let entry = d.get_mut(big).unwrap();
+        entry.state = shown(ColorMode::Rgb, 40_000_000, "points", [1.0; 3], [0.5; 3]);
+        entry.cloud = Some(Cloud {
+            points: vec![],
+            colors: None,
+            faces: None,
+            index: None,
+            sampled_from: Some(120_000_000),
+        });
+        assert_eq!(
+            done_line(d.get(big).unwrap(), 0).as_deref(),
+            Some("s.pcd: showing 40000000 of 120000000 points, extent [1.000, 1.000, 1.000]")
+        );
     }
 
     /// A piece of `count` points, its box from the origin to `max`, with
@@ -320,6 +349,7 @@ mod tests {
                 colors: None,
                 faces: None,
                 index: None,
+                sampled_from: None,
             }),
             vertices: vec![max],
             normals: vec![[0.0, 0.0, 1.0]],

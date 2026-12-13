@@ -199,6 +199,7 @@ impl Viewer {
                 colors,
                 faces: None,
                 index,
+                sampled_from: None,
             },
         });
         self
@@ -229,7 +230,8 @@ impl Viewer {
     /// a file turned off or on, a point picked or removed (`picked #INDEX X Y
     /// Z NAME`, INDEX the point's place in the file or in the cloud as
     /// given; `#-` for a point of a mesh's surface, NAME left out when the
-    /// meshes there can't be told apart). Nowhere by default.
+    /// meshes there can't be told apart, or of a file over 40M points, shown
+    /// as a sample of them). Nowhere by default.
     #[must_use]
     pub fn output(mut self, out: Box<dyn Write>) -> Self {
         self.out = out;
@@ -318,7 +320,7 @@ mod tests {
         );
         // a pick names the point's place in what the caller passed
         assert!(
-            matches!(&v.sources[..], [Source::Cloud { cloud, .. }] if cloud.file_index(1) == 3),
+            matches!(&v.sources[..], [Source::Cloud { cloud, .. }] if cloud.file_index(1) == Some(3)),
             "the caller's index"
         );
         let v = Viewer::new().cloud("all", &[[1.0; 3]], None);

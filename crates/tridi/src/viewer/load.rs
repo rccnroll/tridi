@@ -430,6 +430,7 @@ mod tests {
                 colors,
                 faces: None,
                 index: None,
+                sampled_from: None,
             },
             fields,
         )

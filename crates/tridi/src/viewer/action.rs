@@ -383,7 +383,7 @@ fn pick_at(m: &mut Model, at: (f32, f32), fx: &mut Effects) {
     let Some(&at) = c.points.get(i) else { return };
     let p = Pick {
         file: Some(file),
-        index: Some(c.file_index(i)),
+        index: c.file_index(i),
         at: at.into(),
     };
     keep(m, p, &mut fx.lines);
@@ -1046,6 +1046,7 @@ mod tests {
                 colors: None,
                 faces: None,
                 index: None,
+                sampled_from: None,
             });
         }
         let mut view = ViewState::new(Vec3::unit_z());
@@ -1106,6 +1107,18 @@ mod tests {
         assert_eq!(fx.lines, Vec::<String>::new());
         assert_eq!(fx.pick_at, Some((20.0, 40.0)));
         assert_eq!(m.doc.picks.len(), 1);
+    }
+
+    // a point of a sample has no record number in the file: `#-`, as a
+    // mesh's surface
+    #[test]
+    fn pick_on_a_sample_has_no_index() {
+        let (mut m, ids) = model(&["big.pcd"], vec![Some(vec![[1.0, 2.0, 3.0]])]);
+        if let Some(c) = m.doc.get_mut(ids[0]).unwrap().cloud.as_mut() {
+            c.sampled_from = Some(120_000_000);
+        }
+        let fx = apply(&mut m, Action::Pick((400.0, 300.0)));
+        assert_eq!(fx.lines, ["picked #- 1 2 3 big.pcd"]);
     }
 
     #[test]

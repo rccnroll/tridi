@@ -43,6 +43,12 @@ impl Sample {
         self.budget >= self.n || mix(wide(i)) % self.n < self.budget
     }
 
+    /// The records there are when not all are kept: what a sample says it
+    /// was drawn from.
+    pub(crate) fn of(self) -> Option<usize> {
+        (self.budget < self.n).then(|| usize::try_from(self.n).unwrap_or(usize::MAX))
+    }
+
     /// Capacity for the records kept: `n`, or the budget with room for the
     /// chance to keep a few more (the count's spread is about its square
     /// root).
@@ -90,6 +96,11 @@ pub(crate) struct Reservoir {
 impl Reservoir {
     pub(crate) fn new(budget: Option<usize>) -> Self {
         Self { budget }
+    }
+
+    /// The records there were, `rows`, when some were left out.
+    pub(crate) fn of(self, rows: usize) -> Option<usize> {
+        self.budget.filter(|&b| rows > b).map(|_| rows)
     }
 
     /// Where record `i` goes, `kept` being taken; None to skip it. Decided

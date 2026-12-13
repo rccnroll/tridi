@@ -133,16 +133,22 @@ pub struct Cloud {
     pub faces: Option<Vec<u32>>,
     /// each point's record in the file, 0-based, when some were dropped
     /// (NaN points); None when `points` is the file's records in order, or
-    /// a sample of them (`ReadOptions::points`)
+    /// a sample of them
     pub index: Option<Vec<usize>>,
+    /// how many records the file holds when `points` is a sample of them
+    /// ([`ReadOptions::points`]); None when every record was read
+    pub sampled_from: Option<usize>,
 }
 
 impl Cloud {
     /// The record in the file of the i-th point: what a reader of the file
-    /// finds at that position.
+    /// finds at that position. None in a sample, which doesn't keep it.
     #[must_use]
-    pub fn file_index(&self, i: usize) -> usize {
-        self.index.as_ref().and_then(|ix| ix.get(i).copied()).unwrap_or(i)
+    pub fn file_index(&self, i: usize) -> Option<usize> {
+        if self.sampled_from.is_some() {
+            return None;
+        }
+        Some(self.index.as_ref().and_then(|ix| ix.get(i).copied()).unwrap_or(i))
     }
 }
 
@@ -160,9 +166,11 @@ pub struct ScalarField {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOptions {
     /// At most about this many points, spread over the whole cloud; None
-    /// for all. Enough to draw it small: a thumbnail. Such a sample has no
-    /// [`Cloud::index`], and its order isn't the file's. A mesh (PLY or OFF
-    /// with faces) is always read whole: its faces need every vertex.
+    /// for all. Enough to draw it small (a thumbnail), or to keep a huge
+    /// scan in memory (the window). A file with fewer is read whole, as
+    /// without a budget; a sample says so ([`Cloud::sampled_from`]), has no
+    /// [`Cloud::index`], and its order may not be the file's. A mesh (PLY
+    /// or OFF with faces) is always read whole: its faces need every vertex.
     pub points: Option<usize>,
     /// Whether to read the scalar fields ([`ScalarField`]).
     pub fields: bool,
@@ -238,7 +246,7 @@ fn read_cloud(r: &mut dyn BufRead, len: u64, ext: &str, opts: ReadOptions) -> Fo
     if c.faces.is_none() && !c.points.iter().all(finite) {
         let keep: Vec<bool> = c.points.iter().map(finite).collect();
         // a sample's positions aren't the file's records: no index for it
-        if opts.points.is_none() {
+        if c.sampled_from.is_none() {
             c.index = Some(keep.iter().enumerate().filter(|(_, kept)| **kept).map(|(i, _)| i).collect());
         }
         retain_kept(&mut c.points, &keep);
@@ -801,6 +809,9 @@ mod tests {
             }
             assert!(tenths.iter().all(|t| t.abs_diff(500) < 100), "file {i} ({ext}): {tenths:?}");
             assert!(fields.is_empty(), "file {i} ({ext}): fields read");
+            // a sample says so, and keeps no record numbers
+            assert_eq!(c.sampled_from, Some(n), "file {i} ({ext})");
+            assert_eq!(c.file_index(0), None, "file {i} ({ext})");
             if ext != "xyz" {
                 assert!(c.colors.is_some(), "file {i} ({ext}): no colors");
                 let colors = c.colors.unwrap();
@@ -828,8 +839,11 @@ mod tests {
                 "ply\nformat ascii 1.0\nelement vertex 100000000\nproperty float x\nproperty float y\nproperty float z\nend_header\n{body}"
             );
             for (ext, file) in [("pcd", pcd), ("ply", ply)] {
-                let kept = parse_cloud_with_fields(file.as_bytes(), ext, opts).unwrap().0.points.len();
+                let c = parse_cloud_with_fields(file.as_bytes(), ext, opts).unwrap().0;
+                let kept = c.points.len();
                 assert!(kept.abs_diff(rows.min(budget)) < 250, "{ext}, {rows} rows: {kept} points kept");
+                // the rows there were, not the header's claim
+                assert_eq!(c.sampled_from, (rows > budget).then_some(rows), "{ext}, {rows} rows");
             }
         }
     }
@@ -859,7 +873,7 @@ mod tests {
         let pcd = format!("{HEAD}WIDTH 4\nHEIGHT 1\nPOINTS 4\nDATA ascii\n0 0 0\nnan nan nan\n1 1 1\n2 2 2\n");
         let c = parse_cloud(pcd.as_bytes(), "pcd").unwrap();
         assert_eq!(c.points.len(), 3);
-        assert_eq!([c.file_index(0), c.file_index(1), c.file_index(2)], [0, 2, 3]);
+        assert_eq!([c.file_index(0), c.file_index(1), c.file_index(2)], [Some(0), Some(2), Some(3)]);
     }
 
     #[test]
@@ -867,14 +881,14 @@ mod tests {
         let pcd = format!("{HEAD}WIDTH 3\nHEIGHT 1\nPOINTS 3\nDATA ascii\n0 0 0\n5\n2 2 2\n");
         let c = parse_cloud(pcd.as_bytes(), "pcd").unwrap();
         assert_eq!(c.points.len(), 2);
-        assert_eq!(c.file_index(1), 2);
+        assert_eq!(c.file_index(1), Some(2));
     }
 
     #[test]
     fn no_drops_no_index() {
         let c = parse_cloud(b"0 0 0\n1 1 1\n", "xyz").unwrap();
         assert!(c.index.is_none());
-        assert_eq!(c.file_index(1), 1);
+        assert_eq!(c.file_index(1), Some(1));
     }
 
     #[test]
@@ -882,7 +896,21 @@ mod tests {
         let pcd = "VERSION .7\nFIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F U\nCOUNT 1 1 1 1\nWIDTH 3\nHEIGHT 1\nPOINTS 3\nDATA ascii\n0 0 0 255\n1 2 3\n2 2 2 255\n";
         let c = parse_cloud(pcd.as_bytes(), "pcd").unwrap();
         assert_eq!(c.points.len(), 2);
-        assert_eq!(c.file_index(1), 2);
+        assert_eq!(c.file_index(1), Some(2));
+    }
+
+    // a budget over the cloud reads it whole: its NaN points dropped, the
+    // others keep their records, as without one
+    #[test]
+    fn under_the_budget_nan_rows_keep_their_file_index() {
+        let pcd = format!("{HEAD}WIDTH 4\nHEIGHT 1\nPOINTS 4\nDATA ascii\n0 0 0\nnan nan nan\n1 1 1\n2 2 2\n");
+        let opts = ReadOptions {
+            points: Some(10),
+            fields: true,
+        };
+        let (c, _) = parse_cloud_with_fields(pcd.as_bytes(), "pcd", opts).unwrap();
+        assert_eq!(c.sampled_from, None);
+        assert_eq!([c.file_index(0), c.file_index(1), c.file_index(2)], [Some(0), Some(2), Some(3)]);
     }
 }
 
