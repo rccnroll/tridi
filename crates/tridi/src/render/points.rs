@@ -43,8 +43,9 @@ const EDL_FS: &str = include_str!("shaders/edl_fs.glsl");
 /// A cloud on the GPU: everything any color mode needs, uploaded once.
 pub(super) struct Points {
     pos: VertexBuffer<[f32; 3]>,
-    /// sRGB bytes: an integer attribute, the shader divides it by 255
-    color: Option<VertexBuffer<[u8; 3]>>,
+    /// sRGB bytes and an unused 255: an integer attribute, the shader
+    /// divides it by 255
+    color: Option<VertexBuffer<[u8; 4]>>,
     normal: Option<VertexBuffer<[f32; 3]>>,
     /// None for a field that didn't run along the points
     fields: Vec<Option<Field>>,
@@ -92,9 +93,9 @@ impl Points {
         });
         Ok(Self {
             pos: VertexBuffer::new_with_data(ctx, &input.points),
-            color: (input.colors.as_deref())
+            color: (input.colors)
                 .filter(|v| v.len() == count)
-                .map(|v| VertexBuffer::new_with_data(ctx, v)),
+                .map(|v| VertexBuffer::new_with_data(ctx, rgba(v).as_chunks().0)),
             normal: column(normals.as_deref()),
             fields: fields.collect(),
             axes,
@@ -239,6 +240,44 @@ impl Edl {
             );
             Ok(())
         });
+    }
+}
+
+// }}}
+
+// ========================================== Helpers ========================================== {{{
+
+/// `colors` as four bytes each, the fourth 255: a vertex format every GL
+/// driver fetches as it is (three bytes is optional in Vulkan, which zink
+/// runs GL on). The colors' own allocation, grown: no second vector is
+/// built beside it (glibc remaps a big one's pages, it doesn't copy them).
+fn rgba(colors: Vec<[u8; 3]>) -> Vec<u8> {
+    let n = colors.len();
+    let mut c = colors.into_flattened();
+    c.resize(4 * n, 255);
+    // from the back: a color moves only over bytes already moved
+    for i in (0..n).rev() {
+        c.copy_within(3 * i..3 * i + 3, 4 * i);
+        if let Some(a) = c.get_mut(4 * i + 3) {
+            *a = 255;
+        }
+    }
+    c
+}
+
+// }}}
+
+// =========================================== Tests =========================================== {{{
+
+#[cfg(test)]
+mod tests {
+    use super::rgba;
+
+    #[test]
+    fn colors_go_up_as_four_bytes() {
+        let c = rgba(vec![[1, 2, 3], [4, 5, 6], [7, 8, 9]]);
+        assert_eq!(c, [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
+        assert_eq!(rgba(vec![]), Vec::<u8>::new());
     }
 }
 
