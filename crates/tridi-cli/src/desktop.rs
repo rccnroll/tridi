@@ -65,7 +65,7 @@ pub fn command(name: Option<&str>, out: &mut dyn Write) -> eyre::Result<()> {
     }
     let cfg = config_file().ok_or_eyre("no $HOME")?;
     write(&cfg, &format!("{name}\n"))?;
-    install()?;
+    install(&program())?;
     tell(
         out,
         format_args!(
@@ -102,15 +102,20 @@ pub fn refresh() {
         debug!("not the tridi on PATH ({}): the thumbnailer entry stays", program.display());
         return;
     }
+    refresh_for(&program);
+}
+
+/// `refresh` once `program` is known to be the tridi on PATH, running.
+fn refresh_for(program: &Path) {
     // no copy of the entry: the user never ran `tridi theme`
     let Some(old) = override_file().and_then(|ovr| fs::read_to_string(ovr).ok()) else {
         return;
     };
-    if old == entry(&program) {
+    if old == entry(program) {
         file_managers();
         return;
     }
-    if let Err(e) = install() {
+    if let Err(e) = install(program) {
         warn!("cannot update the thumbnailer entry: {e:#}");
     }
     if let Some(cache) = xdg("XDG_CACHE_HOME", ".cache") {
@@ -119,11 +124,11 @@ pub fn refresh() {
 }
 
 /// The per-user half of the install, which the package can't do: our copy of
-/// the thumbnailer entry, tridi as the default app for our types, and the
-/// other file managers' previews.
-fn install() -> eyre::Result<()> {
+/// the thumbnailer entry, running `program`, tridi as the default app for our
+/// types, and the other file managers' previews.
+fn install(program: &Path) -> eyre::Result<()> {
     let ovr = override_file().ok_or_eyre("no $HOME")?;
-    write(&ovr, &entry(&program()))?;
+    write(&ovr, &entry(program))?;
     file_managers();
     let types = DESKTOP.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap_or("");
     let ok = Command::new("xdg-mime")
@@ -306,7 +311,7 @@ pub mod tests {
         process,
         sync::{Mutex, PoisonError, mpsc},
         thread,
-        time::Duration,
+        time::{Duration, SystemTime},
     };
     use tridi::DARK;
 
@@ -459,6 +464,64 @@ pub mod tests {
         let r = f(&dir);
         fs::remove_dir_all(&dir).unwrap();
         r
+    }
+
+    /// Every file under `dir`: its path, bytes and modification time.
+    fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+        let mut all = vec![];
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                all.extend(files(&p));
+            } else {
+                all.push((p.clone(), fs::read(&p).unwrap(), fs::metadata(&p).unwrap().modified().unwrap()));
+            }
+        }
+        all.sort();
+        all
+    }
+
+    /// Back-dates every file under `dir`: a rewrite, same bytes or not, shows.
+    fn backdate(dir: &Path) {
+        for (p, ..) in files(dir) {
+            let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+            fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+        }
+    }
+
+    // at every start of the viewer: a stale entry is rewritten and the old
+    // thumbnails go; a current one, or none, leaves every file as it was
+    #[test]
+    fn refresh_rewrites_only_a_stale_entry() {
+        with_config(|dir| {
+            let program = Path::new("/usr/bin/tridi");
+            let (ovr, thumb) = (override_file().unwrap(), dir.join("cache/thumbnails/normal/a.png"));
+            write(&ovr, "stale\n").unwrap();
+            write(&dir.join("dolphinrc"), "[PreviewSettings]\nPlugins=imagethumbnail\n").unwrap();
+            fs::create_dir_all(dir.join("yazi")).unwrap();
+            fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+            fs::write(&thumb, png("file:///home/x/scan.pcd")).unwrap();
+            refresh_for(program);
+            assert_eq!(fs::read_to_string(&ovr).unwrap(), entry(program), "the stale entry is rewritten");
+            assert!(!thumb.exists(), "the old thumbnails go");
+            assert!(
+                fs::read_to_string(dir.join("dolphinrc")).unwrap().contains("tridi"),
+                "Dolphin's list"
+            );
+            assert!(dir.join("yazi/yazi.toml").exists(), "yazi's rules");
+
+            fs::write(&thumb, png("file:///home/x/scan.pcd")).unwrap();
+            fs::remove_file(dir.join("xdg-mime.log")).unwrap();
+            backdate(dir);
+            let before = files(dir);
+            refresh_for(program);
+            assert_eq!(files(dir), before, "a current entry changes no file");
+
+            fs::remove_file(&ovr).unwrap();
+            let before = files(dir);
+            refresh_for(program);
+            assert_eq!(files(dir), before, "without an entry (no `tridi theme`) nothing is written");
+        });
     }
 
     #[test]
