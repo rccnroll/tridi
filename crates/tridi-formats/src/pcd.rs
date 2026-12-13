@@ -15,7 +15,9 @@ use std::{
 };
 
 use crate::{
-    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, read_header, sample::Sample, unpack_rgb,
+    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, read_header,
+    sample::{Reservoir, Sample, Slot},
+    unpack_rgb,
 };
 
 // }}}
@@ -69,13 +71,15 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     }
     match get("DATA").and_then(|v| v.first()).map_or("", String::as_str) {
         "ascii" => {
+            // a body that ends early is read, so POINTS may lie: no `sample`
+            let reservoir = Reservoir::new(opts.points);
             let mut lines = Lines::new(r, header_lines);
             for i in 0..n {
                 let Some(line) = lines.next_line()? else {
                     break;
                 };
-                if sample.keeps(i) {
-                    kept.ascii_row(&line, columns);
+                if let Some(slot) = reservoir.slot(i, kept.points.len()) {
+                    kept.ascii_row(&line, columns, slot);
                 }
             }
         }
@@ -146,16 +150,16 @@ impl<'f> Kept<'f> {
         }
     }
 
-    /// An ascii row of `columns` words. A short row is still a point, NaN:
-    /// dropped later, but counted, so the points after it keep their index
-    /// in the file.
-    fn ascii_row(&mut self, line: &str, columns: usize) {
+    /// An ascii row of `columns` words, put where `slot` says. A short row
+    /// is still a point, NaN: dropped later, but counted, so the points
+    /// after it keep their index in the file.
+    fn ascii_row(&mut self, line: &str, columns: usize, slot: Slot) {
         let t: Vec<&str> = line.split_whitespace().collect();
         let t = if t.len() < columns { vec![] } else { t };
         let v = |f: &Field| t.get(f.col).and_then(|s| s.parse::<f32>().ok()).unwrap_or(f32::NAN);
-        self.points.push(self.xyz.map(v));
+        slot.put(&mut self.points, self.xyz.map(v));
         for (f, vals) in &mut self.scalars {
-            vals.push(v(f));
+            slot.put(vals, v(f));
         }
         if let (Some(f), Some(cols)) = (self.rgb, &mut self.colors) {
             let word = t.get(f.col).copied().unwrap_or("");
@@ -164,7 +168,7 @@ impl<'f> Kept<'f> {
             } else {
                 word.parse::<u32>().unwrap_or(0)
             };
-            cols.push(unpack_rgb(bits));
+            slot.put(cols, unpack_rgb(bits));
         }
     }
 

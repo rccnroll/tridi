@@ -5,9 +5,13 @@
 //! the stride, keeping some rows and none of the next. A record is kept when
 //! a hash of its number falls under `budget / n`: the same records on every
 //! read, in file order, and every column of a field-major file (PCD's
-//! `binary_compressed`) keeps the same ones. Where the count isn't known up
-//! front (the text formats), reservoir sampling keeps a uniform sample in
-//! one pass, in no particular order.
+//! `binary_compressed`) keeps the same ones. That needs the true count: a
+//! binary body that is shorter than its header says is an error anyway.
+//! Where the count isn't known (the text formats), or may lie and the file
+//! still be read (an ascii PCD or PLY body just ends: a stale POINTS after
+//! an edit keeps 1 row in 500 of a file 500 times smaller than it claims),
+//! reservoir sampling keeps a uniform sample of what is there, in one pass,
+//! in no particular order.
 
 // ========================================= Constants ========================================= {{{
 
@@ -59,6 +63,20 @@ pub(crate) enum Slot {
     Push,
     /// in place of the one at that position
     Replace(usize),
+}
+
+impl Slot {
+    /// Puts `x` in `v` where this slot says.
+    pub(crate) fn put<T>(self, v: &mut Vec<T>, x: T) {
+        match self {
+            Self::Push => v.push(x),
+            Self::Replace(j) => {
+                if let Some(old) = v.get_mut(j) {
+                    *old = x;
+                }
+            }
+        }
+    }
 }
 
 /// A uniform sample of at most `budget` records out of a count known only

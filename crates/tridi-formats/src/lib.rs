@@ -780,6 +780,29 @@ mod tests {
         }
     }
 
+    // an ascii header can claim far more points than its file holds (a
+    // stale POINTS after an edit): the sample is still about the budget,
+    // or every point when the file has fewer
+    #[test]
+    fn an_overstated_ascii_count_still_fills_the_budget() {
+        let budget = 5_000;
+        let opts = ReadOptions {
+            points: Some(budget),
+            fields: false,
+        };
+        for rows in [20_000, 3_000] {
+            let body = (0..rows).map(|i| [i.to_string(), " 0 1\n".to_owned()].concat()).collect::<String>();
+            let pcd = format!("FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS 100000000\nDATA ascii\n{body}");
+            let ply = format!(
+                "ply\nformat ascii 1.0\nelement vertex 100000000\nproperty float x\nproperty float y\nproperty float z\nend_header\n{body}"
+            );
+            for (ext, file) in [("pcd", pcd), ("ply", ply)] {
+                let kept = parse_cloud_with_fields(file.as_bytes(), ext, opts).unwrap().0.points.len();
+                assert!(kept.abs_diff(rows.min(budget)) < 250, "{ext}, {rows} rows: {kept} points kept");
+            }
+        }
+    }
+
     // under the budget, the read is the full one: thumbnails of small
     // clouds stay what they were
     #[test]

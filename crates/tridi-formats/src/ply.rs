@@ -5,7 +5,10 @@
 
 use std::io::{self, BufRead, Read};
 
-use crate::{Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, read_header, sample::Sample};
+use crate::{
+    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, read_header,
+    sample::{Reservoir, Sample, Slot},
+};
 
 // }}}
 
@@ -57,7 +60,8 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     };
     let list = face_list(&head, fel, m)?;
     // a mesh keeps every vertex: its faces index them
-    let sample = Sample::new(n, opts.points.filter(|_| list.is_none()));
+    let budget = opts.points.filter(|_| list.is_none());
+    let sample = Sample::new(n, budget);
     // uchar colors are 0..255, float ones 0..1
     let unit = |f: &Field, v: f64| if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 };
 
@@ -69,13 +73,13 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     // float per row actually read. A row needs every property (ascii line or
     // binary bytes), so the fields grow with the file, not with the header
     let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::new()).collect();
-    let mut push = |v: &dyn Fn(&Field) -> f64| {
-        points.push([narrow(v(fx)), narrow(v(fy)), narrow(v(fz))]);
+    let mut push = |slot: Slot, v: &dyn Fn(&Field) -> f64| {
+        slot.put(&mut points, [narrow(v(fx)), narrow(v(fy)), narrow(v(fz))]);
         if let (Some([r, g, b]), Some(cols)) = (rgb, &mut colors) {
-            cols.push([unit(r, v(r)), unit(g, v(g)), unit(b, v(b))]);
+            slot.put(cols, [unit(r, v(r)), unit(g, v(g)), unit(b, v(b))]);
         }
         for (f, vals) in scalar_fields.iter().zip(&mut scalars) {
-            vals.push(narrow(v(f)));
+            slot.put(vals, narrow(v(f)));
         }
     };
     let mut faces = list.as_ref().map(|_| Vec::with_capacity(m.min(len) * 3));
@@ -96,7 +100,7 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
 
     if ascii {
         let mut lines = Lines::new(r, header_lines);
-        ascii_vertices(&mut lines, n, col, sample, &mut push)?;
+        ascii_vertices(&mut lines, n, col, Reservoir::new(budget), &mut push)?;
         if let Some(list) = &list {
             ascii_faces(&mut lines, list, m, &mut add_face)?;
         }
@@ -211,24 +215,30 @@ fn face_list(head: &[Vec<String>], fel: usize, m: usize) -> Result<Option<FaceLi
     Ok(Some(FaceList { props, index }))
 }
 
-/// What a vertex gives: the value of each of its fields.
-type Push<'a> = dyn FnMut(&dyn Fn(&Field) -> f64) + 'a;
+/// What a vertex gives: where it goes among those kept, and the value of
+/// each of its fields.
+type Push<'a> = dyn FnMut(Slot, &dyn Fn(&Field) -> f64) + 'a;
 
-/// Up to `n` ascii vertex lines of `col` words from `lines`, those `sample`
-/// keeps given to `push`.
-fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, sample: Sample, push: &mut Push) -> Result<(), ReadError> {
+/// Up to `n` ascii vertex lines of `col` words from `lines`, those
+/// `reservoir` keeps given to `push`. A reservoir, not a `Sample`: the
+/// lines may end before `n` does, and the file still be read.
+fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, reservoir: Reservoir, push: &mut Push) -> Result<(), ReadError> {
+    let mut kept = 0;
     for i in 0..n {
         let Some(line) = lines.next_line()? else {
             break;
         };
-        if !sample.keeps(i) {
+        let Some(slot) = reservoir.slot(i, kept) else {
             continue;
-        }
+        };
         let t: Vec<f64> = line.split_whitespace().map(|s| s.parse().unwrap_or(f64::NAN)).collect();
         if t.len() < col {
             return Err("PLY vertex line too short".into());
         }
-        push(&|f: &Field| t.get(f.col).copied().unwrap_or(f64::NAN));
+        push(slot, &|f: &Field| t.get(f.col).copied().unwrap_or(f64::NAN));
+        if slot == Slot::Push {
+            kept += 1;
+        }
     }
     Ok(())
 }
@@ -241,7 +251,9 @@ fn binary_vertices(r: &mut dyn Read, n: usize, stride: usize, big: bool, sample:
     for i in 0..n {
         r.read_exact(&mut row)?;
         if sample.keeps(i) {
-            push(&|f: &Field| row.get(f.off..).and_then(|b| f.kind.read(b, big)).unwrap_or(f64::NAN));
+            push(Slot::Push, &|f: &Field| {
+                row.get(f.off..).and_then(|b| f.kind.read(b, big)).unwrap_or(f64::NAN)
+            });
         }
     }
     Ok(())
