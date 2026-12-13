@@ -494,6 +494,7 @@ mod tests {
         load_cloud,
         test_support::{close, tmp},
     };
+    use std::iter;
 
     #[test]
     fn pcd_binary_mixed_fields_and_nan() {
@@ -567,6 +568,42 @@ mod tests {
         for piece in 1..body.len() {
             assert_eq!(read(piece), whole, "pieces of {piece} bytes");
         }
+    }
+
+    // the window keeps all a back reference reaches: 8192 bytes back, just
+    // after the window dropped its old bytes
+    #[test]
+    fn lzf_reaches_8192_bytes_back_across_the_window() {
+        let mut x = 1_u32;
+        let mut noise = || {
+            // a 32-bit LCG (Numerical Recipes): bytes LZF wouldn't repeat
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            x.to_le_bytes()[3]
+        };
+        // the first drop comes once more than LZF_WINDOW + LZF_REACH bytes are out
+        let at = (LZF_WINDOW + LZF_REACH).next_multiple_of(32) + 32;
+        let mut want: Vec<u8> = iter::repeat_with(&mut noise).take(at).collect();
+        let copied = want[at - LZF_REACH..at - LZF_REACH + 264].to_vec();
+        want.extend(copied);
+        want.extend(iter::repeat_with(&mut noise).take(32 * 200));
+        let mut packed = vec![];
+        for run in want[..at].chunks(32) {
+            packed.push(31);
+            packed.extend(run);
+        }
+        // length 7 + 255 (+2), offset 8191 (+1)
+        packed.extend([7 << 5 | 31, 255, 255]);
+        for run in want[at + 264..].chunks(32) {
+            packed.push(31);
+            packed.extend(run);
+        }
+        let mut out = vec![];
+        lzf(&mut packed.as_slice(), &mut |b| {
+            out.extend_from_slice(b);
+            Ok(())
+        })
+        .unwrap();
+        assert!(out == want, "{} bytes out of {}", out.len(), want.len());
     }
 
     #[test]
