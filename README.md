@@ -122,6 +122,18 @@ doesn't.
 The thumbnails render on the integrated GPU when there is one, and on
 llvmpipe inside Nautilus's sandbox, which has no GPU.
 
+Nautilus draws a checkerboard behind every transparent thumbnail, on
+purpose: it keeps white images visible on a light theme. To show the
+window's own background instead, as Dolphin and yazi do, add this line to
+`~/.config/gtk-4.0/gtk.css` and reopen Nautilus:
+
+```css
+.nautilus-image.file-thumbnail { background: none; }
+```
+
+It applies to every thumbnail, transparent pictures included, and relies on
+a class name inside Nautilus (tried on 51) that a later version may rename.
+
 ## Install
 
 ```sh
