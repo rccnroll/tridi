@@ -256,7 +256,7 @@ mod tests {
         fn the_box() -> Vec<Input> {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/open3d_box.glb");
             let mut inputs = vec![];
-            load(&path, [0.5; 3], Purpose::Thumbnail, &|| false, &mut |item| {
+            load(&path, [0.5; 3], Purpose::Thumbnail { size: 256 }, &|| false, &mut |item| {
                 if let Item::Mesh(m) = item {
                     inputs.push(Input::Mesh(m));
                 }

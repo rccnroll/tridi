@@ -97,7 +97,7 @@ mod tests {
         theme::LIGHT,
     };
     use std::path::Path;
-    use tridi_formats::{load_cloud, parse_cloud_with_fields};
+    use tridi_formats::{ReadOptions, load_cloud, parse_cloud_with_fields};
 
     // 4. colors already present -> untouched, even when a tint is requested
     //    (fixtures written by Open3D: rgb as U4, one ascii and one binary_compressed)
@@ -148,7 +148,7 @@ mod tests {
             "VERSION 0.7\nFIELDS x y z {cols}\nSIZE 4 4 4 {ones}\nTYPE F F F {types}\nCOUNT 1 1 1 {counts}\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n0 0 0 {}\n",
             vals.join(" ")
         );
-        parse_cloud_with_fields(pcd.as_bytes(), "pcd").unwrap().1
+        parse_cloud_with_fields(pcd.as_bytes(), "pcd", ReadOptions::ALL).unwrap().1
     }
 
     #[test]

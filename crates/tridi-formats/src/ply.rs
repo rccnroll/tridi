@@ -3,18 +3,20 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::{Cloud, Field, FormatError, FormatResult, Scalar, ScalarField, key, named_fields, narrow, split_header};
+use crate::{
+    Cloud, Field, FormatError, FormatResult, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, sample::Sample, split_header,
+};
 
 // }}}
 
 // ============================================ PLY ============================================ {{{
 
-pub(crate) fn read(raw: &[u8]) -> FormatResult<(Cloud, Vec<ScalarField>)> {
-    parse(raw).map_err(|reason| FormatError::Invalid { format: "PLY", reason })
+pub(crate) fn read(raw: &[u8], opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+    parse(raw, opts).map_err(|reason| FormatError::Invalid { format: "PLY", reason })
 }
 
 /// The reader proper; the error is the reason the file is invalid.
-fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
+fn parse(raw: &[u8], opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), String> {
     if !raw.starts_with(b"ply") {
         return Err("not a PLY file".into());
     }
@@ -48,12 +50,22 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
         (Some(r), Some(g), Some(b)) => Some([r, g, b]),
         _ => None,
     };
-    let scalar_fields = scalar_columns(&fields);
+    let scalar_fields = if opts.fields { scalar_columns(&fields) } else { vec![] };
+    // faces: an optional `element face M` right after vertex, with an index
+    // list among its properties
+    let fel = el + 1 + props.len();
+    let m: usize = match head.get(fel) {
+        Some(l) if key(l) == "element" && word(l, 1) == "face" => word(l, 2).parse().map_err(|_err| "bad face count")?,
+        _ => 0,
+    };
+    let list = face_list(&head, fel, m)?;
+    // a mesh keeps every vertex: its faces index them
+    let sample = Sample::new(n, opts.points.filter(|_| list.is_none()));
     // uchar colors are 0..255, float ones 0..1
     let unit = |f: &Field, v: f64| if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 };
 
     // capped by the file's size, as in pcd.rs
-    let cap = n.min(body.len());
+    let cap = sample.most(n.min(body.len()));
     let mut points = Vec::with_capacity(cap);
     let mut colors = rgb.map(|_| Vec::with_capacity(cap));
     // no capacity reserved: n comes from the header and a field costs a
@@ -69,14 +81,6 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
             vals.push(narrow(v(f)));
         }
     };
-    // faces: an optional `element face M` right after vertex, with an index
-    // list among its properties
-    let fel = el + 1 + props.len();
-    let m: usize = match head.get(fel) {
-        Some(l) if key(l) == "element" && word(l, 1) == "face" => word(l, 2).parse().map_err(|_err| "bad face count")?,
-        _ => 0,
-    };
-    let list = face_list(&head, fel, m)?;
     let mut faces = list.as_ref().map(|_| Vec::with_capacity(m.min(body.len()) * 3));
     let mut add_face = |idx: &[u32]| -> Result<(), String> {
         if idx.iter().any(|&i| usize::try_from(i).map_or(true, |i| i >= n)) {
@@ -96,7 +100,7 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
     if ascii {
         let text = String::from_utf8_lossy(body);
         let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-        for line in lines.by_ref().take(n) {
+        for (_, line) in lines.by_ref().take(n).enumerate().filter(|&(i, _)| sample.keeps(i)) {
             let t: Vec<f64> = line.split_whitespace().map(|s| s.parse().unwrap_or(f64::NAN)).collect();
             if t.len() < col {
                 return Err("PLY vertex line too short".into());
@@ -109,7 +113,7 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
     } else {
         let len = n.checked_mul(stride).ok_or("bad vertex count")?;
         let data = body.get(..len).ok_or("truncated file")?;
-        for row in data.chunks_exact(stride) {
+        for (_, row) in data.chunks_exact(stride).enumerate().filter(|&(i, _)| sample.keeps(i)) {
             push(&|f: &Field| row.get(f.off..).and_then(|b| f.kind.read(b, big)).unwrap_or(f64::NAN));
         }
         if let Some(list) = &list {

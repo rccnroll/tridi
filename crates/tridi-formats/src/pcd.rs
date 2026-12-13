@@ -4,7 +4,10 @@
 
 use std::borrow::Cow;
 
-use crate::{Cloud, Field, FormatError, FormatResult, Scalar, ScalarField, key, named_fields, narrow, split_header, unpack_rgb};
+use crate::{
+    Cloud, Field, FormatError, FormatResult, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, sample::Sample, split_header,
+    unpack_rgb,
+};
 
 // }}}
 
@@ -15,12 +18,12 @@ use crate::{Cloud, Field, FormatError, FormatResult, Scalar, ScalarField, key, n
 /// its number of fields.
 const MAX_SCALARS: usize = 64;
 
-pub(crate) fn read(raw: &[u8]) -> FormatResult<(Cloud, Vec<ScalarField>)> {
-    parse(raw).map_err(|reason| FormatError::Invalid { format: "PCD", reason })
+pub(crate) fn read(raw: &[u8], opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+    parse(raw, opts).map_err(|reason| FormatError::Invalid { format: "PCD", reason })
 }
 
 /// The reader proper; the error is the reason the file is invalid.
-fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
+fn parse(raw: &[u8], opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), String> {
     let (head, body) = split_header(raw, "DATA")?;
     let get = |k: &str| head.iter().find(|l| key(l) == k).and_then(|l| l.get(1..));
     let names = get("FIELDS").ok_or("PCD without FIELDS")?;
@@ -43,12 +46,13 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
         return Err("PCD without x y z fields".into());
     };
     let frgb = field("rgb").or_else(|| field("rgba"));
-    let scalar_fields = scalar_columns(&fields);
+    let scalar_fields = if opts.fields { scalar_columns(&fields) } else { vec![] };
+    let sample = Sample::new(n, opts.points);
     let mode = get("DATA").and_then(|v| v.first()).map_or("", String::as_str);
 
     // every point takes at least a byte: a header can't make us allocate
     // more than the file could hold
-    let cap = n.min(body.len());
+    let cap = sample.most(n.min(body.len()));
     let mut points = Vec::with_capacity(cap);
     let mut colors = frgb.map(|_| Vec::with_capacity(cap));
     // no capacity reserved: n comes from the header, and a field's values
@@ -58,7 +62,10 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
     match mode {
         "ascii" => {
             let text = String::from_utf8_lossy(body);
-            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            for (i, line) in text.lines().filter(|l| !l.trim().is_empty()).take(n).enumerate() {
+                if !sample.keeps(i) {
+                    continue;
+                }
                 // a short row is still a point, NaN: dropped later, but counted,
                 // so the points after it keep their index in the file
                 let t: Vec<&str> = line.split_whitespace().collect();
@@ -77,9 +84,6 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
                     };
                     cols.push(unpack_rgb(bits));
                 }
-                if points.len() == n {
-                    break;
-                }
             }
         }
         "binary" | "binary_compressed" => {
@@ -96,7 +100,7 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
                 };
                 data.get(o..).unwrap_or_default()
             };
-            for i in 0..n {
+            for i in (0..n).filter(|&i| sample.keeps(i)) {
                 let v = |f: &Field| f.kind.read(at(i, f), false).map_or(f32::NAN, narrow);
                 points.push([v(fx), v(fy), v(fz)]);
                 for (f, vals) in scalar_fields.iter().zip(&mut scalars) {

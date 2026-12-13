@@ -22,6 +22,7 @@
 mod off;
 mod pcd;
 mod ply;
+mod sample;
 #[cfg(test)]
 mod test_support;
 mod text;
@@ -67,7 +68,8 @@ pub struct Cloud {
     /// triangles as index triples, for ply/off files that have faces
     pub faces: Option<Vec<u32>>,
     /// each point's record in the file, 0-based, when some were dropped
-    /// (NaN points); None when `points` is the file's records in order
+    /// (NaN points); None when `points` is the file's records in order, or
+    /// a sample of them (`ReadOptions::points`)
     pub index: Option<Vec<usize>>,
 }
 
@@ -90,38 +92,62 @@ pub struct ScalarField {
     pub values: Vec<f32>,
 }
 
-/// Reads `path`, picking the reader from its extension (any case).
-pub fn load_cloud(path: &Path) -> FormatResult<Cloud> {
-    load_cloud_with_fields(path).map(|(c, _)| c)
+/// What a read keeps of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadOptions {
+    /// At most about this many points, spread over the whole cloud; None
+    /// for all. Enough to draw it small: a thumbnail. Such a sample has no
+    /// [`Cloud::index`], and its order isn't the file's. A mesh (PLY or OFF
+    /// with faces) is always read whole: its faces need every vertex.
+    pub points: Option<usize>,
+    /// Whether to read the scalar fields ([`ScalarField`]).
+    pub fields: bool,
 }
 
-/// Like [`load_cloud`], with the scalar fields of the file.
-pub fn load_cloud_with_fields(path: &Path) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+impl ReadOptions {
+    /// Every point, every field.
+    pub const ALL: Self = Self {
+        points: None,
+        fields: true,
+    };
+}
+
+/// Reads `path`, picking the reader from its extension (any case).
+pub fn load_cloud(path: &Path) -> FormatResult<Cloud> {
+    load_cloud_with_fields(path, ReadOptions::ALL).map(|(c, _)| c)
+}
+
+/// Like [`load_cloud`], with the scalar fields of the file, and what
+/// `opts` keeps.
+pub fn load_cloud_with_fields(path: &Path, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    parse_cloud_with_fields(&fs::read(path).map_err(FormatError::Io)?, &ext)
+    parse_cloud_with_fields(&fs::read(path).map_err(FormatError::Io)?, &ext, opts)
 }
 
 /// A cloud from a file's bytes, `ext` lowercase. What the fuzz targets call.
 pub fn parse_cloud(raw: &[u8], ext: &str) -> FormatResult<Cloud> {
-    parse_cloud_with_fields(raw, ext).map(|(c, _)| c)
+    parse_cloud_with_fields(raw, ext, ReadOptions::ALL).map(|(c, _)| c)
 }
 
 /// Like [`parse_cloud`], with the scalar fields of the file (PCD and PLY
-/// only: the other formats have none). Each field has one value per point
-/// kept, in the same order.
-pub fn parse_cloud_with_fields(raw: &[u8], ext: &str) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+/// only: the other formats have none), and what `opts` keeps. Each field
+/// has one value per point kept, in the same order.
+pub fn parse_cloud_with_fields(raw: &[u8], ext: &str, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     let (mut c, mut fields) = match ext {
-        "pcd" => pcd::read(raw)?,
-        "ply" => ply::read(raw)?,
+        "pcd" => pcd::read(raw, opts)?,
+        "ply" => ply::read(raw, opts)?,
         "off" => (off::read(raw)?, vec![]),
-        "xyz" | "xyzrgb" | "pts" => (text::read(raw, ext), vec![]),
+        "xyz" | "xyzrgb" | "pts" => (text::read(raw, ext, opts.points), vec![]),
         _ => return Err(FormatError::Unsupported { ext: ext.to_owned() }),
     };
     // NaNs: PCL organized clouds mark missing points that way (a mesh keeps
     // them, or its indices would shift)
     let keep: Vec<bool> = c.points.iter().map(|p| p.iter().all(|v| v.is_finite())).collect();
     if c.faces.is_none() && keep.contains(&false) {
-        c.index = Some(keep.iter().enumerate().filter(|(_, kept)| **kept).map(|(i, _)| i).collect());
+        // a sample's positions aren't the file's records: no index for it
+        if opts.points.is_none() {
+            c.index = Some(keep.iter().enumerate().filter(|(_, kept)| **kept).map(|(i, _)| i).collect());
+        }
         retain_kept(&mut c.points, &keep);
         if let Some(cols) = &mut c.colors {
             retain_kept(cols, &keep);
@@ -352,7 +378,7 @@ mod tests {
     #[test]
     fn pcd_fields_besides_xyz_and_color() {
         let s = "FIELDS x y z rgb intensity curvature\nSIZE 4 4 4 4 4 4\nTYPE F F F U F F\nCOUNT 1 1 1 1 1 1\nPOINTS 2\nDATA ascii\n0 0 0 0 7 0.5\n1 1 1 0 9 0.25\n";
-        let (c, f) = parse_cloud_with_fields(s.as_bytes(), "pcd").unwrap();
+        let (c, f) = parse_cloud_with_fields(s.as_bytes(), "pcd", ReadOptions::ALL).unwrap();
         assert_eq!(c.points.len(), 2);
         assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["intensity", "curvature"]);
         assert_eq!(f[0].values, [7.0, 9.0]);
@@ -362,13 +388,13 @@ mod tests {
     fn pcd_multi_count_field_skipped() {
         // FPFH-style histograms (COUNT > 1) are not a per-point scalar
         let s = "FIELDS x y z h\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 3\nPOINTS 1\nDATA ascii\n0 0 0 1 2 3\n";
-        assert_eq!(parse_cloud_with_fields(s.as_bytes(), "pcd").unwrap().1, vec![]);
+        assert_eq!(parse_cloud_with_fields(s.as_bytes(), "pcd", ReadOptions::ALL).unwrap().1, vec![]);
     }
 
     #[test]
     fn ply_fields_and_normals_as_fields() {
         let s = "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty float quality\nend_header\n0 0 0 0 0 1 255 0 0 0.5\n";
-        let (_, f) = parse_cloud_with_fields(s.as_bytes(), "ply").unwrap();
+        let (_, f) = parse_cloud_with_fields(s.as_bytes(), "ply", ReadOptions::ALL).unwrap();
         assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["nx", "ny", "nz", "quality"]);
         assert_eq!(f[2].values, [1.0]);
     }
@@ -376,7 +402,7 @@ mod tests {
     #[test]
     fn field_nan_rows_dropped_with_points() {
         let s = "FIELDS x y z intensity\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS 3\nDATA ascii\n0 0 0 1\nnan 0 0 2\n1 1 1 3\n";
-        let (c, f) = parse_cloud_with_fields(s.as_bytes(), "pcd").unwrap();
+        let (c, f) = parse_cloud_with_fields(s.as_bytes(), "pcd", ReadOptions::ALL).unwrap();
         assert_eq!((c.points.len(), f[0].values.clone()), (2, vec![1.0, 3.0]));
     }
 
@@ -391,7 +417,7 @@ mod tests {
             b.push(label);
             b.extend(i.to_le_bytes());
         }
-        let (c, f) = parse_cloud_with_fields(&b, "pcd").unwrap();
+        let (c, f) = parse_cloud_with_fields(&b, "pcd", ReadOptions::ALL).unwrap();
         assert_eq!(c.points.len(), 2);
         assert_eq!(f[0].name, "label");
         assert_eq!(f[0].values, [3.0, 200.0]);
@@ -409,7 +435,7 @@ mod tests {
             b.extend(label.to_le_bytes());
             b.extend(q.to_le_bytes());
         }
-        let (c, f) = parse_cloud_with_fields(&b, "ply").unwrap();
+        let (c, f) = parse_cloud_with_fields(&b, "ply", ReadOptions::ALL).unwrap();
         assert!(c.colors.is_some());
         assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["label", "quality"]);
         assert_eq!(f[0].values, [-5.0, 7.0]);
@@ -426,7 +452,7 @@ mod tests {
         );
         let mut b = ply.into_bytes();
         b.extend([0_u8; 100]);
-        parse_cloud_with_fields(&b, "ply").unwrap_err();
+        parse_cloud_with_fields(&b, "ply", ReadOptions::ALL).unwrap_err();
         let pcd = format!(
             "FIELDS x y z {}\nSIZE 4 4 4 {}\nTYPE F F F {}\nPOINTS 500000\nDATA binary\n",
             "q ".repeat(k),
@@ -435,7 +461,7 @@ mod tests {
         );
         let mut b = pcd.into_bytes();
         b.extend([0_u8; 100]);
-        parse_cloud_with_fields(&b, "pcd").unwrap_err();
+        parse_cloud_with_fields(&b, "pcd", ReadOptions::ALL).unwrap_err();
     }
 
     #[test]
@@ -451,7 +477,7 @@ mod tests {
             vec!["F"; n + 3].join(" "),
             vec!["1"; n + 3].join(" ")
         );
-        let (_, f) = parse_cloud_with_fields(s.as_bytes(), "pcd").unwrap();
+        let (_, f) = parse_cloud_with_fields(s.as_bytes(), "pcd", ReadOptions::ALL).unwrap();
         assert_eq!(f.len(), 64);
     }
 
@@ -496,6 +522,94 @@ mod tests {
         z.extend(24_u32.to_le_bytes());
         z.extend([0xff; 8]);
         load_cloud(&tmp("lzf.pcd", &z)).unwrap_err();
+    }
+
+    /// `n` points whose x is their record number, with an intensity, in
+    /// each format and encoding a budget applies to.
+    fn numbered(n: usize) -> Vec<(&'static str, Vec<u8>)> {
+        let pcd = |data: &str| format!("FIELDS x y z intensity\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS {n}\nDATA {data}\n").into_bytes();
+        let ply = |format: &str| {
+            format!("ply\nformat {format} 1.0\nelement vertex {n}\nproperty float x\nproperty float y\nproperty float z\nproperty float intensity\nend_header\n")
+                .into_bytes()
+        };
+        let x = |i: usize| f32::from(u16::try_from(i).unwrap());
+        let row = |i: usize| [x(i), 0.0, 1.0, 7.0];
+        let mut ascii = pcd("ascii");
+        let mut binary = pcd("binary");
+        let mut ply_ascii = ply("ascii");
+        let mut ply_binary = ply("binary_little_endian");
+        let mut xyz = vec![];
+        let mut columns = vec![vec![]; 4];
+        for i in 0..n {
+            let line = format!("{} 0 1 7\n", x(i));
+            ascii.extend(line.as_bytes());
+            ply_ascii.extend(line.as_bytes());
+            xyz.extend(format!("{} 0 1\n", x(i)).as_bytes());
+            for (c, v) in columns.iter_mut().zip(row(i)) {
+                binary.extend(v.to_le_bytes());
+                ply_binary.extend(v.to_le_bytes());
+                c.extend(v.to_le_bytes());
+            }
+        }
+        // field-major, as LZF literal runs of 32 bytes
+        let unpacked = columns.concat();
+        let packed: Vec<u8> = unpacked
+            .chunks(32)
+            .flat_map(|c| [vec![u8::try_from(c.len() - 1).unwrap()], c.to_vec()].concat())
+            .collect();
+        let mut compressed = pcd("binary_compressed");
+        compressed.extend(u32::try_from(packed.len()).unwrap().to_le_bytes());
+        compressed.extend(u32::try_from(unpacked.len()).unwrap().to_le_bytes());
+        compressed.extend(packed);
+        vec![
+            ("pcd", ascii),
+            ("pcd", binary),
+            ("pcd", compressed),
+            ("ply", ply_ascii),
+            ("ply", ply_binary),
+            ("xyz", xyz),
+        ]
+    }
+
+    // a thumbnail's read: about the budget, from the whole cloud (each
+    // tenth of the file gives about a tenth), and no fields
+    #[test]
+    fn a_budget_keeps_about_that_many_points_from_the_whole_cloud() {
+        let (n, budget) = (50_000, 5_000);
+        let opts = ReadOptions {
+            points: Some(budget),
+            fields: false,
+        };
+        for (i, (ext, file)) in numbered(n).into_iter().enumerate() {
+            let (c, fields) = parse_cloud_with_fields(&file, ext, opts).unwrap();
+            let kept = c.points.len();
+            assert!(kept.abs_diff(budget) < 250, "file {i} ({ext}): {kept} points kept");
+            let mut tenths = [0_usize; 10];
+            for p in &c.points {
+                let tenth = (1..=10_u16).position(|k| p[0] < 5000.0 * f32::from(k)).unwrap();
+                tenths[tenth] += 1;
+            }
+            assert!(tenths.iter().all(|t| t.abs_diff(500) < 100), "file {i} ({ext}): {tenths:?}");
+            assert!(fields.is_empty(), "file {i} ({ext}): fields read");
+        }
+    }
+
+    // under the budget, the read is the full one: thumbnails of small
+    // clouds stay what they were
+    #[test]
+    fn under_the_budget_every_point_is_read() {
+        let opts = ReadOptions {
+            points: Some(1000),
+            fields: true,
+        };
+        for (i, (ext, file)) in numbered(1000).into_iter().enumerate() {
+            let budgeted = parse_cloud_with_fields(&file, ext, opts).unwrap();
+            assert_eq!(
+                budgeted,
+                parse_cloud_with_fields(&file, ext, ReadOptions::ALL).unwrap(),
+                "file {i} ({ext})"
+            );
+        }
     }
 
     const HEAD: &str = "VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n";

@@ -2,7 +2,10 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::Cloud;
+use crate::{
+    Cloud,
+    sample::{Reservoir, Slot},
+};
 
 // }}}
 
@@ -10,13 +13,18 @@ use crate::Cloud;
 
 /// xyz: x y z; xyzrgb: x y z r g b (0..1); pts: an optional count line, then
 /// x y z [intensity] [r g b] (0..255). Spaces or commas; a line that doesn't
-/// start with three numbers is skipped.
+/// start with three numbers is skipped. With a `budget`, about that many
+/// lines are parsed, a uniform sample (`sample.rs`).
 #[expect(clippy::many_single_char_names, reason = "x y z and r g b, as the formats name them")]
-pub(crate) fn read(raw: &[u8], ext: &str) -> Cloud {
+pub(crate) fn read(raw: &[u8], ext: &str, budget: Option<usize>) -> Cloud {
+    let reservoir = Reservoir::new(budget);
     let mut points = vec![];
     let mut colors = vec![];
     let mut all_colored = true;
-    for line in String::from_utf8_lossy(raw).lines() {
+    for (i, line) in String::from_utf8_lossy(raw).lines().enumerate() {
+        let Some(slot) = reservoir.slot(i, points.len()) else {
+            continue;
+        };
         let mut words = line.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty());
         // a point is a line that starts with three numbers, as Open3D reads
         // them; the numbers after them, up to anything else, are its color
@@ -25,16 +33,26 @@ pub(crate) fn read(raw: &[u8], ext: &str) -> Cloud {
             continue;
         };
         let rest: Vec<f32> = words.map_while(|w| w.parse().ok()).collect();
-        points.push([x, y, z]);
         let c = match (ext, rest.as_slice()) {
             ("xyzrgb", &[r, g, b, ..]) => Some([r, g, b]),
             // x y z intensity r g b, or x y z r g b
             ("pts", &([_, r, g, b, ..] | [r, g, b])) => Some([r, g, b].map(|v| v / 255.0)),
             _ => None,
         };
-        match c {
-            Some(c) => colors.push(c),
-            None => all_colored = false,
+        all_colored &= c.is_some();
+        match slot {
+            Slot::Push => {
+                points.push([x, y, z]);
+                colors.extend(c.filter(|_| all_colored));
+            }
+            Slot::Replace(j) => {
+                if let Some(p) = points.get_mut(j) {
+                    *p = [x, y, z];
+                }
+                if let (Some(col), Some(c)) = (colors.get_mut(j), c) {
+                    *col = c;
+                }
+            }
         }
     }
     let colors = (all_colored && !points.is_empty()).then_some(colors);

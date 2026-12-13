@@ -44,7 +44,7 @@ pub struct Thumbnail {
 pub fn thumbnail(path: &Path, size: u32) -> ThumbnailResult<Thumbnail> {
     // a STEP file's solids come one by one: the thumbnail is what came in time
     let (mut inputs, mut styles) = (vec![], vec![]);
-    let skipped = load(path, crate::MESH, Purpose::Thumbnail, &|| false, &mut |item| {
+    let skipped = load(path, crate::MESH, Purpose::Thumbnail { size }, &|| false, &mut |item| {
         let (input, shade) = match item {
             // one file: its own colors, else the Z ramp; no fields nor
             // normals, which it doesn't show, to upload

@@ -17,7 +17,7 @@ use std::{
 };
 use three_d::{CpuMaterial, CpuModel, Mat4, Srgba, Vec3};
 use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAssets};
-use tridi_formats::{Cloud, FormatError, ScalarField, load_cloud_with_fields};
+use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields};
 use wavefront_obj::{mtl, obj};
 
 use crate::Folder;
@@ -69,14 +69,38 @@ pub(crate) type LoadResult<T> = Result<T, LoadError>;
 
 // ========================================== Purpose ========================================== {{{
 
-/// What a file is read for: it sets how a STEP file is tessellated.
+/// What a file is read for: it sets how a STEP file is tessellated, and how
+/// much of a cloud is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
-    /// the window: a fine pass, then a coarse one for what it missed
+    /// the window: a fine pass, then a coarse one for what it missed; every
+    /// point and field
     View,
-    /// a thumbnail: coarse, and what came in 15 s
+    /// a thumbnail `size` pixels square: coarse, and what came in 15 s; a
+    /// sample of the points, no fields
     #[cfg_attr(not(feature = "thumbnail"), expect(dead_code, reason = "only the thumbnailer reads for one"))]
-    Thumbnail,
+    Thumbnail { size: u32 },
+}
+
+impl Purpose {
+    /// What of a cloud is read. A thumbnail draws a sample: rendered against
+    /// the whole cloud, 1M points looked the same at 256 pixels and 2M at
+    /// 512 (`docs/superpowers/specs/2026-12-13-memory-design.md`): a million
+    /// points per 256 pixels of side, started.
+    fn read_options(self) -> ReadOptions {
+        const POINTS_PER_256_PX: usize = 1_000_000;
+        match self {
+            Self::View => ReadOptions::ALL,
+            Self::Thumbnail { size } => ReadOptions {
+                points: Some(
+                    usize::try_from(size.div_ceil(256).max(1))
+                        .unwrap_or(1)
+                        .saturating_mul(POINTS_PER_256_PX),
+                ),
+                fields: false,
+            },
+        }
+    }
 }
 
 // }}}
@@ -104,7 +128,7 @@ pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bo
         "step" | "stp" => {
             let purpose = match purpose {
                 Purpose::View => tridi_step::Purpose::View,
-                Purpose::Thumbnail => tridi_step::Purpose::Thumbnail,
+                Purpose::Thumbnail { .. } => tridi_step::Purpose::Thumbnail,
             };
             let solid = |m| part(finish(model(tri_mesh(m)), grey));
             return Ok(tridi_step::load(path, grey, purpose, stop, solid)?);
@@ -116,7 +140,7 @@ pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bo
             return Err(LoadError::Unsupported { ext });
         }
         _ => {
-            let (c, fields) = load_cloud_with_fields(path)?;
+            let (c, fields) = load_cloud_with_fields(path, purpose.read_options())?;
             if c.faces.is_none() {
                 part(Item::Cloud(c, fields));
                 return Ok(0);

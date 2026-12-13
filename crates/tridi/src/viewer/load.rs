@@ -373,7 +373,7 @@ mod tests {
             " 0".repeat(n),
             " 1".repeat(n),
         );
-        let (_, fields) = tridi_formats::parse_cloud_with_fields(pcd.as_bytes(), "pcd").unwrap();
+        let (_, fields) = tridi_formats::parse_cloud_with_fields(pcd.as_bytes(), "pcd", tridi_formats::ReadOptions::ALL).unwrap();
         let points = vec![[0.0; 3], [1.0; 3]];
         Item::Cloud(
             Cloud {

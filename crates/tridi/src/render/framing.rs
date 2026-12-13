@@ -201,7 +201,7 @@ mod tests {
         fn inputs(name: &str) -> Vec<Input> {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name);
             let mut inputs = vec![];
-            load(&path, [0.5; 3], Purpose::Thumbnail, &|| false, &mut |item| {
+            load(&path, [0.5; 3], Purpose::Thumbnail { size: 256 }, &|| false, &mut |item| {
                 inputs.push(match item {
                     Item::Cloud(c, _) => Input::Points(PointsIn {
                         points: c.points,
