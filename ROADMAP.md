@@ -38,9 +38,12 @@ With live updates: 4, 5.
 1. [ ] Fuller measuring on picks: the angle between three picks, ΔX/ΔY/ΔZ,
    a label next to the point in the scene. Small. (CloudCompare's point
    list picking, Open3D's `add_3d_label`)
-2. [ ] A color bar and an adjustable range for the field ramps (C already
-   colours by intensity, curvature or any PCD/PLY field), and a scale bar
-   in the orthographic view. Small-medium. (CloudCompare's scalar fields)
+2. [ ] C already colours points by a field of the file (intensity,
+   curvature, any PCD/PLY field) on a blue-to-amber ramp. Missing: a bar
+   that shows which value each colour means, and a range to set by hand,
+   so one outlier (a reflection) doesn't squash the rest into the low
+   colours; a scale bar in the orthographic view. Small-medium.
+   (CloudCompare's scalar fields)
 3. [ ] A clipping box or plane, to see a bead's cross section on the part.
    Medium; small-medium if axis-aligned and moved with keys.
    (CloudCompare's cross section)
