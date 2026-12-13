@@ -7,32 +7,29 @@
 //! else is refused, before it's opened for reading.
 //!
 //! How:
-//! - `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)`
-//!   resolves the name in the kernel, which refuses `..` out of the folder
-//!   and every link on the way (Linux 5.6). An older kernel, or a sandbox
-//!   that filters the call, gets the same rule by walking the components one
-//!   `openat` at a time, each with `O_NOFOLLOW`.
-//! - The name is opened with `O_PATH` first and asked what it is: a pipe,
-//!   a socket or a device is never opened for real, since the open alone has
-//!   effects (it wakes a pipe's writer, rewinds a tape, raises a modem's DTR).
-//! - A regular file is then opened again for reading, without blocking, and
-//!   must be the same file (device and inode) as the one looked at. A file
-//!   swapped in between is refused, not read. (An unprivileged user can put
-//!   a pipe there, never a device: `mknod` needs a capability.)
+//! - `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)` resolves the name in
+//!   the kernel, which refuses `..` out of the folder and every link on the
+//!   way (Linux 5.6). An older kernel, or a sandbox that filters the call,
+//!   gets the same rule by walking the components one `openat` at a time,
+//!   each with `O_NOFOLLOW`.
+//! - The file is opened for reading without blocking, then asked what it
+//!   is: anything but a regular file is closed unread. A pipe opened so
+//!   returns at once (waking, at most, a writer waiting in its own open); a
+//!   socket can't be opened. A device can't be there unless root put it
+//!   there: `mknod` needs a capability, a hard link can't come from /dev
+//!   (another filesystem) nor, with `fs.protected_hardlinks`, from a node
+//!   the user doesn't own, and removable media and FUSE are mounted `nodev`.
 
 // ========================================== Imports ========================================== {{{
 
 use std::{
     ffi::{CString, OsStr},
-    fs::{File, Metadata, OpenOptions},
+    fs::{File, OpenOptions},
     io::{self, ErrorKind},
     mem,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     },
     path::{Component, Path},
 };
@@ -59,20 +56,15 @@ impl Folder {
 
     /// The regular file `rel` beneath this folder, opened for reading.
     /// Refused (an error) if `rel` isn't a relative path of plain names, if
-    /// a link is on its way, or if it isn't a regular file; then nothing was
-    /// opened for reading. The size isn't capped here: ask the file's
+    /// a link is on its way, or if it isn't a regular file. The size isn't capped here: ask the file's
     /// `metadata` before reading it.
     pub fn open_file(&self, rel: &Path) -> io::Result<File> {
         if !rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
             return Err(refused("not a relative path of plain names"));
         }
-        let seen = File::from(self.resolve(rel, libc::O_PATH)?).metadata()?;
-        if !seen.is_file() {
-            return Err(refused("not a regular file"));
-        }
         let f = File::from(self.resolve(rel, libc::O_RDONLY | libc::O_NONBLOCK)?);
-        if !same(&seen, &f.metadata()?) {
-            return Err(refused("replaced while it was opened"));
+        if !f.metadata()?.is_file() {
+            return Err(refused("not a regular file"));
         }
         Ok(f)
     }
@@ -107,10 +99,6 @@ fn refused(why: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, why)
 }
 
-fn same(a: &Metadata, b: &Metadata) -> bool {
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
-}
-
 fn c_name(name: &OsStr) -> io::Result<CString> {
     CString::new(name.as_bytes()).map_err(|_nul| refused("a name with a NUL byte"))
 }
@@ -133,7 +121,7 @@ fn openat2(dir: BorrowedFd, rel: &Path, flags: libc::c_int) -> io::Result<OwnedF
     // no literal): all zero is a valid value, then set field by field
     let mut how: libc::open_how = unsafe { mem::zeroed() };
     how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
-    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
     // SAFETY: a valid fd, a NUL-terminated name and an open_how of the size
     // given, all alive for the call
     let fd = unsafe {
@@ -256,6 +244,8 @@ mod tests {
         ] {
             assert!(text(rel).is_err(), "{rel:?} was opened");
         }
+        let dev = Folder::open(Path::new("/dev")).unwrap();
+        assert!(dev.open_file(Path::new("null")).is_err(), "a device was read");
         fs::remove_dir_all(root).unwrap();
     }
 }

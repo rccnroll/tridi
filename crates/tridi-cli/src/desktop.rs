@@ -228,8 +228,8 @@ fn clear(folder: &Folder, name: &OsStr) -> bool {
 }
 
 /// The first `THUMB_HEAD` bytes of `name` in `folder`, if it's a regular
-/// file: not a link (root follows none of a user's), a device or a pipe,
-/// which are looked at and never opened (`Folder::open_file`).
+/// file: not a link (root follows none of a user's), a device or a pipe
+/// (`Folder::open_file`).
 fn head(folder: &Folder, name: &OsStr) -> Option<Vec<u8>> {
     let f = folder.open_file(Path::new(name)).ok()?;
     let mut b = Vec::new();
@@ -305,7 +305,6 @@ pub mod tests {
     use super::*;
     use std::{
         ffi::OsString,
-        fs::OpenOptions,
         iter::once,
         os::unix::fs::{PermissionsExt, symlink},
         process,
@@ -390,35 +389,6 @@ pub mod tests {
         assert!(clear(&folder, OsStr::new("secret.png")), "ours, cleared");
         assert!(other.join("secret.png").exists(), "the delete followed the link");
         assert!(!moved.join("secret.png").exists(), "the file checked is deleted");
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    // a pipe in a cache is looked at, never opened: the open alone would wake
-    // whoever waits to write to it
-    #[test]
-    fn clearing_never_opens_a_pipe() {
-        let dir = env::temp_dir().join(format!("tridi-thumbs-writer-{}", process::id()));
-        if dir.exists() {
-            fs::remove_dir_all(&dir).unwrap();
-        }
-        fs::create_dir_all(&dir).unwrap();
-        let pipe = dir.join("pipe.png");
-        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success(), "mkfifo");
-        // a writer waits in open() until the pipe has a reader
-        let (tx, rx) = mpsc::channel();
-        let p = pipe.clone();
-        let writer = thread::spawn(move || {
-            tx.send("ready").unwrap();
-            let _w = OpenOptions::new().write(true).open(&p).unwrap();
-            tx.send("woken").unwrap();
-        });
-        assert_eq!(rx.recv().unwrap(), "ready", "the writer started");
-        thread::sleep(Duration::from_millis(200));
-        assert_eq!(clear_thumbnails(&dir), 0, "nothing of ours");
-        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "the pipe was opened");
-        // let the writer go: a reader meets it in open()
-        let _r = fs::File::open(&pipe).unwrap();
-        writer.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -398,11 +398,11 @@ mod tests {
     use std::{
         env,
         ffi::{CString, OsStr},
-        fs::{self, File, OpenOptions},
+        fs::{self, File},
         io::Cursor,
         os::unix::{
             ffi::{OsStrExt, OsStringExt},
-            fs::{OpenOptionsExt, symlink},
+            fs::symlink,
         },
         path::PathBuf,
         process,
@@ -681,35 +681,6 @@ mod tests {
         let mut budget = Budget::new(25);
         let b = beside(&folder, Path::new("b"), &mut budget).unwrap();
         assert_eq!(b.capacity(), b.len(), "the buffer is the file's size");
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    // a pipe or a device named by a model is looked at, never opened: an
-    // open alone has effects (it wakes a pipe's writer, rewinds a tape)
-    #[test]
-    fn special_file_is_never_opened() {
-        let dir = folder("never");
-        write_bin_and_png(&dir);
-        let pipe = dir.join("pipe.bin");
-        let c = CString::new(pipe.clone().into_os_string().into_vec()).unwrap();
-        // SAFETY: a valid C string, alive for the call
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
-        // a writer waits in open() until the pipe has a reader
-        let (tx, rx) = mpsc::channel();
-        let p = pipe.clone();
-        let writer = thread::spawn(move || {
-            tx.send("ready").unwrap();
-            let _w = OpenOptions::new().write(true).open(&p).unwrap();
-            tx.send("woken").unwrap();
-        });
-        assert_eq!(rx.recv().unwrap(), "ready", "the writer started");
-        thread::sleep(Duration::from_millis(200));
-        fs::write(dir.join("m.gltf"), gltf("pipe.bin", "tex/a.png")).unwrap();
-        assert!(matches!(load_within(dir.join("m.gltf"), 5), Some(Err(_))), "the pipe was read");
-        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "the pipe was opened");
-        // let the writer go
-        let _r = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&pipe).unwrap();
-        writer.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 }
