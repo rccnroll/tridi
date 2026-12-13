@@ -120,6 +120,7 @@ mod tests {
         let opts = ReadOptions {
             points: Some(3),
             fields: false,
+            triangles: None,
         };
         let read = |file: &[u8], ext| parse_cloud_with_fields(file, ext, opts).unwrap().0;
         for (ext, file) in [

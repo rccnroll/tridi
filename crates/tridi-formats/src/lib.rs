@@ -25,6 +25,7 @@
 
 // ======================================== Sub-modules ======================================== {{{
 
+mod mesh;
 mod off;
 mod pcd;
 mod ply;
@@ -33,6 +34,12 @@ mod sample;
 mod test_support;
 mod text;
 
+// for tridi's own mesh readers; not part of the semver promise
+#[doc(hidden)]
+pub use mesh::{Obj, Stl, load_obj, load_stl};
+#[doc(hidden)]
+pub use sample::Triangles;
+
 // }}}
 
 // ========================================== Imports ========================================== {{{
@@ -40,7 +47,7 @@ mod text;
 use std::{
     borrow::Cow,
     fs::{File, OpenOptions},
-    io::{self, BufRead, BufReader, ErrorKind, Read},
+    io::{self, BufRead, BufReader, Cursor, ErrorKind, Read, Seek},
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
@@ -172,11 +179,17 @@ pub struct ReadOptions {
     /// for all. Enough to draw it small (a thumbnail), or to keep a huge
     /// scan in memory (the window). A file with fewer is read whole, as
     /// without a budget; a sample says so ([`Cloud::sampled_from`]), has no
-    /// [`Cloud::index`], and its order may not be the file's. A mesh (PLY
-    /// or OFF with faces) is always read whole: its faces need every vertex.
+    /// [`Cloud::index`], and its order may not be the file's. Not for a
+    /// mesh (PLY or OFF with faces): its faces need their vertices.
     pub points: Option<usize>,
     /// Whether to read the scalar fields ([`ScalarField`]).
     pub fields: bool,
+    /// Of a mesh, at most about this many triangles, spread over the whole
+    /// of it, and only the vertices they use; None for all. Read in two
+    /// passes, the faces then those vertices, in memory set by the budget,
+    /// not by the file. A sample says so ([`Cloud::sampled_from`]: the
+    /// file's vertices).
+    pub triangles: Option<usize>,
 }
 
 impl ReadOptions {
@@ -184,6 +197,7 @@ impl ReadOptions {
     pub const ALL: Self = Self {
         points: None,
         fields: true,
+        triangles: None,
     };
 }
 
@@ -225,21 +239,22 @@ pub fn parse_cloud(raw: &[u8], ext: &str) -> FormatResult<Cloud> {
 /// has one value per point kept, in the same order.
 pub fn parse_cloud_with_fields(raw: &[u8], ext: &str, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     let len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
-    read_cloud(&mut &*raw, len, ext, opts)
+    read_cloud(&mut Cursor::new(raw), len, ext, opts)
 }
+
+/// A stream a reader may go back in: a sampled mesh is read in two passes.
+pub(crate) trait Source: BufRead + Seek {}
+
+impl<T: BufRead + Seek> Source for T {}
 
 /// The cloud in the stream `r`, `len` bytes at most (the file's size, which
 /// bounds what a header may make us reserve).
-fn read_cloud(r: &mut dyn BufRead, len: u64, ext: &str, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
+fn read_cloud(r: &mut dyn Source, len: u64, ext: &str, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     let len = usize::try_from(len).unwrap_or(usize::MAX);
     let (mut c, mut fields) = match ext {
         "pcd" => pcd::read(r, len, opts).map_err(|e| e.of("PCD"))?,
         "ply" => ply::read(r, len, opts).map_err(|e| e.of("PLY"))?,
-        "off" => {
-            let mut raw = Vec::new();
-            r.read_to_end(&mut raw).map_err(FormatError::Io)?;
-            (off::read(&raw)?, vec![])
-        }
+        "off" => (off::read(r, len, opts).map_err(|e| e.of("OFF"))?, vec![]),
         "xyz" | "xyzrgb" | "pts" => (text::read(r, ext, opts.points).map_err(|e| e.of("text"))?, vec![]),
         _ => return Err(FormatError::Unsupported { ext: ext.to_owned() }),
     };
@@ -802,6 +817,7 @@ mod tests {
         let opts = ReadOptions {
             points: Some(budget),
             fields: false,
+            triangles: None,
         };
         for (i, (ext, file)) in numbered(n).into_iter().enumerate() {
             let (c, fields) = parse_cloud_with_fields(&file, ext, opts).unwrap();
@@ -836,6 +852,7 @@ mod tests {
         let opts = ReadOptions {
             points: Some(budget),
             fields: false,
+            triangles: None,
         };
         for rows in [20_000, 3_000] {
             let body = (0..rows).map(|i| [i.to_string(), " 0 1\n".to_owned()].concat()).collect::<String>();
@@ -860,6 +877,7 @@ mod tests {
         let opts = ReadOptions {
             points: Some(1000),
             fields: true,
+            triangles: None,
         };
         for (i, (ext, file)) in numbered(1000).into_iter().enumerate() {
             let budgeted = parse_cloud_with_fields(&file, ext, opts).unwrap();
@@ -912,10 +930,89 @@ mod tests {
         let opts = ReadOptions {
             points: Some(10),
             fields: true,
+            triangles: None,
         };
         let (c, _) = parse_cloud_with_fields(pcd.as_bytes(), "pcd", opts).unwrap();
         assert_eq!(c.sampled_from, None);
         assert_eq!([c.file_index(0), c.file_index(1), c.file_index(2)], [Some(0), Some(2), Some(3)]);
+    }
+
+    use std::fmt::Write as _;
+
+    /// Files of a mesh: extension and bytes.
+    type Files = Vec<(&'static str, Vec<u8>)>;
+
+    /// A `k` x `k` grid mesh, two triangles a cell, as ascii PLY, binary PLY
+    /// and OFF; and its triangles, as vertex numbers (vertex `i` is at
+    /// `i % k, i / k`).
+    #[expect(clippy::integer_division, reason = "a vertex's row in the grid")]
+    fn grid_mesh(k: u16) -> (Files, Vec<[u16; 3]>) {
+        let tris: Vec<[u16; 3]> = (0..k - 1)
+            .flat_map(|y| (0..k - 1).map(move |x| y * k + x))
+            .flat_map(|i| [[i, i + 1, i + k + 1], [i, i + k + 1, i + k]])
+            .collect();
+        let n = usize::from(k) * usize::from(k);
+        let head = |f: &str| {
+            format!(
+                "ply\nformat {f} 1.0\nelement vertex {n}\nproperty float x\nproperty float y\nproperty float z\nelement face {}\nproperty list uchar ushort vertex_indices\nend_header\n",
+                tris.len()
+            )
+        };
+        let (mut ascii, mut bin, mut off) = (
+            head("ascii"),
+            head("binary_little_endian").into_bytes(),
+            format!("OFF {n} {} 0\n", tris.len()),
+        );
+        for i in 0..k * k {
+            let v = [i % k, i / k, 0].map(f32::from);
+            writeln!(ascii, "{} {} 0", v[0], v[1]).unwrap();
+            writeln!(off, "{} {} 0 # vertex {i}", v[0], v[1]).unwrap();
+            bin.extend(v.iter().flat_map(|c| c.to_le_bytes()));
+        }
+        for t in &tris {
+            writeln!(ascii, "3 {} {} {}", t[0], t[1], t[2]).unwrap();
+            writeln!(off, "3 {} {} {}", t[0], t[1], t[2]).unwrap();
+            bin.push(3);
+            bin.extend(t.iter().flat_map(|i| i.to_le_bytes()));
+        }
+        (vec![("ply", ascii.into_bytes()), ("ply", bin), ("off", off.into_bytes())], tris)
+    }
+
+    // a thumbnail's read of a mesh: about the budget of its triangles, each
+    // one of the file's with its own vertices; under the budget, the whole
+    #[test]
+    fn a_mesh_over_its_budget_keeps_whole_triangles() {
+        let side = 40;
+        let (files, tris) = grid_mesh(side);
+        let budget = |t| ReadOptions {
+            points: Some(1),
+            fields: false,
+            triangles: Some(t),
+        };
+        for (i, (ext, file)) in files.iter().enumerate() {
+            let (cloud, _) = parse_cloud_with_fields(file, ext, budget(300)).unwrap();
+            let faces = cloud.faces.as_ref().unwrap();
+            assert_eq!(faces.len(), 300 * 3, "file {i}");
+            let kept = cloud.points.len();
+            assert!(kept < 900 && cloud.sampled_from == Some(1600), "file {i}: {kept} points");
+            let number = |v: u32| {
+                let [x, y, _] = cloud.points[usize::try_from(v).unwrap()];
+                #[expect(
+                    clippy::as_conversions,
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "small whole numbers"
+                )]
+                let n = (y as u16) * side + x as u16;
+                n
+            };
+            for t in faces.as_chunks::<3>().0 {
+                assert!(tris.contains(&t.map(number)), "file {i}: {t:?} is no triangle of the file");
+            }
+            // under the budget: what a whole read gives
+            let whole = parse_cloud_with_fields(file, ext, ReadOptions::ALL).unwrap().0;
+            assert_eq!(parse_cloud_with_fields(file, ext, budget(tris.len())).unwrap().0, whole, "file {i}");
+        }
     }
 }
 

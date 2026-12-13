@@ -3,11 +3,12 @@
 
 // ========================================== Imports ========================================== {{{
 
-use std::io::{self, BufRead, Read};
+use std::io::{self, Read, SeekFrom};
 
 use crate::{
-    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, color_byte, key, named_fields, narrow, read_header,
-    sample::{Reservoir, Sample, Slot},
+    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, Source, Triangles, color_byte, key, named_fields, narrow,
+    read_header,
+    sample::{Reservoir, Sample, Slot, wanted},
 };
 
 // }}}
@@ -15,8 +16,14 @@ use crate::{
 // ============================================ PLY ============================================ {{{
 
 /// The cloud in `r`, `len` bytes at most, read a vertex and a face at a
-/// time.
-pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), ReadError> {
+/// time. A mesh sampled for a thumbnail ([`ReadOptions::triangles`]) is
+/// read twice: the faces, the vertices skipped, then the vertices the kept
+/// faces use.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one reader, top to bottom: header, layout, then the passes, which share the closures over the kept columns"
+)]
+pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), ReadError> {
     if !r.fill_buf()?.starts_with(b"ply") {
         return Err("not a PLY file".into());
     }
@@ -59,14 +66,18 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
         _ => 0,
     };
     let list = face_list(&head, fel, m)?;
-    // a mesh keeps every vertex: its faces index them
+    // a cloud's budget is of points, a mesh's of triangles
     let budget = opts.points.filter(|_| list.is_none());
+    let sampled_mesh = list.is_some() && opts.triangles.is_some();
     let sample = Sample::new(n, budget);
+    let reservoir = Reservoir::new(budget);
     // uchar colors are 0..255, float ones 0..1
     let unit = |f: &Field, v: f64| color_byte(if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 });
 
-    // capped by the file's size, as in pcd.rs
-    let cap = sample.most(n.min(len));
+    // capped by the file's size, as in pcd.rs, and a sampled mesh's by its
+    // triangles: three vertices each at most
+    let triangles = opts.triangles.filter(|_| sampled_mesh);
+    let cap = sample.most(n.min(len)).min(triangles.map_or(usize::MAX, |t| t.saturating_mul(3)));
     let mut points = Vec::with_capacity(cap);
     let mut colors = rgb.map(|_| Vec::with_capacity(cap));
     // no capacity reserved: n comes from the header and a field costs a
@@ -82,37 +93,47 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
             slot.put(vals, narrow(v(f)));
         }
     };
-    let mut faces = list.as_ref().map(|_| Vec::with_capacity(m.min(len) * 3));
+    let mut tris = Triangles::new(triangles);
     let mut add_face = |idx: &[u32]| -> Result<(), ReadError> {
         if idx.iter().any(|&i| usize::try_from(i).map_or(true, |i| i >= n)) {
             return Err("PLY face index out of range".into());
         }
-        if let (Some(f), Some((&first, rest))) = (faces.as_mut(), idx.split_first()) {
-            // fan: polygons become triangles
-            for w in rest.windows(2) {
-                if let [a, b] = *w {
-                    f.extend([first, a, b]);
-                }
-            }
-        }
+        tris.polygon(idx, ());
         Ok(())
     };
-
-    let sampled_from = if ascii {
-        let mut lines = Lines::new(r, header_lines);
-        let reservoir = Reservoir::new(budget);
-        let rows = ascii_vertices(&mut lines, n, col, reservoir, &mut push)?;
-        if let Some(list) = &list {
-            ascii_faces(&mut lines, list, m, &mut add_face)?;
-        }
-        reservoir.of(rows)
-    } else {
-        binary_vertices(r, n, stride, big, sample, &mut push)?;
-        if let Some(list) = &list {
-            binary_faces(r, list, m, big, &mut add_face)?;
-        }
-        sample.of()
+    let body = Body {
+        ascii,
+        big,
+        n,
+        col,
+        stride,
+        header_lines,
     };
+    let start = r.stream_position()?;
+    // pass 1: a cloud's points (or its sample), a whole mesh's vertices, and
+    // the faces; a sampled mesh's vertices wait until its faces are chosen
+    let mut keep = |i: usize, kept: usize| {
+        if sampled_mesh {
+            None
+        } else if ascii {
+            reservoir.slot(i, kept)
+        } else {
+            sample.keeps(i).then_some(Slot::Push)
+        }
+    };
+    let add: &mut AddFace = &mut add_face;
+    let faces = list.as_ref().map(|list| (list, add));
+    let rows = body.read(r, &mut keep, &mut push, faces)?;
+    let mut sampled_from = if ascii { reservoir.of(rows) } else { sample.of() };
+    // pass 2: the vertices the kept faces use, every one if none was left out
+    let needed = tris.needed();
+    if sampled_mesh {
+        r.seek(SeekFrom::Start(start))?;
+        let mut wants = wanted(needed.as_deref());
+        body.read(r, &mut |i, _| wants(i).then_some(Slot::Push), &mut push, None)?;
+        sampled_from = needed.as_ref().map(|_| n);
+    }
+    let faces = list.map(|_| tris.into_faces(needed.as_deref()));
     let cloud = Cloud {
         points,
         colors,
@@ -176,6 +197,8 @@ fn scalar_columns(fields: &[Field]) -> Vec<&Field> {
 /// index list. The others (per-face colors, flags, `MeshLab`'s per-wedge
 /// texcoord list) are skipped.
 struct FaceList {
+    /// how many faces
+    m: usize,
     props: Vec<FaceProp>,
     index: usize,
 }
@@ -216,24 +239,70 @@ fn face_list(head: &[Vec<String>], fel: usize, m: usize) -> Result<Option<FaceLi
     else {
         return Err("PLY face element without an index list".into());
     };
-    Ok(Some(FaceList { props, index }))
+    Ok(Some(FaceList { m, props, index }))
 }
 
 /// What a vertex gives: where it goes among those kept, and the value of
 /// each of its fields.
 type Push<'a> = dyn FnMut(Slot, &dyn Fn(&Field) -> f64) + 'a;
 
-/// Up to `n` ascii vertex lines of `col` words from `lines`, those
-/// `reservoir` keeps given to `push`; how many lines there were. A
-/// reservoir, not a `Sample`: the lines may end before `n` does, and the
-/// file still be read.
-fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, reservoir: Reservoir, push: &mut Push) -> Result<usize, ReadError> {
+/// Where vertex `i` goes, `kept` being taken; None to skip it. Decided
+/// before the vertex is parsed.
+type Keep<'a> = dyn FnMut(usize, usize) -> Option<Slot> + 'a;
+
+/// What a face gives: its vertex indices.
+type AddFace<'a> = dyn FnMut(&[u32]) -> Result<(), ReadError> + 'a;
+
+/// How the body after the header is laid out: ascii or binary (`big`
+/// endian), `n` vertices of `col` words or `stride` bytes.
+struct Body {
+    ascii: bool,
+    big: bool,
+    n: usize,
+    col: usize,
+    stride: usize,
+    header_lines: usize,
+}
+
+impl Body {
+    /// Reads the vertices of `r`, from the body's start, those `keep` keeps
+    /// given to `push`, then the faces if `faces` is given; how many vertex
+    /// rows there were.
+    fn read(
+        &self,
+        r: &mut dyn Source,
+        keep: &mut Keep,
+        push: &mut Push,
+        faces: Option<(&FaceList, &mut AddFace)>,
+    ) -> Result<usize, ReadError> {
+        if self.ascii {
+            let mut lines = Lines::new(r, self.header_lines);
+            let rows = ascii_vertices(&mut lines, self.n, self.col, keep, push)?;
+            if let Some((list, add_face)) = faces {
+                ascii_faces(&mut lines, list, add_face)?;
+            }
+            Ok(rows)
+        } else {
+            binary_vertices(r, self.n, self.stride, self.big, keep, push)?;
+            if let Some((list, add_face)) = faces {
+                binary_faces(r, list, self.big, add_face)?;
+            }
+            Ok(self.n)
+        }
+    }
+}
+
+/// Up to `n` ascii vertex lines of `col` words from `lines`, those `keep`
+/// keeps given to `push`; how many lines there were. The lines may end
+/// before `n` does, and the file still be read: a cloud's sample is a
+/// reservoir, not a `Sample`.
+fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, keep: &mut Keep, push: &mut Push) -> Result<usize, ReadError> {
     let mut kept = 0;
     for i in 0..n {
         let Some(line) = lines.next_line()? else {
             return Ok(i);
         };
-        let Some(slot) = reservoir.slot(i, kept) else {
+        let Some(slot) = keep(i, kept) else {
             continue;
         };
         let t: Vec<f64> = line.split_whitespace().map(|s| s.parse().unwrap_or(f64::NAN)).collect();
@@ -248,33 +317,30 @@ fn ascii_vertices(lines: &mut Lines, n: usize, col: usize, reservoir: Reservoir,
     Ok(n)
 }
 
-/// `n` binary vertices of `stride` bytes from `r`, those `sample` keeps
+/// `n` binary vertices of `stride` bytes from `r`, those `keep` keeps
 /// given to `push`.
-fn binary_vertices(r: &mut dyn Read, n: usize, stride: usize, big: bool, sample: Sample, push: &mut Push) -> Result<(), ReadError> {
+fn binary_vertices(r: &mut dyn Read, n: usize, stride: usize, big: bool, keep: &mut Keep, push: &mut Push) -> Result<(), ReadError> {
     n.checked_mul(stride).ok_or("bad vertex count")?;
     let mut row = vec![0; stride];
+    let mut kept = 0;
     for i in 0..n {
         r.read_exact(&mut row)?;
-        if sample.keeps(i) {
-            push(Slot::Push, &|f: &Field| {
+        if let Some(slot) = keep(i, kept) {
+            push(slot, &|f: &Field| {
                 row.get(f.off..).and_then(|b| f.kind.read(b, big)).unwrap_or(f64::NAN)
             });
+            kept += usize::from(slot == Slot::Push);
         }
     }
     Ok(())
 }
 
-/// `m` ascii face lines from `lines`: the words of the properties before
+/// The ascii face lines from `lines`: the words of the properties before
 /// the index list skipped, a list's as many as its count says, then the
 /// index list read; the words after it are ignored.
-fn ascii_faces(
-    lines: &mut Lines,
-    list: &FaceList,
-    m: usize,
-    add_face: &mut dyn FnMut(&[u32]) -> Result<(), ReadError>,
-) -> Result<(), ReadError> {
+fn ascii_faces(lines: &mut Lines, list: &FaceList, add_face: &mut AddFace) -> Result<(), ReadError> {
     let mut idx = vec![];
-    for _ in 0..m {
+    for _ in 0..list.m {
         let Some(line) = lines.next_line()? else {
             break;
         };
@@ -300,15 +366,9 @@ fn ascii_faces(
     Ok(())
 }
 
-/// `m` binary faces from `r`: each property in turn, the index list
+/// The binary faces from `r`: each property in turn, the index list
 /// read, the others skipped by their size (a list's from its count).
-fn binary_faces(
-    r: &mut dyn Read,
-    list: &FaceList,
-    m: usize,
-    big: bool,
-    add_face: &mut dyn FnMut(&[u32]) -> Result<(), ReadError>,
-) -> Result<(), ReadError> {
+fn binary_faces(r: &mut dyn Read, list: &FaceList, big: bool, add_face: &mut AddFace) -> Result<(), ReadError> {
     let take = |r: &mut dyn Read, kind: Scalar| -> Result<u64, ReadError> {
         let mut b = [0; 8];
         let b = b.get_mut(..kind.size()).unwrap_or_default();
@@ -316,7 +376,7 @@ fn binary_faces(
         kind.read_int(b, big).ok_or_else(|| "bad PLY face index".into())
     };
     let mut idx = vec![];
-    for _ in 0..m {
+    for _ in 0..list.m {
         idx.clear();
         for (i, prop) in list.props.iter().enumerate() {
             match *prop {

@@ -95,26 +95,44 @@ impl Purpose {
         }
     }
 
-    /// What of a cloud is read. A thumbnail draws a sample: rendered against
-    /// the whole cloud of a 10M-point scan, 1M points looked the same at 256
-    /// pixels and 2M at 512: a million points per 256 pixels of side, started.
-    /// The window holds at most `VIEW_POINTS`, an even sample of a bigger scan.
+    /// What of a cloud or a PLY/OFF mesh is read. A thumbnail draws a
+    /// sample: rendered against the whole cloud of a 10M-point scan, 1M
+    /// points looked the same at 256 pixels and 2M at 512: a million points
+    /// per 256 pixels of side, started. A mesh's triangles likewise
+    /// (`triangles`). The window holds at most `VIEW_POINTS`, an even sample
+    /// of a bigger scan, and every triangle.
     fn read_options(self) -> ReadOptions {
         const POINTS_PER_256_PX: usize = 1_000_000;
         match self {
             Self::View => ReadOptions {
                 points: Some(VIEW_POINTS),
                 fields: true,
+                triangles: None,
             },
-            Self::Thumbnail { size } => ReadOptions {
-                points: Some(
-                    usize::try_from(size.div_ceil(256).max(1))
-                        .unwrap_or(1)
-                        .saturating_mul(POINTS_PER_256_PX),
-                ),
+            Self::Thumbnail { .. } => ReadOptions {
+                points: Some(self.per_256_px(POINTS_PER_256_PX)),
                 fields: false,
+                triangles: self.triangles(),
             },
         }
+    }
+
+    /// Of a mesh, how many triangles: all for the window; for a thumbnail,
+    /// as many as look the same as all of them at its size, as for points.
+    pub(crate) fn triangles(self) -> Option<usize> {
+        const TRIANGLES_PER_256_PX: usize = 1_000_000;
+        match self {
+            Self::View => None,
+            Self::Thumbnail { .. } => Some(self.per_256_px(TRIANGLES_PER_256_PX)),
+        }
+    }
+
+    /// `n` per 256 pixels of a thumbnail's side, started; `n` for the window.
+    fn per_256_px(self, n: usize) -> usize {
+        let Self::Thumbnail { size } = self else {
+            return n;
+        };
+        usize::try_from(size.div_ceil(256).max(1)).unwrap_or(1).saturating_mul(n)
     }
 }
 

@@ -116,6 +116,129 @@ impl Reservoir {
 
 // }}}
 
+// ========================================= Triangles ========================================= {{{
+
+/// The triangles of a mesh a thumbnail keeps: about `budget`, each with the
+/// same chance (a reservoir: polygons make an unknown number), as they
+/// stream by. Each is three vertex numbers and a tag `T` (a material, say;
+/// `()` costs nothing).
+///
+/// The vertices come after (or apart from) the faces that name them, and
+/// holding every vertex would grow with the file. So a read takes two
+/// passes: the faces, kept here, then the vertices `vertices` names, a
+/// handful per kept triangle. Its memory is the budget's, whatever the file.
+/// A triangle is not weighed by its size: a big one is left out as easily
+/// as a small one, which at a thumbnail's scale is a sub-pixel speck.
+// for tridi's own mesh readers; not part of the semver promise
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct Triangles<T = ()> {
+    reservoir: Reservoir,
+    seen: usize,
+    left_out: bool,
+    kept: Vec<([u32; 3], T)>,
+}
+
+impl<T: Copy> Triangles<T> {
+    /// Every triangle when `budget` is None.
+    #[must_use]
+    pub fn new(budget: Option<usize>) -> Self {
+        Self {
+            reservoir: Reservoir::new(budget),
+            seen: 0,
+            left_out: false,
+            kept: vec![],
+        }
+    }
+
+    /// Offers a polygon, fan-triangulated: `[a, b, c, d]` is `a b c`, `a c d`.
+    pub fn polygon(&mut self, idx: &[u32], tag: T) {
+        let Some((&first, rest)) = idx.split_first() else {
+            return;
+        };
+        for w in rest.windows(2) {
+            if let [b, c] = *w {
+                self.triangle([first, b, c], tag);
+            }
+        }
+    }
+
+    /// Offers one triangle.
+    pub fn triangle(&mut self, t: [u32; 3], tag: T) {
+        match self.reservoir.slot(self.seen, self.kept.len()) {
+            Some(slot) => {
+                self.left_out |= slot != Slot::Push;
+                slot.put(&mut self.kept, (t, tag));
+            }
+            None => self.left_out = true,
+        }
+        self.seen += 1;
+    }
+
+    /// Whether no triangle was offered.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.seen == 0
+    }
+
+    /// The triangles offered, kept or not, when some were left out: what a
+    /// sample says it was drawn from.
+    #[must_use]
+    pub fn sampled_from(&self) -> Option<usize> {
+        self.left_out.then_some(self.seen)
+    }
+
+    /// When some triangles were left out, the vertices the kept ones name,
+    /// each once, in file order: those the second pass reads. None when
+    /// every triangle was kept: then every vertex is.
+    #[must_use]
+    pub fn needed(&self) -> Option<Vec<u32>> {
+        if !self.left_out {
+            return None;
+        }
+        let mut v: Vec<u32> = self.kept.iter().flat_map(|(t, _)| *t).collect();
+        v.sort_unstable();
+        v.dedup();
+        Some(v)
+    }
+
+    /// The kept triangles with their tags, each vertex a position in
+    /// `needed` (what [`Self::needed`] gave), or in the file's vertices
+    /// when that is None. Renumbered in place.
+    #[must_use]
+    pub fn into_kept(mut self, needed: Option<&[u32]>) -> Vec<([u32; 3], T)> {
+        if let Some(v) = needed {
+            let at = |i: u32| v.binary_search(&i).ok().and_then(|k| u32::try_from(k).ok()).unwrap_or(0);
+            for (t, _) in &mut self.kept {
+                *t = t.map(at);
+            }
+        }
+        self.kept
+    }
+}
+
+impl Triangles {
+    /// [`Self::into_kept`] as a flat index list, three per triangle: no
+    /// copy, `([u32; 3], ())` is laid out as `[u32; 3]`.
+    #[must_use]
+    pub fn into_faces(self, needed: Option<&[u32]>) -> Vec<u32> {
+        let kept = self.into_kept(needed);
+        kept.into_iter().map(|(t, ())| t).collect::<Vec<_>>().into_flattened()
+    }
+}
+
+/// Whether vertex `i` is wanted, asked for `i` in increasing order: those in
+/// `needed` (sorted), or every one when it is None.
+pub(crate) fn wanted(needed: Option<&[u32]>) -> impl FnMut(usize) -> bool + '_ {
+    let mut next = needed.map(|v| v.iter().peekable());
+    move |i| match &mut next {
+        Some(v) => v.next_if(|&&k| usize::try_from(k) == Ok(i)).is_some(),
+        None => true,
+    }
+}
+
+// }}}
+
 // ========================================== Helpers ========================================== {{{
 
 /// `SplitMix64`'s output function (Steele, Lea, Flood 2014): a well-spread

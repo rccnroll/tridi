@@ -5,7 +5,9 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     io::Write,
     process,
     sync::atomic::{AtomicUsize, Ordering},
@@ -70,6 +72,7 @@ mod tests {
     const THUMBNAIL: ReadOptions = ReadOptions {
         points: Some(1000),
         fields: false,
+        triangles: Some(1000),
     };
 
     // a thumbnail of a 12-24 MB cloud holds its 1000 points, not the file; and a
@@ -103,17 +106,24 @@ mod tests {
         .into_bytes();
         ply.resize(ply.len() + n * 12, 1);
         let xyz = "1 2 3\n".repeat(n).into_bytes();
+        let off_cloud = format!("OFF\n{n} 0 0\n{}", "1 2 3\n".repeat(n)).into_bytes();
+        let (mesh_ply, mesh_off) = grid(700);
         for (name, file) in [
             ("binary.pcd", binary),
             ("compressed.pcd", compressed),
             ("binary.ply", ply),
             ("text.xyz", xyz),
+            ("cloud.off", off_cloud),
+            ("mesh.ply", mesh_ply),
+            ("mesh.off", mesh_off),
         ] {
             let path = dir.join(name);
             fs::write(&path, file).unwrap();
             let held = peak(|| {
                 let (c, _) = load_cloud_with_fields(&path, THUMBNAIL).unwrap();
-                assert!(c.points.len() < 1200, "{name}: {} points", c.points.len());
+                assert!(c.points.len() < 3600, "{name}: {} points", c.points.len());
+                let triangles = c.faces.map_or(0, |f| f.as_chunks::<3>().0.len());
+                assert!(triangles < 1200, "{name}: {triangles} triangles");
             });
             assert!(held < 1 << 20, "{name}: {held} bytes held at once");
         }
@@ -144,5 +154,33 @@ mod tests {
         });
         assert!(held < n * 16, "rgb.pcd: {held} bytes held at once for {n} points");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `k` x `k` grid of vertices, two triangles a cell, as a binary PLY
+    /// and an ascii OFF.
+    #[expect(clippy::integer_division, reason = "a vertex's row in the grid")]
+    fn grid(k: u32) -> (Vec<u8>, Vec<u8>) {
+        let tris: Vec<[u32; 3]> = (0..k - 1)
+            .flat_map(|y| (0..k - 1).map(move |x| y * k + x))
+            .flat_map(|i| [[i, i + 1, i + k + 1], [i, i + k + 1, i + k]])
+            .collect();
+        let vertices = || (0..k * k).map(|i| [i % k, i / k, 0].map(|c| f32::from(u16::try_from(c).unwrap())));
+        let mut ply = format!(
+            "ply\nformat binary_little_endian 1.0\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nelement face {}\nproperty list uchar int vertex_indices\nend_header\n",
+            k * k,
+            tris.len()
+        )
+        .into_bytes();
+        let mut off = format!("OFF\n{} {} 0\n", k * k, tris.len());
+        for v in vertices() {
+            ply.extend(v.iter().flat_map(|c| c.to_le_bytes()));
+            writeln!(off, "{} {} {}", v[0], v[1], v[2]).unwrap();
+        }
+        for t in &tris {
+            ply.push(3);
+            ply.extend(t.iter().flat_map(|i| i.to_le_bytes()));
+            writeln!(off, "3 {} {} {}", t[0], t[1], t[2]).unwrap();
+        }
+        (ply, off.into_bytes())
     }
 }
