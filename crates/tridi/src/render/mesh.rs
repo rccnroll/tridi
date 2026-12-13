@@ -4,8 +4,7 @@
 // ========================================== Imports ========================================== {{{
 
 use three_d::{
-    Blend, Camera, Context, CpuModel, Cull, HasContext, InnerSpace, Mat4, Model, PhysicalMaterial, RenderTarget, SquareMatrix, Srgba, Vec3,
-    WriteMask, context,
+    Blend, Camera, Context, CpuModel, Cull, HasContext, InnerSpace, Model, PhysicalMaterial, RenderTarget, Srgba, Vec3, WriteMask, context,
 };
 use three_d_asset::{Geometry as Shape, Indices};
 
@@ -15,9 +14,9 @@ use super::{RenderError, RenderResult, Shade, Style};
 
 // =========================================== Mesh ============================================ {{{
 
-/// A mesh on the GPU and each part's own albedo, which a tint replaces only
-/// while it's on, and own transformation, which the layer's is put before.
-type Piece = (Model<PhysicalMaterial>, Vec<(Srgba, Mat4)>);
+/// A mesh on the GPU and its parts' own albedo, which a tint replaces only
+/// while it's on.
+type Piece = (Model<PhysicalMaterial>, Vec<Srgba>);
 
 /// A file's meshes: one, or a STEP file's solids.
 pub(super) struct Mesh {
@@ -27,48 +26,35 @@ pub(super) struct Mesh {
     /// the pieces with a normal per face, made the first time S asks for
     /// them, then kept
     flat: Option<Vec<Piece>>,
-    /// where the layer places it: before each part's own transformation
-    transform: Mat4,
 }
 
 impl Mesh {
-    /// `m` on the GPU as the first piece, in place: each part at its own
-    /// transformation.
+    /// `m` on the GPU as the first piece.
     pub(super) fn new(ctx: &Context, m: CpuModel) -> RenderResult<Self> {
-        let transform = Mat4::identity();
-        let smooth = vec![upload(ctx, &m, transform)?];
+        let smooth = vec![upload(ctx, &m)?];
         Ok(Self {
             cpu: vec![m],
             smooth,
             flat: None,
-            transform,
         })
     }
 
     /// Adds a piece: a STEP file's solid, as it comes.
     pub(super) fn push(&mut self, ctx: &Context, m: CpuModel) -> RenderResult<()> {
-        let smooth = upload(ctx, &m, self.transform)?;
+        let smooth = upload(ctx, &m)?;
         // a flat copy already made gets the new piece too
         if let Some(flat) = &mut self.flat {
-            flat.push(upload(ctx, &flat_normals(&m), self.transform)?);
+            flat.push(upload(ctx, &flat_normals(&m))?);
         }
         self.smooth.push(smooth);
         self.cpu.push(m);
         Ok(())
     }
 
-    /// Places every piece by `transform`, before each part's own.
-    pub(super) fn set_transform(&mut self, transform: Mat4) {
-        self.transform = transform;
-        for piece in self.smooth.iter_mut().chain(self.flat.iter_mut().flatten()) {
-            place(piece, transform);
-        }
-    }
-
     /// Draws the pieces with `style`: tint, flat copy, back faces, wireframe.
     pub(super) fn draw(&mut self, ctx: &Context, target: &RenderTarget, cam: &Camera, lights: &[&dyn three_d::Light], style: Style) {
         if style.flat && self.flat.is_none() {
-            match self.cpu.iter().map(|m| upload(ctx, &flat_normals(m), self.transform)).collect() {
+            match self.cpu.iter().map(|m| upload(ctx, &flat_normals(m))).collect() {
                 Ok(flat) => self.flat = Some(flat),
                 Err(e) => warn!("no flat shading: {e}"),
             }
@@ -87,9 +73,9 @@ impl Mesh {
         } else {
             (WriteMask::COLOR, Blend::TRANSPARENCY)
         };
-        for (model, own) in pieces.iter_mut() {
-            for (part, (albedo, _)) in model.iter_mut().zip(own.iter()) {
-                part.material.albedo = tint.unwrap_or(*albedo);
+        for (model, albedo) in pieces.iter_mut() {
+            for (part, own) in model.iter_mut().zip(albedo.iter()) {
+                part.material.albedo = tint.unwrap_or(*own);
                 let see_through = part.material.is_transparent;
                 let states = &mut part.material.render_states;
                 states.cull = cull;
@@ -116,23 +102,11 @@ impl Mesh {
 
 // ========================================== Helpers ========================================== {{{
 
-/// `m` on the GPU, with its parts' own albedo and transformation, placed
-/// by `transform`.
-fn upload(ctx: &Context, m: &CpuModel, transform: Mat4) -> RenderResult<Piece> {
+/// `m` on the GPU, with its parts' own albedo.
+fn upload(ctx: &Context, m: &CpuModel) -> RenderResult<Piece> {
     let model = Model::<PhysicalMaterial>::new(ctx, m).map_err(RenderError::Mesh)?;
-    let own = model.iter().map(|part| (part.material.albedo, part.transformation())).collect();
-    let mut piece = (model, own);
-    place(&mut piece, transform);
-    Ok(piece)
-}
-
-/// Each part of `piece` at `transform` times its own transformation; at
-/// the identity, its own as it was read, no product taken.
-fn place((model, own): &mut Piece, transform: Mat4) {
-    let at_own = transform == Mat4::identity();
-    for (part, (_, own)) in model.iter_mut().zip(own.iter()) {
-        part.set_transformation(if at_own { *own } else { transform * own });
-    }
+    let albedo = model.iter().map(|part| part.material.albedo).collect();
+    Ok((model, albedo))
 }
 
 /// `model` with a normal per face: each triangle its own three vertices (their

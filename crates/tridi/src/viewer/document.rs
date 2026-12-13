@@ -3,7 +3,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{AxisAlignedBoundingBox, Mat4, SquareMatrix};
+use three_d::AxisAlignedBoundingBox;
 
 use super::load::State;
 use crate::{
@@ -33,8 +33,8 @@ pub(crate) struct Entry {
     pub(crate) in_scene: bool,
     /// drawn, or turned off with its legend row, its digit or A
     pub(crate) visible: bool,
-    /// its pieces' box as the scene places them, grown by each: what the
-    /// view frames, kept if it fails later
+    /// its pieces' box, grown by each: what the view frames, kept if it
+    /// fails later
     pub(crate) bounds: AxisAlignedBoundingBox,
     /// its points, if it's a cloud and shown: what Shift + click picks from
     pub(crate) cloud: Option<Cloud>,
@@ -44,8 +44,6 @@ pub(crate) struct Entry {
     /// its own settings: a display key with the mouse on its legend row
     /// sets them, a right click on the row clears them
     pub(crate) overrides: Overrides,
-    /// where it's placed in the scene: the identity for now
-    pub(crate) transform: Mat4,
 }
 
 /// The files of a window, in legend order, and the points picked on them.
@@ -81,17 +79,9 @@ impl Document {
             cloud: None,
             normals: (vec![], vec![]),
             overrides: Overrides::default(),
-            transform: Mat4::identity(),
         });
         self.next_id += 1;
         id
-    }
-
-    /// The file `id` taken out, if it's there; the others keep their ids, and so their tints.
-    #[cfg_attr(not(test), expect(dead_code, reason = "live updates call it"))]
-    pub(crate) fn remove(&mut self, id: FileId) -> Option<Entry> {
-        let at = self.position(id)?;
-        Some(self.entries.remove(at))
     }
 
     pub(crate) fn get(&self, id: FileId) -> Option<&Entry> {
@@ -102,11 +92,6 @@ impl Document {
         self.entries.iter_mut().find(|e| e.id == id)
     }
 
-    /// The file's place in the legend.
-    pub(crate) fn position(&self, id: FileId) -> Option<usize> {
-        self.entries.iter().position(|e| e.id == id)
-    }
-
     pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -115,17 +100,13 @@ impl Document {
         &mut self.entries
     }
 
-    /// The box of every file with a piece in, each where it's placed: a
-    /// hidden one too, and one that failed after some solids, so turning a
-    /// file off moves neither the framing nor the triad nor the grid.
+    /// The box of every file with a piece in: a hidden one too, and one
+    /// that failed after some solids, so turning a file off moves neither
+    /// the framing nor the triad nor the grid.
     pub(crate) fn bounds(&self) -> AxisAlignedBoundingBox {
         let mut bb = AxisAlignedBoundingBox::EMPTY;
         for e in &self.entries {
-            let mut b = e.bounds;
-            if e.transform != Mat4::identity() {
-                b.transform(e.transform);
-            }
-            bb.expand_with_aabb(b);
+            bb.expand_with_aabb(e.bounds);
         }
         bb
     }
@@ -222,32 +203,15 @@ mod tests {
     #[test]
     fn ids_are_never_reused() {
         let (mut d, ids) = doc(["a", "b", "c"]);
-        let [_, b, _] = ids;
-        assert!(d.remove(b).is_some(), "b was there");
         let new = d.add("d".to_owned(), "d".to_owned());
         assert!(!ids.contains(&new), "{new:?} in {ids:?}");
-        // a new file is placed nowhere special
-        assert_eq!(d.get(new).unwrap().transform, Mat4::identity());
     }
 
     #[test]
-    fn remove_keeps_the_others() {
+    fn tint_follows_the_id() {
         let (mut d, [a, b, c]) = doc(["a", "b", "c"]);
-        assert_eq!(d.remove(b).map(|e| e.name), Some("b".to_owned()));
-        assert_eq!(d.get(c).unwrap().name, "c");
-        assert_eq!((d.position(a), d.position(c), d.position(b)), (Some(0), Some(1), None));
-        assert!(d.remove(b).is_none(), "gone already");
-        let names: Vec<&str> = d.entries().iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["a", "c"]);
-    }
-
-    #[test]
-    fn tint_follows_the_id_not_the_place() {
-        let (mut d, [a, b, c]) = doc(["a", "b", "c"]);
-        assert_eq!((a.tint_index(), b.tint_index(), c.tint_index()), (0, 1, 2));
-        d.remove(b);
         let new = d.add("d".to_owned(), "d".to_owned());
-        assert_eq!((c.tint_index(), new.tint_index()), (2, 3));
+        assert_eq!((a.tint_index(), b.tint_index(), c.tint_index(), new.tint_index()), (0, 1, 2, 3));
     }
 }
 
