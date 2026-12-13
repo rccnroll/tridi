@@ -19,7 +19,6 @@ path = "src/main.rs"
 [dependencies]
 tridi = { workspace = true, features = ["step", "thumbnail"] }
 image.workspace = true
-libc.workspace = true
 clap.workspace = true
 clap_mangen.workspace = true
 clap_complete.workspace = true

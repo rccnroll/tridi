@@ -4,8 +4,9 @@
 
 // ========================================== Imports ========================================== {{{
 
-use gltf::{Gltf, buffer::Source as Buffer, image::Source as Image};
+use gltf::{Glb, Gltf, buffer::Source as Buffer, image::Source as Image};
 use std::{
+    borrow::Cow,
     collections::HashSet,
     fs::{self, Metadata},
     io::{self, ErrorKind, Read},
@@ -256,9 +257,19 @@ fn load_asset(path: &Path, ext: &str) -> LoadResult<CpuModel> {
 /// them: relative to `name`'s folder. Only what its readers use: glTF
 /// buffers and texture images, an OBJ's material library, a material's
 /// diffuse and bump maps; data URIs are inline.
+///
+/// NOTE: a copy of three-d-asset 0.10's own lists, in `io/gltf.rs`
+/// (`dependencies`: every `buffers[].uri`, every `textures[].source` image
+/// `uri`) and `io/obj.rs` (`dependencies_obj`: `mtllib`;
+/// `dependencies_mtl`: `map_Kd`, `map_bump`). When three-d-asset is
+/// upgraded, check those functions: a file kind they add is missing here
+/// until it's added, and the model fails with `NotLoaded`. The `gltf` and
+/// `wavefront_obj` versions in Cargo.toml follow three-d-asset's.
 fn references(name: &Path, bytes: &[u8]) -> Vec<PathBuf> {
     let uris: Vec<String> = match name.extension().and_then(|e| e.to_str()) {
-        Some("gltf" | "glb") => Gltf::from_slice(bytes).map_or_else(
+        // of a GLB, only its JSON chunk: `Gltf::from_slice` would copy the
+        // binary one, the whole model
+        Some("gltf" | "glb") => Gltf::from_slice(&Glb::from_slice(bytes).map_or(Cow::Borrowed(bytes), |g| g.json)).map_or_else(
             |_err| vec![],
             |g| {
                 let buffers = g.buffers().filter_map(|b| match b.source() {
@@ -302,7 +313,7 @@ fn references(name: &Path, bytes: &[u8]) -> Vec<PathBuf> {
 fn beside(folder: &Folder, rel: &Path, budget: &mut Budget) -> io::Result<Vec<u8>> {
     let f = folder.open_file(rel)?;
     let size = budget.charge(&f.metadata()?)?;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(usize::try_from(size).map_err(io::Error::other)?);
     // `take`: a file that grew since it was measured is read as measured
     f.take(size).read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -678,6 +689,10 @@ mod tests {
         assert_eq!(read("b").unwrap(), 10);
         assert!(read("d").is_err(), "10 bytes, over the 5 left");
         assert_eq!(read("e").unwrap(), 5, "what's left");
+        // read into a buffer of the file's size, not one doubled as it grew
+        let mut budget = Budget::new(10, 25);
+        let b = beside(&folder, Path::new("b"), &mut budget).unwrap();
+        assert_eq!(b.capacity(), b.len(), "the buffer is the file's size");
         fs::remove_dir_all(dir).unwrap();
     }
 

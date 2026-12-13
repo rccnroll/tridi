@@ -491,7 +491,7 @@ mod tests {
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("helper/main.cpp"))
             .arg(&stub)
             .status()
-            .unwrap();
+            .expect("c++ (or $CXX) is needed to build the STEP helper this test runs");
         assert!(built.success(), "building main.cpp");
         let out = Command::new(&exe).arg("any.step").output().unwrap();
         fs::remove_dir_all(dir).unwrap();

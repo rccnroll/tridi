@@ -15,13 +15,13 @@
 use eyre::{OptionExt, WrapErr};
 use std::{
     env,
-    fs::{self, OpenOptions},
+    ffi::OsStr,
+    fs,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
-use tridi::Theme;
+use tridi::{Folder, Theme};
 
 use crate::{dolphin, tell, yazi};
 
@@ -205,13 +205,15 @@ pub fn clear_thumbnails(dir: &Path) -> usize {
     let mut n = 0;
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        let Ok(rd) = fs::read_dir(&d) else { continue };
+        let (Ok(rd), Ok(folder)) = (fs::read_dir(&d), Folder::open(&d)) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 dirs.push(p);
             } else if p.extension().is_some_and(|x| x == "png")
-                && head(&p).and_then(|b| thumb_uri(&b)).is_some_and(|u| ours(&u))
+                && head(&folder, &e.file_name()).and_then(|b| thumb_uri(&b)).is_some_and(|u| ours(&u))
                 && fs::remove_file(&p).is_ok()
             {
                 n += 1;
@@ -221,18 +223,11 @@ pub fn clear_thumbnails(dir: &Path) -> usize {
     n
 }
 
-/// The first `THUMB_HEAD` bytes of `p`, if it's a regular file: not a link
-/// (root follows none of a user's), a device or a pipe (opened without
-/// blocking, then asked what it is).
-fn head(p: &Path) -> Option<Vec<u8>> {
-    let f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(p)
-        .ok()?;
-    if !f.metadata().ok()?.is_file() {
-        return None;
-    }
+/// The first `THUMB_HEAD` bytes of `name` in `folder`, if it's a regular
+/// file: not a link (root follows none of a user's), a device or a pipe,
+/// which are looked at and never opened (`Folder::open_file`).
+fn head(folder: &Folder, name: &OsStr) -> Option<Vec<u8>> {
+    let f = folder.open_file(Path::new(name)).ok()?;
     let mut b = Vec::new();
     f.take(THUMB_HEAD).read_to_end(&mut b).ok()?;
     Some(b)
@@ -306,6 +301,7 @@ pub mod tests {
     use super::*;
     use std::{
         ffi::OsString,
+        fs::OpenOptions,
         iter::once,
         os::unix::fs::{PermissionsExt, symlink},
         process,
@@ -367,6 +363,35 @@ pub mod tests {
         let n = rx.recv_timeout(Duration::from_secs(5));
         assert_eq!(n, Ok(1), "only the regular file is cleared, without blocking");
         assert!(dir.join("normal/link.png").is_symlink(), "the link stays");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // a pipe in a cache is looked at, never opened: the open alone would wake
+    // whoever waits to write to it
+    #[test]
+    fn clearing_never_opens_a_pipe() {
+        let dir = env::temp_dir().join(format!("tridi-thumbs-writer-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(&dir).unwrap();
+        let pipe = dir.join("pipe.png");
+        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success(), "mkfifo");
+        // a writer waits in open() until the pipe has a reader
+        let (tx, rx) = mpsc::channel();
+        let p = pipe.clone();
+        let writer = thread::spawn(move || {
+            tx.send("ready").unwrap();
+            let _w = OpenOptions::new().write(true).open(&p).unwrap();
+            tx.send("woken").unwrap();
+        });
+        assert_eq!(rx.recv().unwrap(), "ready", "the writer started");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(clear_thumbnails(&dir), 0, "nothing of ours");
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "the pipe was opened");
+        // let the writer go: a reader meets it in open()
+        let _r = fs::File::open(&pipe).unwrap();
+        writer.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
