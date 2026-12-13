@@ -192,15 +192,11 @@ impl Viewer {
         };
         // as a file's: a byte a channel
         let colors = colors.map(|c| c.into_iter().map(|c| c.map(color_byte)).collect());
+        let mut cloud = Cloud::default();
+        (cloud.points, cloud.colors, cloud.index) = (points, colors, index);
         self.sources.push(Source::Cloud {
             name: name.to_owned(),
-            cloud: Cloud {
-                points,
-                colors,
-                faces: None,
-                index,
-                sampled_from: None,
-            },
+            cloud,
         });
         self
     }

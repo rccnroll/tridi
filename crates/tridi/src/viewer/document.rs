@@ -262,7 +262,7 @@ fn done_line(e: &Entry, skipped: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DARK, LIGHT, display::Caps};
+    use crate::{DARK, LIGHT, display::Caps, test_support::cloud};
     use three_d::{AxisAlignedBoundingBox, Vec3, vec3};
 
     /// A document of files named as given, in that order.
@@ -311,13 +311,9 @@ mod tests {
         let (mut d, [big]) = doc(["s.pcd"]);
         let entry = d.get_mut(big).unwrap();
         entry.state = shown(ColorMode::Rgb, 40_000_000, "points", [1.0; 3], [0.5; 3]);
-        entry.cloud = Some(Cloud {
-            points: vec![],
-            colors: None,
-            faces: None,
-            index: None,
-            sampled_from: Some(120_000_000),
-        });
+        let mut sample = Cloud::default();
+        sample.sampled_from = Some(120_000_000);
+        entry.cloud = Some(sample);
         assert_eq!(
             done_line(d.get(big).unwrap(), 0).as_deref(),
             Some("s.pcd: showing 40000000 of 120000000 points, extent [1.000, 1.000, 1.000]")
@@ -344,13 +340,7 @@ mod tests {
             unit: "points",
             bb,
             bounds: bb,
-            cloud: Some(Cloud {
-                points: vec![[0.0; 3], max],
-                colors: None,
-                faces: None,
-                index: None,
-                sampled_from: None,
-            }),
+            cloud: Some(cloud(vec![[0.0; 3], max])),
             vertices: vec![max],
             normals: vec![[0.0, 0.0, 1.0]],
         }

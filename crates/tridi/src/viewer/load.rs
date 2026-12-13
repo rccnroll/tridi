@@ -424,16 +424,9 @@ mod tests {
         );
         let (_, fields) = tridi_formats::parse_cloud_with_fields(pcd.as_bytes(), "pcd", tridi_formats::ReadOptions::ALL).unwrap();
         let points = vec![[0.0; 3], [1.0; 3]];
-        Item::Cloud(
-            Cloud {
-                points,
-                colors,
-                faces: None,
-                index: None,
-                sampled_from: None,
-            },
-            fields,
-        )
+        let mut cloud = Cloud::default();
+        (cloud.points, cloud.colors) = (points, colors);
+        Item::Cloud(cloud, fields)
     }
 
     // a stretched mesh's normals stay across its faces: a slope 1 in x

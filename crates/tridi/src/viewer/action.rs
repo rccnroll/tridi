@@ -662,7 +662,7 @@ pub(crate) fn reset(doc: &mut Document, id: FileId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cloud, DARK, LIGHT, Shade, display::POINT_STEP};
+    use crate::{DARK, LIGHT, Shade, display::POINT_STEP, test_support::cloud};
     use std::iter;
     use three_d::{AxisAlignedBoundingBox, InnerSpace, Viewport, vec3};
 
@@ -1041,13 +1041,7 @@ mod tests {
         let bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
         for ((f, name), points) in doc.entries_mut().iter_mut().zip(names).zip(clouds) {
             (f.name, f.given, f.bounds) = ((*name).to_owned(), (*name).to_owned(), bb);
-            f.cloud = points.map(|points| Cloud {
-                points,
-                colors: None,
-                faces: None,
-                index: None,
-                sampled_from: None,
-            });
+            f.cloud = points.map(cloud);
         }
         let mut view = ViewState::new(Vec3::unit_z());
         view.set_window(Viewport::new_at_origo(1600, 1200), 2.0, (800.0, 600.0));

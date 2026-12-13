@@ -122,8 +122,11 @@ impl From<&str> for ReadError {
 
 // =========================================== Cloud =========================================== {{{
 
-/// A cloud read from a file, before any coloring.
-#[derive(Debug, Clone, PartialEq)]
+/// A cloud read from a file, before any coloring. Fields may be added in a
+/// minor release: outside this crate, start from [`Cloud::default`] (no
+/// points) and set the fields.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Cloud {
     pub points: Vec<[f32; 3]>,
     /// sRGB red, green and blue bytes, one per point, only if the file
