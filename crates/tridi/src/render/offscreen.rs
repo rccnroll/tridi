@@ -4,14 +4,17 @@
 
 use three_d::{ClearState, Context, DepthTexture2D, Interpolation, RenderTarget, Texture2D, Viewport, Wrapping};
 
-use crate::render::{Scene, Style, framing::iso, px_f32};
+use crate::{
+    FileId,
+    render::{Scene, Style, framing::iso, px_f32},
+};
 
 // }}}
 
 // ========================================= Offscreen ========================================= {{{
 
-/// Renders `scene` to a size×size RGBA image, top row first, layer i with
-/// `styles[i]` but for the point size, which is the thumbnail's. On `bg`,
+/// Renders `scene` to a size×size RGBA image, top row first, the layer of
+/// `FileId(i)` with `styles[i]` but for the point size, which is the thumbnail's. On `bg`,
 /// opaque; without one, alpha 0 where nothing is drawn, straight alpha as
 /// PNG wants. Drawn at twice the size and averaged down 2×2: anti-aliasing
 /// for points too, which MSAA doesn't smooth.
@@ -36,7 +39,11 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: Option<[f32; 3]>, 
     // between points, and eye-dome lighting outlines each one
     let psize = (px_f32(big) / 128.0).max(2.0);
     let solid = bg.is_none();
-    let styles: Vec<Option<Style>> = styles.iter().map(|s| Some(Style { size: psize, solid, ..*s })).collect();
+    let styles: Vec<(FileId, Style)> = (0..)
+        .map(FileId)
+        .zip(styles)
+        .map(|(id, s)| (id, Style { size: psize, solid, ..*s }))
+        .collect();
     scene.render(&target, &cam, &styles);
     // three-d's read_color already returns the top row first: no flip
     let mut pixels = target.read_color::<[u8; 4]>();
@@ -305,7 +312,7 @@ mod tests {
         let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
         let [r, g, b] = bg;
         target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
-        let styles: Vec<Option<Style>> = styles.iter().copied().map(Some).collect();
+        let styles: Vec<(crate::FileId, Style)> = (0..).map(crate::FileId).zip(styles.iter().copied()).collect();
         scene.render(&target, cam, &styles);
         target.read_color::<[u8; 4]>().into_iter().flatten().collect()
     }

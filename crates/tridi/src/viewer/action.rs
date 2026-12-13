@@ -280,7 +280,7 @@ pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
 /// Whether the scene has anything in: the window opens with the first
 /// piece, so before it there's nothing to frame, move or pick.
 fn in_scene(doc: &Document) -> bool {
-    doc.entries().iter().any(|f| f.layer.is_some())
+    doc.entries().iter().any(|f| f.in_scene)
 }
 
 /// Frames the scene from the view `v`, ortho and field of view as they
@@ -532,30 +532,23 @@ pub(crate) fn base_style(all: &Display, dpr: f32) -> Style {
     }
 }
 
-/// Each of the scene's layers' style, None for one not drawn: a visible
-/// file's own once shown, `base` while it isn't (a STEP file that failed
-/// after some solids were in); a hidden file's None. `files` is each
-/// file's layer, whether it's visible, and its style if shown.
-pub(crate) fn layer_styles(base: Style, files: impl Iterator<Item = (Option<usize>, bool, Option<Style>)>) -> Vec<Option<Style>> {
-    let mut styles = vec![];
-    for (layer, visible, own) in files {
-        let Some(layer) = layer else { continue };
-        if styles.len() <= layer {
-            styles.resize(layer + 1, None);
-        }
-        if let Some(slot) = styles.get_mut(layer) {
-            *slot = visible.then(|| own.unwrap_or(base));
-        }
-    }
-    styles
+/// The style of each layer drawn, by its file's id: a visible file's own
+/// once shown, `base` while it isn't (a STEP file that failed after some
+/// solids were in); a hidden file, or one with no layer, isn't listed.
+/// `files` is each file and its style if shown.
+pub(crate) fn layer_styles<'a>(base: Style, files: impl Iterator<Item = (&'a Entry, Option<Style>)>) -> Vec<(FileId, Style)> {
+    files
+        .filter(|(f, _)| f.in_scene && f.visible)
+        .map(|(f, own)| (f.id, own.unwrap_or(base)))
+        .collect()
 }
 
 /// A: the shown files to turn off or on, in legend order: all off while
-/// any file drawn is on, else all on. A file is drawn once it has a layer,
+/// any file drawn is on, else all on. A file is drawn once it's in the scene,
 /// so one that failed after some solids counts, and one loading or failed
 /// with nothing in doesn't.
 pub(crate) fn flip_all(files: &[Entry]) -> Vec<FileId> {
-    let on = !files.iter().any(|f| f.layer.is_some() && f.visible);
+    let on = !files.iter().any(|f| f.in_scene && f.visible);
     (files.iter())
         .filter(|f| matches!(f.state, State::Shown { .. }) && f.visible != on)
         .map(|f| f.id)
@@ -693,15 +686,15 @@ mod tests {
         }
     }
 
-    /// A document of files shown with these caps, each on its own layer
-    /// and with its slot's tint.
+    /// A document of files shown with these caps, each in the scene and
+    /// with its slot's tint.
     fn shown(caps: Vec<Caps>) -> (Document, Vec<FileId>) {
         let mut doc = Document::new();
         let ids = (caps.into_iter().enumerate())
             .map(|(i, caps)| {
                 let id = doc.add(format!("f{i}"), format!("f{i}"));
                 let e = doc.get_mut(id).unwrap();
-                e.layer = Some(i);
+                e.in_scene = true;
                 e.state = State::Shown {
                     caps,
                     tint: LIGHT.tint(i),
@@ -978,14 +971,17 @@ mod tests {
             shade: Shade::Tint,
             ..Style::default()
         };
-        let styles = layer_styles(
-            base_style(&all, 2.0),
-            [(None, true, None), (Some(1), true, Some(own)), (Some(0), true, None)].into_iter(),
-        );
+        // one loading with nothing in, one shown, one failed after some solids
+        let (mut doc, ids) = shown(vec![tinted(&[]), tinted(&[]), tinted(&[])]);
+        let loading = doc.get_mut(ids[0]).unwrap();
+        (loading.in_scene, loading.state) = (false, State::Loading);
+        doc.get_mut(ids[2]).unwrap().state = State::Failed;
+        let styles = layer_styles(base_style(&all, 2.0), doc.entries().iter().zip([None, Some(own), None]));
         assert_eq!(styles.len(), 2);
-        let base = styles[0].unwrap();
+        assert_eq!(styles[0], (ids[1], own));
+        let (failed, base) = styles[1];
+        assert_eq!(failed, ids[2]);
         assert_eq!((base.wire, base.size, base.shade), (true, 2.0 * point_size(1), Shade::Rgb));
-        assert_eq!(styles[1], Some(own));
     }
 
     // a hidden file's layer: no style, not drawn
@@ -995,11 +991,10 @@ mod tests {
         doc.get_mut(ids[1]).unwrap().visible = false;
         let all = Display::default();
         let per_file = file_styles(&all, doc.entries(), &LIGHT, 1.0);
-        let files = doc.entries().iter().zip(per_file).map(|(f, s)| (f.layer, f.visible, s));
+        let files = doc.entries().iter().zip(per_file);
         let styles = layer_styles(base_style(&all, 1.0), files);
-        assert_eq!(styles.len(), 2);
-        assert!(styles[0].is_some(), "the visible one is drawn");
-        assert_eq!(styles[1], None);
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].0, ids[0], "the visible one is drawn, the hidden one not listed");
     }
 
     // a STEP file that failed after some solids: in the bounds, drawn in
@@ -1015,15 +1010,15 @@ mod tests {
         assert_eq!((bb.min(), bb.max()), (vec3(0.0, 0.0, 0.0), vec3(3.0, 3.0, 3.0)));
         let all = Display::default();
         let per_file = file_styles(&all, doc.entries(), &LIGHT, 1.0);
-        let files = doc.entries().iter().zip(per_file).map(|(f, s)| (f.layer, f.visible, s));
-        assert_eq!(layer_styles(base_style(&all, 1.0), files)[1], Some(base_style(&all, 1.0)));
+        let files = doc.entries().iter().zip(per_file);
+        assert_eq!(layer_styles(base_style(&all, 1.0), files)[1], (ids[1], base_style(&all, 1.0)));
         // the shown file off, the failed one's solids still on: A turns
         // the rest off, which they are, so nothing flips
         doc.get_mut(ids[0]).unwrap().visible = false;
         assert_eq!(flip_all(doc.entries()), []);
     }
 
-    // a file loading or failed with nothing in has no layer: it isn't on
+    // a file loading or failed with nothing in isn't in the scene: it isn't on
     // for A, which turns the hidden ones back on
     #[test]
     fn files_without_a_layer_are_not_on() {
@@ -1032,7 +1027,7 @@ mod tests {
         let loading = doc.add("loading".to_owned(), "loading".to_owned());
         let failed = doc.add("failed".to_owned(), "failed".to_owned());
         doc.get_mut(failed).unwrap().state = State::Failed;
-        assert!(doc.get(loading).is_some_and(|f| f.visible && f.layer.is_none()));
+        assert!(doc.get(loading).is_some_and(|f| f.visible && !f.in_scene));
         assert_eq!(flip_all(doc.entries()), [ids[0]]);
         // all on: A turns the shown one off
         doc.get_mut(ids[0]).unwrap().visible = true;

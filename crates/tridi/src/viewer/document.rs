@@ -28,9 +28,9 @@ pub(crate) struct Entry {
     /// the path as given, or a cloud's name: what the pick lines name
     pub(crate) given: String,
     pub(crate) state: State,
-    /// its layer in the GPU scene, from its first piece on: kept if it
-    /// fails later, its solids still drawn
-    pub(crate) layer: Option<usize>,
+    /// it has a layer in the GPU scene, under its id, from its first piece
+    /// on: kept if it fails later, its solids still drawn
+    pub(crate) in_scene: bool,
     /// drawn, or turned off with its legend row, its digit or A
     pub(crate) visible: bool,
     /// its pieces' box as the scene places them, grown by each: what the
@@ -81,7 +81,7 @@ impl Document {
             name,
             given,
             state: State::Loading,
-            layer: None,
+            in_scene: false,
             visible: true,
             bounds: AxisAlignedBoundingBox::EMPTY,
             cloud: None,

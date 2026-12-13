@@ -589,7 +589,7 @@ mod tests {
             set_ortho(&mut cam, ortho, FOV);
             let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
             target.clear(ClearState::color_and_depth(0.0, 0.0, 0.0, 1.0, 1.0));
-            scene.render(&target, &cam, &[Some(style)]);
+            scene.render(&target, &cam, &[(crate::FileId(0), style)]);
             let (px, d) = depth_at(&target, vp, (128.0, 128.0)).expect("no point around the center");
             let p = unproject(&cam, px, d).unwrap();
             assert!(p.z.abs() < 0.02 && p.x.abs() < 0.08 && p.y.abs() < 0.08, "ortho {ortho}: {p:?}");

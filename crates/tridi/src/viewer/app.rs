@@ -238,16 +238,12 @@ impl App {
             e.normals.1.extend(r.normals);
             e.bounds.expand_with_aabb(r.bounds);
         }
-        let to = self.model.doc.get(id).and_then(|e| e.layer);
-        let layer = match self.show(event_loop, to, r.input) {
-            Ok(layer) => layer,
-            Err(e) => {
-                self.err = Some(e);
-                return event_loop.exit();
-            }
-        };
+        if let Err(e) = self.show(event_loop, id, r.input) {
+            self.err = Some(e);
+            return event_loop.exit();
+        }
         if let Some(f) = self.model.doc.get_mut(id) {
-            f.layer = Some(layer);
+            f.in_scene = true;
             if let State::Shown { count, bb, .. } = &mut f.state {
                 *count += r.count;
                 bb.expand_with_aabb(r.bb);
@@ -297,20 +293,13 @@ impl App {
         self.request_redraw();
     }
 
-    /// Puts a piece in the scene, in layer `to` if its file has one already
-    /// (a STEP file's next solid), the window opened with the first; the
-    /// scene's bounds and, unless the user moved it, the view follow the
-    /// document's, the piece's already in. Returns the layer.
-    fn show(&mut self, event_loop: &ActiveEventLoop, to: Option<usize>, input: Input) -> ViewResult<usize> {
-        let layer = if let Some(gl) = self.gl.as_mut() {
-            match (to, input) {
-                (Some(layer), Input::Mesh(m)) => {
-                    gl.scene.add_to(layer, m)?;
-                    layer
-                }
-                // only meshes come in pieces
-                (_, input) => gl.scene.add(input)?,
-            }
+    /// Puts a piece of the file `id` in the scene, in its layer if it has
+    /// one already (a STEP file's next solid), the window opened with the
+    /// first; the scene's bounds and, unless the user moved it, the view
+    /// follow the document's, the piece's already in.
+    fn show(&mut self, event_loop: &ActiveEventLoop, id: FileId, input: Input) -> ViewResult<()> {
+        if let Some(gl) = self.gl.as_mut() {
+            gl.scene.add(id, input)?;
         } else {
             let gl = Gl::open(
                 event_loop,
@@ -318,13 +307,12 @@ impl App {
                 &self.app_id,
                 self.model.theme,
                 self.model.view.up,
-                input,
+                (id, input),
             )?;
             fit_window(&mut self.model.view, &gl.window);
             self.drawn = Drawn::opened(self.model.theme);
             self.gl = Some(gl);
-            0
-        };
+        }
         let bounds = self.model.doc.bounds();
         if let Some(gl) = self.gl.as_mut() {
             gl.scene.set_bounds(bounds);
@@ -332,7 +320,7 @@ impl App {
         if !self.model.view.moved {
             self.model.view.frame(&bounds);
         }
-        Ok(layer)
+        Ok(())
     }
 
     /// Does what `a` says on the model, then what it leaves to the window
@@ -475,11 +463,11 @@ impl App {
         view
     }
 
-    /// Each layer's style this frame, None for one not drawn, sizes in
+    /// The style of each layer drawn this frame, by its file's id, sizes in
     /// physical pixels at `dpr`.
-    fn styles(&self, dpr: f32) -> Vec<Option<Style>> {
+    fn styles(&self, dpr: f32) -> Vec<(FileId, Style)> {
         let per_file = file_styles(&self.model.view.display, self.model.doc.entries(), self.model.theme, dpr);
-        let files = (self.model.doc.entries().iter().zip(per_file)).map(|(f, s)| (f.layer, f.visible, s));
+        let files = self.model.doc.entries().iter().zip(per_file);
         layer_styles(base_style(&self.model.view.display, dpr), files)
     }
 
@@ -581,9 +569,9 @@ impl App {
         let files: Vec<FileNormals> = (normals_on.iter())
             .filter_map(|&i| Some(file_normals(i, self.model.doc.entries().get(i)?)))
             .collect();
-        // each file's switch, once it has a layer: one turned on or off,
+        // each file's switch, once it's in the scene: one turned on or off,
         // or a new one, changes what covers the points
-        let visible: Vec<Option<bool>> = self.model.doc.entries().iter().map(|f| f.layer.map(|_| f.visible)).collect();
+        let visible: Vec<Option<bool>> = self.model.doc.entries().iter().map(|f| f.in_scene.then_some(f.visible)).collect();
         let normal_lines = normal_lines(&mut self.normal_lines, &files, &self.model.view, &visible, &screen);
         if !files.is_empty() && !self.normal_lines.complete() {
             gl.window.request_redraw();

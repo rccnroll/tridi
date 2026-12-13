@@ -5,8 +5,8 @@
 
 use std::{cell::RefCell, convert::Infallible};
 use three_d::{
-    Camera, ClearState, Context, DepthTest, DepthTexture2D, HasContext, Interpolation, Program, RenderStates, RenderTarget, Texture2D,
-    Vec2, Vec3, VertexBuffer, Viewport, Wrapping, context, vec2,
+    Camera, ClearState, Context, DepthTest, DepthTexture2D, HasContext, Interpolation, Mat4, Program, RenderStates, RenderTarget,
+    SquareMatrix, Texture2D, Vec2, Vec3, VertexBuffer, Viewport, Wrapping, context, vec2,
 };
 use three_d_asset::ProjectionType;
 
@@ -164,9 +164,10 @@ impl Edl {
         })
     }
 
-    /// The `clouds` into their own color and depth textures through `prog`
-    /// (the point shader, its ramp and scale the theme's), then onto `target`
-    /// with eye-dome lighting.
+    /// The `clouds`, each with its style and where its layer places it,
+    /// into their own color and depth textures through `prog` (the point
+    /// shader, its ramp and scale the theme's), then onto `target` with
+    /// eye-dome lighting.
     pub(super) fn render<'a>(
         &self,
         prog: &Program,
@@ -174,7 +175,7 @@ impl Edl {
         scale: &[Vec3; 5],
         target: &RenderTarget,
         cam: &Camera,
-        clouds: impl Iterator<Item = (&'a Points, Style)>,
+        clouds: impl Iterator<Item = (&'a Points, Style, Mat4)>,
     ) {
         let (ctx, vp) = (&self.ctx, cam.viewport());
         let mut cache = self.targets.borrow_mut();
@@ -201,12 +202,16 @@ impl Edl {
         let Ok(_) = RenderTarget::new(color.as_color_target(None), depth.as_depth_target())
             .clear(ClearState::color_and_depth(0.0, 0.0, 0.0, 0.0, 1.0))
             .write::<Infallible>(|| {
-                prog.use_uniform("mvp", own.projection() * own.view());
+                let view = own.projection() * own.view();
                 let [ramp_a, ramp_b] = ramp;
                 prog.use_uniform("rampA", ramp_a);
                 prog.use_uniform("rampB", ramp_b);
                 prog.use_uniform_array("scale", scale);
-                for (points, style) in clouds {
+                for (points, style, transform) in clouds {
+                    // at the identity the view's own matrix, no product
+                    // taken: a cloud in place draws to the same bit
+                    let mvp = if transform == Mat4::identity() { view } else { view * transform };
+                    prog.use_uniform("mvp", mvp);
                     points.draw(prog, ctx, own.viewport(), style);
                 }
                 Ok(())
