@@ -1,13 +1,14 @@
 //! The files a window shows, in legend order, each by an id that stays its
-//! own however the others come and go, and the points picked on them.
+//! own however the others come and go, the points picked on them, and what
+//! a loader's piece or end does to them.
 
 // ========================================== Imports ========================================== {{{
 
 use three_d::AxisAlignedBoundingBox;
 
-use super::load::State;
+use super::load::{Ready, State};
 use crate::{
-    Cloud, FileId,
+    Cloud, FileId, Input, LoadError, LoadResult, Theme,
     display::{ColorMode, Overrides},
     pick::Pick,
 };
@@ -53,6 +54,16 @@ pub(crate) struct Document {
     pub(crate) picks: Vec<Pick>,
     /// the next file's id: one more than the last, never one taken out
     next_id: u32,
+    /// files not read yet
+    pending: usize,
+}
+
+/// What a file all in leaves to say.
+pub(crate) enum Finished {
+    /// its line on stdout
+    Shown(String),
+    /// its name and why it failed
+    Failed(String, LoadError),
 }
 
 impl Document {
@@ -62,6 +73,7 @@ impl Document {
             entries: vec![],
             picks: vec![],
             next_id: 0,
+            pending: 0,
         }
     }
 
@@ -81,7 +93,63 @@ impl Document {
             overrides: Overrides::default(),
         });
         self.next_id += 1;
+        self.pending += 1;
         id
+    }
+
+    /// A piece of the file `id` read: its cloud, normal lines and box in,
+    /// the file in the scene and shown, its count and box grown; the first
+    /// takes its tint from `theme`, the one now, which may not be the one
+    /// it was read under. What goes to the scene.
+    pub(crate) fn piece(&mut self, id: FileId, r: Ready, theme: &Theme) -> Input {
+        let Some(e) = self.get_mut(id) else { return r.input };
+        if let Some(c) = r.cloud {
+            e.cloud = Some(c);
+        }
+        e.normals.0.extend(r.vertices);
+        e.normals.1.extend(r.normals);
+        e.bounds.expand_with_aabb(r.bounds);
+        e.in_scene = true;
+        if let State::Shown { count, bb, .. } = &mut e.state {
+            *count += r.count;
+            bb.expand_with_aabb(r.bb);
+        } else {
+            e.state = State::Shown {
+                caps: r.caps,
+                tint: theme.tint(e.id.tint_index()),
+                count: r.count,
+                unit: r.unit,
+                bb: r.bb,
+                loading: true,
+                skipped: 0,
+            };
+        }
+        r.input
+    }
+
+    /// The file `id` all in, `result` the STEP solids given up on or why it
+    /// failed: its line on stdout or its failure; None if it isn't shown.
+    pub(crate) fn finish(&mut self, id: FileId, result: LoadResult<usize>) -> Option<Finished> {
+        self.pending = self.pending.saturating_sub(1);
+        let f = self.get_mut(id)?;
+        match result {
+            Ok(n) => {
+                if let State::Shown { loading, skipped, .. } = &mut f.state {
+                    (*loading, *skipped) = (false, n);
+                }
+                // a load that went well sent at least one piece
+                done_line(f, n).map(Finished::Shown)
+            }
+            Err(e) => {
+                f.state = State::Failed;
+                Some(Finished::Failed(f.name.clone(), e))
+            }
+        }
+    }
+
+    /// Every file read, or failed.
+    pub(crate) fn all_in(&self) -> bool {
+        self.pending == 0
     }
 
     pub(crate) fn get(&self, id: FileId) -> Option<&Entry> {
@@ -115,7 +183,7 @@ impl Document {
 /// What stdout says of a file all in, `skipped` the STEP solids given up
 /// on: its size, its extent, its tint when that's what it shows at the
 /// start; None if it isn't shown.
-pub(crate) fn done_line(e: &Entry, skipped: usize) -> Option<String> {
+fn done_line(e: &Entry, skipped: usize) -> Option<String> {
     let State::Shown {
         caps,
         tint,
@@ -153,8 +221,8 @@ pub(crate) fn done_line(e: &Entry, skipped: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::Caps;
-    use three_d::{AxisAlignedBoundingBox, vec3};
+    use crate::{DARK, LIGHT, display::Caps, render::PointsIn};
+    use three_d::{AxisAlignedBoundingBox, Vec3, vec3};
 
     /// A document of files named as given, in that order.
     fn doc<const N: usize>(names: [&str; N]) -> (Document, [FileId; N]) {
@@ -198,6 +266,99 @@ mod tests {
         // still loading: nothing to say
         let (d, [c]) = doc(["c.pcd"]);
         assert_eq!(done_line(d.get(c).unwrap(), 0), None);
+    }
+
+    /// A piece of `count` points, its box from the origin to `max`, with
+    /// one normal line.
+    fn ready(count: usize, max: [f32; 3]) -> Ready {
+        let bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), max.into()]);
+        Ready {
+            input: Input::Points(PointsIn {
+                points: vec![[0.0; 3], max],
+                colors: None,
+                normals: None,
+                fields: vec![],
+            }),
+            caps: Caps {
+                mesh: false,
+                rgb: true,
+                normals: true,
+                fields: vec![],
+                auto: ColorMode::Rgb,
+            },
+            count,
+            unit: "points",
+            bb,
+            bounds: bb,
+            cloud: None,
+            vertices: vec![max],
+            normals: vec![[0.0, 0.0, 1.0]],
+        }
+    }
+
+    /// A shown file's count, the max corner of its box, its tint and
+    /// whether it's still loading.
+    fn counted(e: &Entry) -> Option<(usize, Vec3, [f32; 3], bool)> {
+        match &e.state {
+            State::Shown {
+                count, bb, tint, loading, ..
+            } => Some((*count, bb.max(), *tint, *loading)),
+            State::Loading | State::Failed => None,
+        }
+    }
+
+    // a file's pieces: the first shows it in the theme of the time, still
+    // loading; the next grow its count, its box and its normal lines
+    #[test]
+    fn pieces_grow_the_file() {
+        let (mut d, [a, b]) = doc(["a.step", "b.pcd"]);
+        let input = d.piece(a, ready(2, [1.0; 3]), &LIGHT);
+        assert!(matches!(input, Input::Points(p) if p.points.len() == 2), "the scene gets the piece");
+        let e = d.get(a).unwrap();
+        assert!(e.in_scene);
+        assert_eq!(counted(e), Some((2, vec3(1.0, 1.0, 1.0), LIGHT.tint(0), true)));
+        d.piece(a, ready(3, [2.0, 1.0, 1.0]), &DARK);
+        let e = d.get(a).unwrap();
+        assert_eq!(counted(e), Some((5, vec3(2.0, 1.0, 1.0), LIGHT.tint(0), true)));
+        assert_eq!((e.bounds.max(), e.normals.0.len(), e.normals.1.len()), (vec3(2.0, 1.0, 1.0), 2, 2));
+        // the other file isn't touched, and the document's box holds both pieces
+        assert!(matches!(d.get(b).unwrap().state, State::Loading));
+        assert_eq!(d.bounds().max(), vec3(2.0, 1.0, 1.0));
+    }
+
+    // a file all in: its line for stdout, the STEP solids given up on in it;
+    // the window waits for every file, failed ones too
+    #[test]
+    fn finish_tells_its_line() {
+        let (mut d, [a, b]) = doc(["a.pcd", "b.pcd"]);
+        d.piece(a, ready(2, [1.0, 2.0, 3.0]), &LIGHT);
+        let line = "a.pcd: 2 points, extent [1.000, 2.000, 3.000], 1 solids skipped";
+        assert!(matches!(d.finish(a, Ok(1)), Some(Finished::Shown(l)) if l == line));
+        assert!(matches!(
+            d.get(a).unwrap().state,
+            State::Shown {
+                loading: false,
+                skipped: 1,
+                ..
+            }
+        ));
+        assert!(!d.all_in(), "b is still loading");
+        // a load that sent no piece: nothing to say, but in
+        assert!(d.finish(b, Ok(0)).is_none());
+        assert!(d.all_in());
+    }
+
+    // a file that fails: its name and why, the pieces it sent kept
+    #[test]
+    fn finish_reports_a_failure() {
+        let (mut d, [a]) = doc(["a.step"]);
+        d.piece(a, ready(2, [1.0; 3]), &LIGHT);
+        let failed = d.finish(a, Err(LoadError::NoMesh));
+        assert!(matches!(failed, Some(Finished::Failed(name, LoadError::NoMesh)) if name == "a.step"));
+        let e = d.get(a).unwrap();
+        assert!(matches!(e.state, State::Failed));
+        assert!(e.in_scene && !e.bounds.is_empty(), "its solids stay");
+        assert!(d.all_in());
     }
 
     #[test]

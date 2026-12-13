@@ -53,8 +53,9 @@ way, down this list, and nothing depends on `tridi-cli`:
   eyre, tracing-subscriber and image live here only. The `.deb` metadata is
   in its `Cargo.toml`.
 - `crates/tridi/` — the viewer as a library: `show` and `Viewer`. The
-  window in `src/viewer/`: `mod.rs` the API; `document.rs` the files by id
-  and the points picked on them; `input.rs` keys and mouse into `Action`s;
+  window in `src/viewer/`: `mod.rs` the API; `document.rs` the files by id,
+  the points picked on them and what a piece read or a file all in does to
+  them; `input.rs` keys and mouse into `Action`s;
   `action.rs` `apply`, the one place the model changes, and the display
   rules; `view.rs` the camera and the view's state; `frame.rs` a frame and
   what it reads back; `services.rs` the clipboard and screenshots; `app.rs`

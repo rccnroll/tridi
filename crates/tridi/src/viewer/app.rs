@@ -27,10 +27,10 @@ use super::{
     Shown, ViewError, ViewResult, Viewer,
     action::{Action, Effects, Model, Panels, apply},
     camera::parse_view,
-    document::{Document, done_line},
+    document::{Document, Finished},
     frame::{self, Mirror, Reads, fit_window},
     input::{self, mouse_button, wheel, wheel_either},
-    load::{Generation, Ready, Source, State, UserEvent, load_all},
+    load::{Generation, Ready, Source, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
     view::ViewState,
@@ -79,7 +79,6 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     let generation = Generation::next();
     let mut app = App {
         generation,
-        pending: doc.entries().len(),
         model: Model {
             panels: Panels {
                 legend: doc.entries().len() > 1,
@@ -142,8 +141,6 @@ struct App {
     /// what the next frame reads back: a double click's depth, a Shift
     /// click's surface, F12's pixels
     reads: Reads,
-    /// files not read yet
-    pending: usize,
     /// what the scene and the panels were last told of the model
     mirror: Mirror,
     /// no theme forced: the desktop's is followed
@@ -165,61 +162,25 @@ struct App {
 impl App {
     /// A piece read: into the scene, the window opened if it's the first.
     fn part(&mut self, event_loop: &ActiveEventLoop, id: FileId, r: Ready) {
-        if let Some(e) = self.model.doc.get_mut(id) {
-            if let Some(c) = r.cloud {
-                e.cloud = Some(c);
-            }
-            e.normals.0.extend(r.vertices);
-            e.normals.1.extend(r.normals);
-            e.bounds.expand_with_aabb(r.bounds);
-        }
-        if let Err(e) = self.show(event_loop, id, r.input) {
+        let input = self.model.doc.piece(id, r, self.model.theme);
+        if let Err(e) = self.show(event_loop, id, input) {
             self.err = Some(e);
             return event_loop.exit();
-        }
-        if let Some(f) = self.model.doc.get_mut(id) {
-            f.in_scene = true;
-            if let State::Shown { count, bb, .. } = &mut f.state {
-                *count += r.count;
-                bb.expand_with_aabb(r.bb);
-            } else {
-                f.state = State::Shown {
-                    caps: r.caps,
-                    // the theme now, which may not be the one it was read under
-                    tint: self.model.theme.tint(f.id.tint_index()),
-                    count: r.count,
-                    unit: r.unit,
-                    bb: r.bb,
-                    loading: true,
-                    skipped: 0,
-                };
-            }
         }
         self.request_redraw();
     }
 
     /// A file all in: what it is told on stdout, or why it failed.
     fn done(&mut self, event_loop: &ActiveEventLoop, id: FileId, result: LoadResult<usize>) {
-        self.pending = self.pending.saturating_sub(1);
-        if let Some(f) = self.model.doc.get_mut(id) {
-            match result {
-                Ok(n) => {
-                    if let State::Shown { loading, skipped, .. } = &mut f.state {
-                        (*loading, *skipped) = (false, n);
-                    }
-                    // a load that went well sent at least one piece
-                    if let Some(line) = done_line(f, n) {
-                        tell(&mut *self.out, format_args!("{line}"));
-                    }
-                }
-                Err(e) => {
-                    warn!("{}: {}", f.name, chain(&e));
-                    f.state = State::Failed;
-                    self.failed.push((f.name.clone(), e));
-                }
+        match self.model.doc.finish(id, result) {
+            Some(Finished::Shown(line)) => tell(&mut *self.out, format_args!("{line}")),
+            Some(Finished::Failed(name, e)) => {
+                warn!("{name}: {}", chain(&e));
+                self.failed.push((name, e));
             }
+            None => {}
         }
-        if self.pending == 0 && self.gl.is_none() {
+        if self.model.doc.all_in() && self.gl.is_none() {
             self.err = Some(ViewError::NothingOpened {
                 failed: mem::take(&mut self.failed),
             });
