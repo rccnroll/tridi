@@ -2517,6 +2517,7 @@ dependencies = [
  "glutin-winit",
  "image",
  "libc",
+ "png",
  "thiserror 2.0.21",
  "three-d",
  "three-d-asset",

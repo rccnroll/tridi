@@ -30,6 +30,7 @@ mod sampled;
 mod scheme;
 #[cfg(test)]
 mod test_support;
+mod texture;
 mod theme;
 #[cfg(feature = "thumbnail")]
 mod thumbnail;

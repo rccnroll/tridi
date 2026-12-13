@@ -20,7 +20,7 @@ use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAss
 use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields, load_stl, open_file};
 use wavefront_obj::{mtl, obj};
 
-use crate::{Folder, sampled};
+use crate::{Folder, sampled, texture};
 
 #[cfg(feature = "step")]
 use tridi_step::{StepError, StepMesh};
@@ -124,6 +124,16 @@ impl Purpose {
         match self {
             Self::View => None,
             Self::Thumbnail { .. } => Some(self.per_256_px(TRIANGLES_PER_256_PX)),
+        }
+    }
+
+    /// The widest a texture is kept: what a window shows of it on a 4K
+    /// screen (and what any GPU takes); what a thumbnail's 512 pixels at
+    /// most could show of it, twice.
+    fn texture_side(self) -> u32 {
+        match self {
+            Self::View => 8192,
+            Self::Thumbnail { .. } => 1024,
         }
     }
 
@@ -303,6 +313,8 @@ fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<Option<Cpu
                 continue;
             }
             match beside(&folder, &r, &mut budget) {
+                // an image costs its pixels, not its bytes
+                Ok(b) if is_image(&r) => todo.push((r, texture::reduced(b, purpose.texture_side(), &mut budget.left))),
                 Ok(b) => todo.push((r, b)),
                 Err(e) if sampled(&e) => return Ok(None),
                 Err(e) => warn!("{}: not reading {}: {e}", path.display(), r.display()),
@@ -371,6 +383,12 @@ fn references(name: &Path, bytes: &[u8]) -> Vec<PathBuf> {
     };
     let base = name.parent().unwrap_or(Path::new(""));
     uris.into_iter().filter(|u| !u.starts_with("data:")).map(|u| base.join(u)).collect()
+}
+
+/// Whether `name` is an image three-d-asset decodes (a texture).
+fn is_image(name: &Path) -> bool {
+    let ext = name.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg")
 }
 
 /// The bytes of the regular file `rel` beneath `folder` (see `Folder` for
@@ -833,6 +851,41 @@ mod tests {
         fs::write(dir.join("m.gltf"), gltf_naming(&["big.bin".to_owned()])).unwrap();
         let r = load_within(dir.join("m.gltf"), 20);
         assert!(matches!(r, Some(Err(_))), "the sparse file was read: {r:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // a texture is counted in pixels, not bytes: a few KB of PNG can say
+    // 16384 x 8192 (half a GiB decoded); a thumbnail's is reduced to what it
+    // draws, a row at a time, the window's kept as it is up to its side
+    #[test]
+    fn a_texture_is_reduced_to_what_is_drawn() {
+        let dir = folder("big-texture");
+        write_bin_and_png(&dir);
+        let (w, h) = (4096, 2048);
+        let mut enc = png::Encoder::new(File::create(dir.join("tex/a.png")).unwrap(), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        let mut png = enc.write_header().unwrap();
+        let mut rows = png.stream_writer().unwrap();
+        let row: Vec<u8> = (0..w).flat_map(|x| [u8::try_from(x % 256).unwrap(), 0, 0, 255]).collect();
+        for _ in 0..h {
+            rows.write_all(&row).unwrap();
+        }
+        rows.finish().unwrap();
+        png.finish().unwrap();
+        fs::write(dir.join("m.gltf"), gltf("tri.bin", "tex/a.png")).unwrap();
+        for (purpose, side) in [(Purpose::Thumbnail { size: 256 }, (1024, 512)), (Purpose::View, (4096, 2048))] {
+            let mut texture = None;
+            super::load(&dir.join("m.gltf"), LIGHT.mesh, purpose, &|| false, &mut |i| {
+                if let Item::Mesh(m) = i {
+                    texture = m
+                        .materials
+                        .iter()
+                        .find_map(|m| m.albedo_texture.as_ref().map(|t| (t.width, t.height)));
+                }
+            })
+            .unwrap();
+            assert_eq!(texture, Some(side), "{purpose:?}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
