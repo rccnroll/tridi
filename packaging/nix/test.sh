@@ -12,12 +12,15 @@ git -C "$repo" archive HEAD | tar -x -C "$src"
 podman run --rm -v "$src:/src" -v tridi-nix:/nix -w /src docker.io/nixos/nix:latest sh -ec '
     export NIX_CONFIG="experimental-features = nix-command flakes"
     nix flake lock path:/src
-    nix profile install path:/src#tridi
-    export PATH=$HOME/.nix-profile/bin:$PATH
+    # a fresh profile: the default one lives in the tridi-nix volume, and an
+    # older tridi already in it would be the one tested
+    p=$(mktemp -d)/profile
+    nix profile install --profile "$p" path:/src#tridi
+    export PATH=$p/bin:$PATH
     tridi --version
-    entry=$HOME/.nix-profile/share/thumbnailers/tridi.thumbnailer
+    entry=$p/share/thumbnailers/tridi.thumbnailer
     grep "^Exec=/nix/store/.*/bin/tridi thumb %i %o %s$" "$entry"
-    ls $HOME/.nix-profile/share/mime/packages/tridi.xml $HOME/.nix-profile/share/applications/io.github.rccnroll.tridi.desktop
+    ls "$p/share/mime/packages/tridi.xml" "$p/share/applications/io.github.rccnroll.tridi.desktop"
     # what hardware.graphics puts under /run/opengl-driver on NixOS
     mesa=$(nix build --inputs-from path:/src nixpkgs#mesa --no-link --print-out-paths | head -1)
     export __EGL_VENDOR_LIBRARY_FILENAMES=$mesa/share/glvnd/egl_vendor.d/50_mesa.json
