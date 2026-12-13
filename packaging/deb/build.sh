@@ -21,7 +21,10 @@ podman run --rm -v "$src:/src" -v "$out:/out" -v tridi-cargo:/usr/local/cargo/re
       qtbase5-dev libkf5kio-dev >/dev/null
     cargo install --locked cargo-deb --root /tmp/cd -q
     TRIDI_OCCT=bundled cargo build --locked --release
-    target/release/tridi generate target/assets
+    # staged afresh (the volume keeps target/); Debian zsh reads vendor-completions
+    rm -rf target/root
+    target/release/tridi generate --install-root target/root
+    mv target/root/usr/share/zsh/site-functions target/root/usr/share/zsh/vendor-completions
     # OpenCASCADE is LGPL-2.1, linked in: its license goes with it
     occt=$(dirname "$(cargo metadata --format-version 1 --locked | grep -o "\"manifest_path\":\"[^\"]*/occt-sys-[^\"]*/Cargo.toml\"" | cut -d\" -f4)")
     mkdir -p target/occt-licenses

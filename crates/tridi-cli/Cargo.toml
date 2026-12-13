@@ -47,14 +47,14 @@ section = "graphics"
 depends = "libc6 (>= 2.36), libgcc-s1, libstdc++6, ca-certificates, libegl1, libgl1-mesa-dri, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, xdg-utils"
 maintainer-scripts = "../../packaging/deb/"
 # cargo-deb special-cases only target/release/ (it finds the workspace's);
-# its "will not be built" warnings for ../../target/assets are expected
+# its "will not be built" warnings for ../../target/root are expected
 assets = [
     ["target/release/tridi", "usr/bin/", "755"],
-    ["../../share/thumbnailers/tridi.thumbnailer", "usr/share/thumbnailers/", "644"],
-    ["../../share/mime/packages/tridi.xml", "usr/share/mime/packages/", "644"],
-    ["../../share/applications/io.github.rccnroll.tridi.desktop", "usr/share/applications/", "644"],
-    ["../../share/metainfo/io.github.rccnroll.tridi.metainfo.xml", "usr/share/metainfo/", "644"],
-    ["../../share/icons/**/*", "usr/share/icons/", "644"],
+    ["../../target/root/usr/share/thumbnailers/tridi.thumbnailer", "usr/share/thumbnailers/", "644"],
+    ["../../target/root/usr/share/mime/packages/tridi.xml", "usr/share/mime/packages/", "644"],
+    ["../../target/root/usr/share/applications/io.github.rccnroll.tridi.desktop", "usr/share/applications/", "644"],
+    ["../../target/root/usr/share/metainfo/io.github.rccnroll.tridi.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../target/root/usr/share/icons/**/*", "usr/share/icons/", "644"],
     ["../../LICENSE-MIT", "usr/share/doc/tridi/", "644"],
     ["../../LICENSE-APACHE", "usr/share/doc/tridi/", "644"],
     ["../../packaging/licenses/egui-fonts/*", "usr/share/doc/tridi/egui-fonts/", "644"],
@@ -66,10 +66,10 @@ assets = [
     # source names
     ["../../packaging/repo/tridi.asc", "etc/apt/keyrings/", "644"],
     ["../../packaging/deb/tridi.sources", "etc/apt/sources.list.d/", "644"],
-    ["../../target/assets/*.1", "usr/share/man/man1/", "644"],
-    ["../../target/assets/tridi.bash", "usr/share/bash-completion/completions/tridi", "644"],
-    ["../../target/assets/_tridi", "usr/share/zsh/vendor-completions/", "644"],
-    ["../../target/assets/tridi.fish", "usr/share/fish/vendor_completions.d/", "644"],
+    ["../../target/root/usr/share/man/man1/*.1", "usr/share/man/man1/", "644"],
+    ["../../target/root/usr/share/bash-completion/completions/tridi", "usr/share/bash-completion/completions/tridi", "644"],
+    ["../../target/root/usr/share/zsh/vendor-completions/_tridi", "usr/share/zsh/vendor-completions/", "644"],
+    ["../../target/root/usr/share/fish/vendor_completions.d/tridi.fish", "usr/share/fish/vendor_completions.d/", "644"],
     # Dolphin on KDE 5, as packaging/kde/ installs it; only KIO loads it, so
     # its KDE libraries are there whenever it runs: no dependency for them
     ["../../target/kde-root/usr/lib/x86_64-linux-gnu/qt5/plugins/kf5/thumbcreator/tridithumbnail.so", "usr/lib/x86_64-linux-gnu/qt5/plugins/kf5/thumbcreator/", "644"],
