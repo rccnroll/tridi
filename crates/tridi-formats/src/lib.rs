@@ -518,6 +518,8 @@ pub(crate) fn unpack_rgb(bits: u32) -> [u8; 3] {
 
 /// A color channel 0..1 as a byte, to the nearest: what the GPU makes of it
 /// when it writes the pixel. Out of range is clamped, NaN is 0.
+// for tridi's colors given as f32; not part of the semver promise
+#[doc(hidden)]
 #[must_use]
 pub fn color_byte(unit: f32) -> u8 {
     #[expect(
