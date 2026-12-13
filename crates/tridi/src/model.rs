@@ -8,7 +8,7 @@ use gltf::{Glb, Gltf, buffer::Source as Buffer, image::Source as Image};
 use std::{
     borrow::Cow,
     collections::HashSet,
-    fs::{self, Metadata},
+    fs::{File, Metadata},
     io::{self, ErrorKind, Read},
     os::unix::fs::MetadataExt,
     panic,
@@ -24,16 +24,6 @@ use crate::Folder;
 
 #[cfg(feature = "step")]
 use tridi_step::{StepError, StepMesh};
-
-// }}}
-
-// ========================================= Constants ========================================= {{{
-
-/// The most the files one model names may hold together. three-d-asset
-/// keeps the bytes, copies them into vertex vectors, and the renderer copies
-/// those to the GPU: about three times this at the peak, which a laptop
-/// still has.
-const REFERENCES_MAX: u64 = 1 << 30;
 
 // }}}
 
@@ -83,6 +73,19 @@ pub(crate) enum Purpose {
 }
 
 impl Purpose {
+    /// The most a glb, gltf, obj or stl and the files it names may hold
+    /// together. three-d-asset keeps the bytes, copies them into vertex
+    /// vectors, and the renderer copies those to the GPU: about three times
+    /// this at the peak (an OBJ, through `wavefront_obj`'s f64 vertices, six).
+    /// The window: what a laptop still has. A thumbnail, in the background,
+    /// one per file: a 5M-triangle STL (250 MB) still fits.
+    fn model_bytes(self) -> u64 {
+        match self {
+            Self::View => 2 << 30,
+            Self::Thumbnail { .. } => 256 << 20,
+        }
+    }
+
     /// What of a cloud is read. A thumbnail draws a sample: rendered against
     /// the whole cloud, 1M points looked the same at 256 pixels and 2M at
     /// 512 (`docs/superpowers/specs/2026-12-13-memory-design.md`): a million
@@ -122,7 +125,7 @@ pub enum Item {
 pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bool, part: &mut dyn FnMut(Item)) -> LoadResult<usize> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let model = match ext.as_str() {
-        "glb" | "gltf" | "obj" | "stl" => load_asset(path, &ext)?,
+        "glb" | "gltf" | "obj" | "stl" => load_asset(path, &ext, purpose)?,
         // a solid is never empty: the helper sends only those with triangles
         #[cfg(feature = "step")]
         "step" | "stp" => {
@@ -231,14 +234,18 @@ pub fn up_for(gltf: bool) -> Vec3 {
 /// Not three-d-asset's `io::load`, which opens whatever path a model names:
 /// a downloaded `"uri": "/dev/zero"` filled the memory, a pipe blocked the
 /// thumbnailer for good. A named file is read only if `beside` allows it;
-/// otherwise it's left out, and three-d-asset's error names it.
-fn load_asset(path: &Path, ext: &str) -> LoadResult<CpuModel> {
+/// otherwise it's left out, and three-d-asset's error names it. The model's
+/// own file and those it names share `purpose`'s budget (`model_bytes`).
+fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<CpuModel> {
     let asset = |source| LoadError::Asset {
         ext: ext.to_owned(),
         source,
     };
     let failed = |p: &Path, e| asset(three_d_asset::Error::FailedLoading(p.display().to_string(), e));
-    let bytes = fs::read(path).map_err(|e| failed(path, e))?;
+    let mut budget = Budget::new(purpose.model_bytes());
+    let bytes = File::open(path)
+        .and_then(|f| read_charged(f, &mut budget))
+        .map_err(|e| failed(path, e))?;
     // the model under a name of its own: three-d-asset panics on a path that
     // isn't UTF-8, and picks the reader from the extension, case-sensitively
     // (SolidWorks writes .STL). The files it names are then relative to ""
@@ -246,7 +253,6 @@ fn load_asset(path: &Path, ext: &str) -> LoadResult<CpuModel> {
     // a bare file name's folder is the current one
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let folder = Folder::open(dir).map_err(|e| failed(dir, e))?;
-    let mut budget = Budget::new(REFERENCES_MAX);
     let mut raw = RawAssets::new();
     let mut seen = HashSet::from([key.clone()]);
     let mut todo = vec![(key.clone(), bytes)];
@@ -330,7 +336,12 @@ fn references(name: &Path, bytes: &[u8]) -> Vec<PathBuf> {
 /// anything else, a file over the budget or one read already under another
 /// name.
 fn beside(folder: &Folder, rel: &Path, budget: &mut Budget) -> io::Result<Vec<u8>> {
-    let f = folder.open_file(rel)?;
+    read_charged(folder.open_file(rel)?, budget)
+}
+
+/// The bytes of `f`, charged to `budget`; an error, with nothing read, if
+/// it's over the budget or was read already.
+fn read_charged(f: File, budget: &mut Budget) -> io::Result<Vec<u8>> {
     let size = budget.charge(&f.metadata()?)?;
     let mut bytes = Vec::with_capacity(usize::try_from(size).map_err(io::Error::other)?);
     // `take`: a file that grew since it was measured is read as measured
@@ -379,8 +390,8 @@ fn model(mesh: TriMesh) -> CpuModel {
 
 // ========================================== Budget =========================================== {{{
 
-/// What the files one model names may still take: all together `left`
-/// bytes, each file once whatever its names (a link loop or hard links
+/// What one model's files, its own and those it names, may still take:
+/// all together `left` bytes, each file once whatever its names (a link loop or hard links
 /// would name one big file many times).
 struct Budget {
     left: u64,
@@ -662,10 +673,30 @@ mod tests {
     fn model_reads_no_file_over_its_cap() {
         let dir = folder("sparse");
         write_bin_and_png(&dir);
-        File::create(dir.join("big.bin")).unwrap().set_len(REFERENCES_MAX + 1).unwrap();
+        File::create(dir.join("big.bin"))
+            .unwrap()
+            .set_len(Purpose::View.model_bytes() + 1)
+            .unwrap();
         fs::write(dir.join("m.gltf"), gltf_naming(&["big.bin".to_owned()])).unwrap();
         let r = load_within(dir.join("m.gltf"), 20);
         assert!(matches!(r, Some(Err(_))), "the sparse file was read: {r:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // a thumbnail reads a model of its budget at most, its own file
+    // counted: a bigger one is refused before it's read
+    #[test]
+    fn a_thumbnail_reads_no_model_over_its_budget() {
+        let dir = folder("thumb-cap");
+        let stl = dir.join("big.stl");
+        let purpose = Purpose::Thumbnail { size: 256 };
+        File::create(&stl).unwrap().set_len(purpose.model_bytes() + 1).unwrap();
+        let r = super::load(&stl, LIGHT.mesh, purpose, &|| false, &mut |_| {});
+        let refused = |e: &io::Error| e.kind() == ErrorKind::FileTooLarge;
+        assert!(
+            matches!(&r, Err(LoadError::Asset { source: three_d_asset::Error::FailedLoading(_, e), .. }) if refused(e)),
+            "{r:?}"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
