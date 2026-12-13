@@ -29,8 +29,9 @@ pub const PICK_RADIUS: f32 = 6.0;
 /// pick still lands on it: the depth buffer's precision.
 const BOX_SLACK: f32 = 1e-3;
 
-/// A picked point: its file, its record in that file, and where it is. A mesh's surface has no record, and its file
-/// is None when the meshes' boxes there overlap.
+/// A picked point: its file, its record in that file, and where it is. A
+/// mesh's surface has no record, and its file is None when the meshes' boxes
+/// there overlap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pick {
     pub file: Option<FileId>,
