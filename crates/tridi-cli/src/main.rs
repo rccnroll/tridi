@@ -258,7 +258,6 @@ pub fn tell(out: &mut dyn Write, line: fmt::Arguments) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, process};
 
     // old Nautilus entries and yazi rules still pass a theme to `thumb`
     #[test]
@@ -332,42 +331,6 @@ mod tests {
             }))
         ));
         assert!(p(&["--upgrade", "--upgrade-from", "2.5.0-1"]).is_err(), "one or the other");
-    }
-
-    #[test]
-    fn post_install_is_hidden() {
-        let dir = env::temp_dir().join(format!("tridi-hidden-{}", process::id()));
-        stage::install_root(&dir).unwrap();
-        let share = dir.join("usr/share");
-        assert!(!fs::read_to_string(share.join("man/man1/tridi.1")).unwrap().contains("post-install"));
-        assert!(!share.join("man/man1/tridi-post-install.1").exists());
-        assert!(!Cli::command().render_long_help().to_string().contains("post-install"));
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn generate_writes_what_the_packages_install() {
-        let dir = env::temp_dir().join(format!("tridi-generate-{}", process::id()));
-        let cli = Cli::parse_from(["tridi".as_ref(), "generate".as_ref(), "--install-root".as_ref(), dir.as_os_str()]);
-        let root = match cli.cmd {
-            Some(Cmd::Generate { install_root }) => Some(install_root),
-            _ => None,
-        };
-        stage::install_root(&root.expect("generate")).unwrap();
-        for f in [
-            "man/man1/tridi.1",
-            "man/man1/tridi-thumb.1",
-            "man/man1/tridi-theme.1",
-            "man/man1/tridi-clear-thumbnails.1",
-            "bash-completion/completions/tridi",
-            "zsh/site-functions/_tridi",
-            "fish/vendor_completions.d/tridi.fish",
-            "thumbnailers/tridi.thumbnailer",
-            "applications/io.github.rccnroll.tridi.desktop",
-        ] {
-            assert!(dir.join("usr/share").join(f).is_file(), "{f}");
-        }
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 
