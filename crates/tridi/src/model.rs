@@ -74,7 +74,10 @@ pub(crate) enum Purpose {
     View,
     /// a thumbnail `size` pixels square: coarse, and what came in 15 s; a
     /// sample of the points, no fields
-    #[cfg_attr(not(feature = "thumbnail"), expect(dead_code, reason = "only the thumbnailer reads for one"))]
+    #[cfg_attr(
+        not(any(feature = "thumbnail", test)),
+        expect(dead_code, reason = "only the thumbnailer and the tests read for one")
+    )]
     Thumbnail { size: u32 },
 }
 
