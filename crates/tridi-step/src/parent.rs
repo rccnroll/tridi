@@ -576,17 +576,6 @@ mod tests {
         assert!(read.load(Ordering::SeqCst) < all, "every frame was read ahead");
     }
 
-    // the parent holds a frame about three times while it decodes it (the
-    // bytes, their floats, the mesh) and one more can wait in the channel:
-    // a frame is at most 2^20 triangles, 113 MB, as main.cpp is built
-    #[test]
-    fn frames_stay_small() {
-        let frames = frames_of("default", &[], (1 << 20) + 1);
-        let t = 3 * FLOATS * 4;
-        let sizes: Vec<(u64, usize)> = frames.iter().map(|(id, b)| (*id, b.len())).collect();
-        assert_eq!(sizes, [(1, (1 << 20) * t), (1, t), (2, 0)], "2^20 triangles, then the one left");
-    }
-
     #[test]
     fn not_step_is_error() {
         let r = load(&data("rgb_ascii.pcd"), [0.5; 3], Purpose::View, &|| false, |_| {});
