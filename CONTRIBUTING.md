@@ -53,15 +53,24 @@ way, down this list, and nothing depends on `tridi-cli`:
   eyre, tracing-subscriber and image live here only. The `.deb` metadata is
   in its `Cargo.toml`.
 - `crates/tridi/` — the viewer as a library: `show` and `Viewer`. The
-  window in `src/viewer/` (`mod.rs` the API, `app.rs` the event loop,
-  `window.rs` the window and its GL, `load.rs` the loader threads,
-  `navigate.rs` the mouse, `overlay.rs` the legend and keys); what a file is
-  (a cloud or a mesh, which way is up) in `model.rs`; the coloring rules and
-  the two themes in `color.rs` and `theme.rs`; the scene with eye-dome
-  lighting in `src/render/`. Behind the `thumbnail` feature, for
-  `tridi-cli` only and outside the semver promise: `thumbnail.rs`, with the
-  headless EGL context on the right GPU and the offscreen render. The
-  `step` feature (default) brings in `tridi-step`.
+  window in `src/viewer/`: `mod.rs` the API; `document.rs` the files by id
+  and the points picked on them; `input.rs` keys and mouse into `Action`s;
+  `action.rs` `apply`, the one place the model changes, and the display
+  rules; `view.rs` the camera and the view's state; `frame.rs` a frame and
+  what it reads back; `services.rs` the clipboard and screenshots; `app.rs`
+  the event loop; `load.rs` the loader threads; `window.rs` the window and
+  its GL; `camera.rs` the camera keys; `navigate.rs` the mouse's orbit, pan
+  and zoom; `overlay.rs` the legend and keys; `normals.rs` the normals
+  lines. What a file is (a cloud or a mesh, which way is up) in `model.rs`,
+  and its id in `file_id.rs` (`crate::FileId`); the coloring rules and the
+  two themes in `color.rs` and `theme.rs`. The scene in `src/render/`, which
+  never imports `viewer/`: `types.rs` what it takes in, `scene.rs` the layers
+  by file id, `points.rs` clouds with eye-dome lighting (`shaders/`),
+  `mesh.rs`, `guides.rs` the triad and grid, `framing.rs` the cameras (pure
+  math). Behind the `thumbnail` feature, for `tridi-cli` only and outside
+  the semver promise: `thumbnail.rs`, with `render/headless.rs`, the
+  headless EGL context on the right GPU, and `render/offscreen.rs`, the
+  offscreen render. The `step` feature (default) brings in `tridi-step`.
 - `crates/tridi-step/` — STEP through OpenCASCADE, in a helper process
   embedded in the crate: `helper/occt.cpp` reads, heals and meshes the
   parts, `helper/main.cpp` writes them to the parent, both built by
