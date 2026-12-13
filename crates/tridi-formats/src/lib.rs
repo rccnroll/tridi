@@ -498,7 +498,7 @@ pub(crate) fn unpack_rgb(bits: u32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::tmp;
+    use crate::test_support::{close, tmp};
     use std::env;
 
     #[test]
@@ -667,32 +667,48 @@ mod tests {
         load_cloud(&tmp("lzf.pcd", &z)).unwrap_err();
     }
 
-    /// `n` points whose x is their record number, with an intensity, in
-    /// each format and encoding a budget applies to.
+    /// `n` points whose x is their record number, with an intensity and a
+    /// color of their own (`color_of`), in each format and encoding a
+    /// budget applies to. PCD's color comes first: in a field-major file
+    /// the colors are read before the points.
     fn numbered(n: usize) -> Vec<(&'static str, Vec<u8>)> {
-        let pcd = |data: &str| format!("FIELDS x y z intensity\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS {n}\nDATA {data}\n").into_bytes();
+        let pcd =
+            |data: &str| format!("FIELDS rgb x y z intensity\nSIZE 4 4 4 4 4\nTYPE U F F F F\nPOINTS {n}\nDATA {data}\n").into_bytes();
         let ply = |format: &str| {
-            format!("ply\nformat {format} 1.0\nelement vertex {n}\nproperty float x\nproperty float y\nproperty float z\nproperty float intensity\nend_header\n")
+            format!("ply\nformat {format} 1.0\nelement vertex {n}\nproperty float x\nproperty float y\nproperty float z\nproperty float intensity\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
                 .into_bytes()
         };
         let x = |i: usize| f32::from(u16::try_from(i).unwrap());
-        let row = |i: usize| [x(i), 0.0, 1.0, 7.0];
+        let packed = |i: usize| rgb(i).iter().fold(0_u32, |bits, &c| bits << 8 | u32::from(c));
         let mut ascii = pcd("ascii");
         let mut binary = pcd("binary");
         let mut ply_ascii = ply("ascii");
         let mut ply_binary = ply("binary_little_endian");
-        let mut xyz = vec![];
-        let mut columns = vec![vec![]; 4];
+        let (mut xyz, mut xyzrgb, mut pts) = (vec![], vec![], vec![]);
+        let mut columns = vec![vec![]; 5];
         for i in 0..n {
-            let line = format!("{} 0 1 7\n", x(i));
-            ascii.extend(line.as_bytes());
-            ply_ascii.extend(line.as_bytes());
+            let [red, green, blue] = rgb(i);
+            let [u0, u1, u2] = color_of(x(i));
+            ascii.extend(format!("{} {} 0 1 7\n", packed(i), x(i)).as_bytes());
+            ply_ascii.extend(format!("{} 0 1 7 {red} {green} {blue}\n", x(i)).as_bytes());
             xyz.extend(format!("{} 0 1\n", x(i)).as_bytes());
-            for (c, v) in columns.iter_mut().zip(row(i)) {
-                binary.extend(v.to_le_bytes());
-                ply_binary.extend(v.to_le_bytes());
-                c.extend(v.to_le_bytes());
+            xyzrgb.extend(format!("{} 0 1 {u0} {u1} {u2}\n", x(i)).as_bytes());
+            pts.extend(format!("{} 0 1 {red} {green} {blue}\n", x(i)).as_bytes());
+            let pcd_row = [
+                packed(i).to_le_bytes(),
+                x(i).to_le_bytes(),
+                0.0_f32.to_le_bytes(),
+                1.0_f32.to_le_bytes(),
+                7.0_f32.to_le_bytes(),
+            ];
+            for (c, v) in columns.iter_mut().zip(pcd_row) {
+                binary.extend(v);
+                c.extend(v);
             }
+            for v in [x(i), 0.0, 1.0, 7.0] {
+                ply_binary.extend(v.to_le_bytes());
+            }
+            ply_binary.extend([red, green, blue]);
         }
         // field-major, as LZF literal runs of 32 bytes
         let unpacked = columns.concat();
@@ -711,11 +727,31 @@ mod tests {
             ("ply", ply_ascii),
             ("ply", ply_binary),
             ("xyz", xyz),
+            ("xyzrgb", xyzrgb),
+            ("pts", pts),
         ]
     }
 
+    /// The color of `numbered`'s record `i`, 8 bits a channel.
+    fn rgb(i: usize) -> [u8; 3] {
+        [i & 255, i >> 8, 77].map(|c| u8::try_from(c).unwrap())
+    }
+
+    /// The color, 0..1, of `numbered`'s point whose x is `x`.
+    fn color_of(x: f32) -> [f32; 3] {
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "x is a small whole number"
+        )]
+        let i = x as usize;
+        rgb(i).map(|c| f32::from(c) / 255.0)
+    }
+
     // a thumbnail's read: about the budget, from the whole cloud (each
-    // tenth of the file gives about a tenth), and no fields
+    // tenth of the file gives about a tenth), each point with its own
+    // color, and no fields
     #[test]
     fn a_budget_keeps_about_that_many_points_from_the_whole_cloud() {
         let (n, budget) = (50_000, 5_000);
@@ -734,6 +770,13 @@ mod tests {
             }
             assert!(tenths.iter().all(|t| t.abs_diff(500) < 100), "file {i} ({ext}): {tenths:?}");
             assert!(fields.is_empty(), "file {i} ({ext}): fields read");
+            if ext != "xyz" {
+                assert!(c.colors.is_some(), "file {i} ({ext}): no colors");
+                let colors = c.colors.unwrap();
+                assert_eq!(colors.len(), kept, "file {i} ({ext})");
+                let wrong = c.points.iter().zip(&colors).filter(|(p, c)| !close(color_of(p[0]), **c)).count();
+                assert_eq!(wrong, 0, "file {i} ({ext}): points with another's color");
+            }
         }
     }
 
