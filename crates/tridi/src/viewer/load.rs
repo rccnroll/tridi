@@ -4,6 +4,7 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{
+    fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
@@ -23,6 +24,19 @@ use crate::{
     render::framing::mesh_bounds,
     split_normals, triangles,
 };
+
+// }}}
+
+// ========================================= Constants ========================================= {{{
+
+/// A file this big is millions of points (a 100 MiB binary PCD, about 6M),
+/// its read peaking at a few hundred MB. Opening several such scans used to
+/// read one per core at once, the peaks adding up.
+const BIG_FILE: u64 = 100 << 20;
+
+/// How many big files are read at once: two keep a second core busy while
+/// the first file goes up to the GPU.
+const BIG_AT_ONCE: usize = 2;
 
 // }}}
 
@@ -146,8 +160,27 @@ impl UserEvent {
     }
 }
 
+/// A file to read: its id, its base tint, its path.
+type Job = (FileId, [f32; 3], PathBuf);
+
+/// The files split among the threads that read them, each group with how
+/// many threads it gets, none for an empty one: those over `BIG_FILE`
+/// (`size` says) on `BIG_AT_ONCE`, the others on one per core.
+fn pools(files: Vec<Job>, cores: usize, size: &dyn Fn(&Path) -> u64) -> Vec<(Vec<Job>, usize)> {
+    let (big, small): (Vec<Job>, Vec<Job>) = files.into_iter().partition(|(.., p)| size(p) > BIG_FILE);
+    [(big, BIG_AT_ONCE), (small, cores)]
+        .into_iter()
+        .filter(|(jobs, _)| !jobs.is_empty())
+        .map(|(jobs, most)| {
+            let n = most.min(jobs.len());
+            (jobs, n)
+        })
+        .collect()
+}
+
 /// Hands the clouds to the event loop at once and reads the files on as many
-/// threads as there are cores, each sent to the event loop as it's ready.
+/// threads as there are cores, the big ones `BIG_AT_ONCE` at a time, each
+/// sent to the event loop as it's ready.
 /// `jobs` are each file's id, its base tint (the caller's, so it doesn't
 /// change with the order they finish in) and where it comes from. Once
 /// `stop` is set (the window closed) each thread ends: before its next
@@ -180,11 +213,27 @@ pub(crate) fn load_all(
             }
         }
     }
-    let files: Arc<[(FileId, [f32; 3], PathBuf)]> = files.into();
+    let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    // a file that can't be measured is read as a small one: it fails at once
+    let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+    for (files, workers) in pools(files, cores, &size) {
+        read_on(&files.into(), workers, generation, several, stop, proxy);
+    }
+}
+
+/// Reads `files` on `workers` threads, each taking the next file not taken,
+/// and sends what it reads to the event loop.
+fn read_on(
+    files: &Arc<[Job]>,
+    workers: usize,
+    generation: Generation,
+    several: bool,
+    stop: &Arc<AtomicBool>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
     let next = Arc::new(AtomicUsize::new(0));
-    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get).min(files.len());
     for _ in 0..workers {
-        let (files, next, stop, proxy) = (Arc::clone(&files), Arc::clone(&next), Arc::clone(stop), proxy.clone());
+        let (files, next, stop, proxy) = (Arc::clone(files), Arc::clone(&next), Arc::clone(stop), proxy.clone());
         thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let Some((id, tint, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
@@ -428,6 +477,24 @@ mod tests {
         };
         let r = ready(item, LIGHT.tint(0), false);
         assert_eq!(r.cloud.unwrap().points.as_ptr(), at);
+    }
+
+    // big files read two at a time, so their peaks don't add up; the
+    // others on every core
+    #[test]
+    fn at_most_two_big_files_at_once() {
+        let job = |i: u32, mb: u64| (FileId(i), [0.0; 3], PathBuf::from(format!("{mb}")));
+        let files: Vec<Job> = [5, 500, 2000, 50, 300, 1].iter().zip(0..).map(|(&mb, i)| job(i, mb)).collect();
+        let size = |p: &Path| p.to_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) << 20;
+        let ids = |jobs: &[Job]| jobs.iter().map(|j| j.0.0).collect::<Vec<_>>();
+        let got: Vec<_> = pools(files, 16, &size).into_iter().map(|(jobs, n)| (ids(&jobs), n)).collect();
+        assert_eq!(got, [(vec![1, 2, 4], 2), (vec![0, 3, 5], 3)]);
+        // one big file: one thread for it; no small ones: no pool for them
+        let got: Vec<_> = pools(vec![job(0, 500)], 16, &size)
+            .into_iter()
+            .map(|(jobs, n)| (ids(&jobs), n))
+            .collect();
+        assert_eq!(got, [(vec![0], 1)]);
     }
 
     // what a file can show, and today's rule as its auto
