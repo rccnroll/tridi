@@ -2,6 +2,8 @@
 
 // ========================================== Imports ========================================== {{{
 
+use std::borrow::Cow;
+
 use crate::{Cloud, Field, FormatError, FormatResult, Scalar, ScalarField, key, named_fields, narrow, split_header, unpack_rgb};
 
 // }}}
@@ -163,10 +165,11 @@ fn header_fields(names: &[String], sizes: &[String], types: &[String], counts: &
     Ok((fields, off, col))
 }
 
-/// The `total` bytes of points: the body as is, or unpacked from LZF.
-fn binary_data(plain: bool, body: &[u8], total: usize) -> Result<Vec<u8>, String> {
+/// The `total` bytes of points: the body as is (borrowed, not copied), or
+/// unpacked from LZF.
+fn binary_data(plain: bool, body: &[u8], total: usize) -> Result<Cow<'_, [u8]>, String> {
     if plain {
-        return Ok(body.get(..total).ok_or("truncated file")?.to_vec());
+        return Ok(Cow::Borrowed(body.get(..total).ok_or("truncated file")?));
     }
     let word = |i: usize| -> Option<usize> {
         let b = body.get(i..i.checked_add(4)?)?;
@@ -180,7 +183,7 @@ fn binary_data(plain: bool, body: &[u8], total: usize) -> Result<Vec<u8>, String
         .checked_add(packed)
         .and_then(|end| body.get(8..end))
         .ok_or("truncated file")?;
-    lzf(packed, total)
+    lzf(packed, total).map(Cow::Owned)
 }
 
 /// LZF, as PCL uses it for `binary_compressed`.
