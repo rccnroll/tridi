@@ -28,8 +28,9 @@ namespace {
 // FRAME_TRIANGLES each (2^20, 113 MB). A frame's length is a u32, so a part
 // over 4 GB (a bolt placed 2,000 times) must be split anyway; small frames
 // also keep the parent small, which holds a frame about three times while
-// it decodes it and can have one more waiting. A test builds this file with
-// smaller frames.
+// it decodes it, with one more waiting in its channel (bounded at one: then
+// this write waits on the full pipe). A test builds this file with smaller
+// frames.
 #ifndef FRAME_TRIANGLES
 #define FRAME_TRIANGLES (1u << 20)
 #endif

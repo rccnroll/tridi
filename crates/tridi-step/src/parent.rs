@@ -13,7 +13,7 @@ use std::{
     iter,
     path::Path,
     process::{Child, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     thread,
     time::{Duration, Instant},
 };
@@ -223,8 +223,7 @@ fn run(
     let (Some(out), Some(mut err)) = (child.0.stdout.take(), child.0.stderr.take()) else {
         return Err(StepError::Spawn(io::Error::other("the helper has no pipes")));
     };
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || read_frames(out, &tx));
+    let rx = frames(out);
     // on its own thread: a helper stuck on a full stderr would stop sending
     let errs = thread::spawn(move || {
         let mut e = String::new();
@@ -310,10 +309,20 @@ fn receive(
     }
 }
 
+/// The helper's stdout as frames, read on a thread of their own. One frame
+/// waits in the channel at most: the reader then blocks, the pipe fills and
+/// the helper waits in its write, so the frames of a big part never pile up
+/// in the parent.
+fn frames(out: impl Read + Send + 'static) -> Receiver<Frame> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || read_frames(out, &tx));
+    rx
+}
+
 /// The helper's stdout as frames, until it ends: a u32 count and that many
 /// u64 solid ids; then per solid one or more frames (a big one is split),
 /// each its u64 id, a u32 byte length and the bytes.
-fn read_frames(mut r: impl Read, tx: &Sender<Frame>) {
+fn read_frames(mut r: impl Read, tx: &SyncSender<Frame>) {
     fn u32_at(r: &mut impl Read) -> Option<usize> {
         let mut w = [0; 4];
         r.read_exact(&mut w).ok()?;
@@ -367,7 +376,16 @@ fn decode(bytes: &[u8], grey: [f32; 3]) -> StepMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, fs, path::PathBuf, process, process::Command};
+    use std::{
+        env, fs,
+        path::PathBuf,
+        process,
+        process::Command,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     fn data(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name)
@@ -495,10 +513,8 @@ mod tests {
         assert!(built.success(), "building main.cpp");
         let out = Command::new(&exe).arg("any.step").output().unwrap();
         fs::remove_dir_all(dir).unwrap();
-        let (tx, rx) = mpsc::channel();
-        read_frames(out.stdout.as_slice(), &tx);
-        drop(tx);
-        rx.iter()
+        frames(io::Cursor::new(out.stdout))
+            .iter()
             .filter_map(|f| match f {
                 Frame::Solid(id, bytes) => Some((id, bytes)),
                 Frame::Ids(_) => None,
@@ -526,6 +542,38 @@ mod tests {
             want,
             "the part, in order"
         );
+    }
+
+    /// A reader that counts the bytes read from it.
+    struct Counted(io::Cursor<Vec<u8>>, Arc<AtomicUsize>);
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1.fetch_add(n, Ordering::SeqCst);
+            Ok(n)
+        }
+    }
+
+    // frames come faster than the parent decodes them: the reader stays a
+    // frame ahead, no more, and the helper waits on the full pipe. Ten
+    // frames sent, none taken: the reader never reaches the end
+    #[test]
+    fn frames_wait_in_the_pipe() {
+        const FRAME: usize = 1 << 10;
+        let mut wire = [1_u32.to_le_bytes().as_slice(), &7_u64.to_le_bytes()].concat();
+        for _ in 0..10 {
+            wire.extend(7_u64.to_le_bytes());
+            wire.extend(u32::try_from(FRAME).unwrap().to_le_bytes());
+            wire.extend([0_u8; FRAME]);
+        }
+        let (all, read) = (wire.len(), Arc::new(AtomicUsize::new(0)));
+        let _rx = frames(Counted(io::Cursor::new(wire), Arc::clone(&read)));
+        let start = Instant::now();
+        while read.load(Ordering::SeqCst) < all && start.elapsed() < Duration::from_millis(500) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(read.load(Ordering::SeqCst) < all, "every frame was read ahead");
     }
 
     // the parent holds a frame about three times while it decodes it (the
