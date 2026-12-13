@@ -2251,12 +2251,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stl_io"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "567641995c51a3b8befddb13e1826187bcf7eb7ca8d13746bfd1cc5a22e89fa8"
-
-[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2379,7 +2373,6 @@ dependencies = [
  "gltf",
  "half",
  "image",
- "stl_io",
  "thiserror 2.0.21",
  "wavefront_obj",
  "web-sys",

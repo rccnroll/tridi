@@ -1,5 +1,5 @@
-//! What a file is: a cloud, or a mesh (glb/gltf/obj/stl through
-//! three-d-asset, ply/off with faces from the readers, step/stp through
+//! What a file is: a cloud, or a mesh (glb/gltf/obj through three-d-asset,
+//! stl and ply/off with faces from the readers, step/stp through
 //! tridi-step), and which way is up.
 
 // ========================================== Imports ========================================== {{{
@@ -17,7 +17,7 @@ use std::{
 };
 use three_d::{CpuMaterial, CpuModel, Mat4, Srgba, Vec3};
 use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAssets};
-use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields, open_file};
+use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields, load_stl, open_file};
 use wavefront_obj::{mtl, obj};
 
 use crate::Folder;
@@ -82,12 +82,12 @@ pub(crate) enum Purpose {
 }
 
 impl Purpose {
-    /// The most a glb, gltf, obj or stl and the files it names may hold
-    /// together. three-d-asset keeps the bytes, copies them into vertex
-    /// vectors, and the renderer copies those to the GPU: about three times
-    /// this at the peak (an OBJ, through `wavefront_obj`'s f64 vertices, six).
-    /// The window: what a laptop still has. A thumbnail, in the background,
-    /// one per file: a 5M-triangle STL (250 MB) still fits.
+    /// The most a glb, gltf or obj and the files it names may hold
+    /// together, and the window's STL. three-d-asset keeps the bytes, copies
+    /// them into vertex vectors, and the renderer copies those to the GPU:
+    /// about three times this at the peak (an OBJ, through `wavefront_obj`'s
+    /// f64 vertices, six). The window: what a laptop still has. A thumbnail,
+    /// in the background, one per file.
     fn model_bytes(self) -> u64 {
         match self {
             Self::View => 2 << 30,
@@ -155,7 +155,8 @@ pub enum Item {
 pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bool, part: &mut dyn FnMut(Item)) -> LoadResult<usize> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let model = match ext.as_str() {
-        "glb" | "gltf" | "obj" | "stl" => load_asset(path, &ext, purpose)?,
+        "stl" => stl(path, purpose)?,
+        "glb" | "gltf" | "obj" => load_asset(path, &ext, purpose)?,
         // a solid is never empty: the helper sends only those with triangles
         #[cfg(feature = "step")]
         "step" | "stp" => {
@@ -188,9 +189,9 @@ pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bo
     Ok(0)
 }
 
-/// Normals where missing or not one per vertex (three-d-asset gives an
-/// STL's one per facet, which the renderer refuses or misreads), and the
-/// grey for a primitive without a material, which would be white on white.
+/// Normals where missing or not one per vertex (a loader's normals of the
+/// wrong length the renderer refuses or misreads), and the grey for a
+/// primitive without a material, which would be white on white.
 fn finish(mut model: CpuModel, grey: [f32; 3]) -> Item {
     let slot = model.materials.len();
     let mut used = false;
@@ -259,7 +260,7 @@ pub fn up_for(gltf: bool) -> Vec3 {
 
 // ========================================== Helpers ========================================== {{{
 
-/// Reads a glb, gltf, obj or stl, and the files it names beside itself
+/// Reads a glb, gltf or obj, and the files it names beside itself
 /// (glTF buffers and images, an OBJ's material library and its textures).
 ///
 /// Not three-d-asset's `io::load`, which opens whatever path a model names:
@@ -380,6 +381,23 @@ fn read_charged(f: File, budget: &mut Budget) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// An STL, by our own reader: each facet its three corners, which gives it
+/// a facet's normal, flat, as the format means (CAD parts, 3D prints: hard
+/// edges). The window reads it whole, up to `model_bytes`; a thumbnail an
+/// even sample of its facets, whatever its size.
+fn stl(path: &Path, purpose: Purpose) -> LoadResult<CpuModel> {
+    if purpose == Purpose::View {
+        let size = open_file(path).and_then(|f| Budget::new(purpose.model_bytes()).charge(&f.metadata()?));
+        size.map_err(FormatError::Io)?;
+    }
+    let stl = load_stl(path, purpose.triangles())?;
+    Ok(model(TriMesh {
+        positions: Positions::F32(stl.positions.into_iter().map(Vec3::from).collect()),
+        indices: Indices::None,
+        ..Default::default()
+    }))
+}
+
 fn from_faces(c: Cloud) -> CpuModel {
     let colors = c.colors.map(|v| v.iter().map(|&[r, g, b]| Srgba::new(r, g, b, 255)).collect());
     model(TriMesh {
@@ -464,8 +482,9 @@ mod tests {
     use std::{
         env,
         ffi::{CString, OsStr},
+        fmt::Write as _,
         fs::{self, File},
-        io::Cursor,
+        io::{Cursor, Write},
         os::unix::{
             ffi::{OsStrExt, OsStringExt},
             fs::symlink,
@@ -561,31 +580,65 @@ mod tests {
         assert_eq!(tris(load(&tmp("q.obj", obj), LIGHT.mesh).unwrap()), Some(2));
     }
 
-    // the renderer takes a normal per vertex: an STL gives one per facet,
-    // which three-d-asset passes on as they are (a flat quad: 4 vertices,
-    // 2 facets)
-    #[test]
-    fn an_stl_has_a_normal_per_vertex() {
-        let facet = "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 1 1 0\nendloop\nendfacet\n";
-        let stl = format!(
-            "solid q\n{facet}{}endsolid q\n",
-            facet.replace("1 0 0\nvertex 1 1 0", "1 1 0\nvertex 0 1 0")
-        );
-        let normals = match load(&tmp("q.stl", stl.as_bytes()), LIGHT.mesh) {
+    /// The vertices and normals of a mesh read from `stl`.
+    fn stl_normals(name: &str, stl: &str) -> (usize, Vec<Vec3>) {
+        match load(&tmp(name, stl.as_bytes()), LIGHT.mesh) {
             Ok(Item::Mesh(m)) => match &m.geometries[0].geometry {
                 Geometry::Triangles(t) => (t.vertex_count(), t.normals.clone().unwrap_or_default()),
                 Geometry::Points(_) => (0, vec![]),
             },
             _ => (0, vec![]),
-        };
-        assert_eq!((normals.0, normals.1.len()), (4, 4));
+        }
+    }
+
+    /// An ascii STL of `facets`, each three corners; its normals left 0, as
+    /// many writers do.
+    fn stl_of(facets: &[[[f32; 3]; 3]]) -> String {
+        let mut s = "solid s\n".to_owned();
+        for f in facets {
+            s += "facet normal 0 0 0\nouter loop\n";
+            for [x, y, z] in f {
+                writeln!(s, "vertex {x} {y} {z}").unwrap();
+            }
+            s += "endloop\nendfacet\n";
+        }
+        s + "endsolid s\n"
+    }
+
+    // the renderer takes a normal per vertex, and an open surface (a flat
+    // quad, 2 facets over 4 corners) once made it panic
+    #[test]
+    fn an_stl_has_a_normal_per_vertex() {
+        let (vertices, normals) = stl_normals(
+            "q.stl",
+            &stl_of(&[
+                [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.]],
+                [[0., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            ]),
+        );
+        assert_eq!((vertices, normals.len()), (6, 6));
         assert!(
-            normals
-                .1
-                .iter()
-                .all(|n| three_d::InnerSpace::magnitude2(n - Vec3::unit_z()) < 1e-12),
+            normals.iter().all(|n| three_d::InnerSpace::magnitude2(n - Vec3::unit_z()) < 1e-12),
             "{normals:?}"
         );
+    }
+
+    // an STL is drawn flat: each corner has its facet's normal, so a cube's
+    // faces are three flat shades, not a blob smoothed over its edges
+    #[test]
+    fn an_stl_is_flat() {
+        let corner = |i: u8| [i & 1, i >> 1 & 1, i >> 2 & 1].map(f32::from);
+        // each face of the unit cube as two facets, wound outwards
+        let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let facets: Vec<[[f32; 3]; 3]> = quads
+            .iter()
+            .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
+            .map(|t| t.map(corner))
+            .collect();
+        let (vertices, normals) = stl_normals("cube.stl", &stl_of(&facets));
+        assert_eq!((vertices, normals.len()), (36, 36));
+        let axis = |n: &Vec3| [n.x, n.y, n.z].iter().filter(|v| v.abs() > 1.0 - 1e-6).count() == 1;
+        assert!(normals.iter().all(axis), "{normals:?}");
     }
 
     #[test]
@@ -760,20 +813,23 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    // a thumbnail reads a model of its budget at most, its own file
-    // counted: a bigger one is refused before it's read
+    // a thumbnail of a mesh of any size: one over the old 256 MiB budget is
+    // drawn from an even sample of its triangles, not refused
     #[test]
-    fn a_thumbnail_reads_no_model_over_its_budget() {
-        let dir = folder("thumb-cap");
+    fn a_thumbnail_reads_a_mesh_of_any_size() {
+        let dir = folder("thumb-big");
         let stl = dir.join("big.stl");
+        let facets: u32 = 5_400_000;
+        let mut f = File::create(&stl).unwrap();
+        f.write_all(&[[0; 80].as_slice(), &facets.to_le_bytes()].concat()).unwrap();
+        // sparse: the facets read as zeros, a point, but triangles all the same
+        f.set_len(84 + 50 * u64::from(facets)).unwrap();
+        assert!(f.metadata().unwrap().len() > 256 << 20);
         let purpose = Purpose::Thumbnail { size: 256 };
-        File::create(&stl).unwrap().set_len(purpose.model_bytes() + 1).unwrap();
-        let r = super::load(&stl, LIGHT.mesh, purpose, &|| false, &mut |_| {});
-        let refused = |e: &io::Error| e.kind() == ErrorKind::FileTooLarge;
-        assert!(
-            matches!(&r, Err(LoadError::Asset { source: three_d_asset::Error::FailedLoading(_, e), .. }) if refused(e)),
-            "{r:?}"
-        );
+        let mut drawn = None;
+        let r = super::load(&stl, LIGHT.mesh, purpose, &|| false, &mut |i| drawn = tris(i));
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(drawn, purpose.triangles());
         fs::remove_dir_all(dir).unwrap();
     }
 
