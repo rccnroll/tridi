@@ -32,6 +32,7 @@ use winit::error::EventLoopError;
 use load::Source;
 
 use crate::{Cloud, LoadError, RenderError, Theme};
+use tridi_formats::color_byte;
 
 // }}}
 
@@ -189,6 +190,8 @@ impl Viewer {
             // a pick names the point's place in what the caller passed
             c => (keep(points), c.map(keep), (kept.len() != points.len()).then_some(kept)),
         };
+        // as a file's: a byte a channel
+        let colors = colors.map(|c| c.into_iter().map(|c| c.map(color_byte)).collect());
         self.sources.push(Source::Cloud {
             name: name.to_owned(),
             cloud: Cloud {
@@ -310,7 +313,7 @@ mod tests {
         let v = Viewer::new().cloud("c", &points, Some(&[[0.1; 3], [0.2; 3], [0.3; 3], [0.4; 3]]));
         assert!(
             matches!(&v.sources[..], [Source::Cloud { cloud, .. }]
-                if cloud.points == [[1.0; 3], [2.0; 3]] && cloud.colors == Some(vec![[0.2; 3], [0.4; 3]])),
+                if cloud.points == [[1.0; 3], [2.0; 3]] && cloud.colors == Some(vec![[51; 3], [102; 3]])),
             "the finite points and their colors"
         );
         // a pick names the point's place in what the caller passed

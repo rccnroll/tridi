@@ -21,7 +21,7 @@ use crate::{
 /// open (`tint` given) one color for every point (our scans' grey rgb) says
 /// nothing, and two of them overlapping would look like one cloud.
 #[must_use]
-pub fn own_colors(c: &Cloud, tint: Option<[f32; 3]>) -> Option<&[[f32; 3]]> {
+pub fn own_colors(c: &Cloud, tint: Option<[f32; 3]>) -> Option<&[[u8; 3]]> {
     c.colors
         .as_deref()
         .filter(|v| tint.is_none() || !(v.len() > 1 && v.windows(2).all(|w| w.first() == w.last())))
@@ -111,11 +111,8 @@ mod tests {
                 "{f}"
             );
             let col = own_colors(&c, Some(LIGHT.palette[0])).unwrap();
-            assert!(
-                close(col[0], [0.0, 1.0, 0.2]) && close(col[39], [1.0, 0.0, 0.2]),
-                "{f}: {:?}",
-                col[0]
-            );
+            // 0.2 of 255 is 51
+            assert_eq!((col[0], col[39]), ([0, 255, 51], [255, 0, 51]), "{f}");
         }
     }
 
@@ -124,10 +121,10 @@ mod tests {
     #[test]
     fn single_color_tinted_only_with_several_files() {
         let grey = load_cloud(&tmp("grey.xyzrgb", b"0 0 0 0.5 0.5 0.5\n0 0 1 0.5 0.5 0.5\n")).unwrap();
-        assert!(own_colors(&grey, None).unwrap().iter().all(|&v| close(v, [0.5; 3])));
+        assert!(own_colors(&grey, None).unwrap().iter().all(|&v| v == [128; 3]));
         assert!(own_colors(&grey, Some(LIGHT.palette[2])).is_none());
         let two = load_cloud(&tmp("two.xyzrgb", b"0 0 0 0.5 0.5 0.5\n0 0 1 0.1 0.5 0.5\n")).unwrap();
-        assert!(close(own_colors(&two, Some(LIGHT.palette[2])).unwrap()[1], [0.1, 0.5, 0.5]));
+        assert_eq!(own_colors(&two, Some(LIGHT.palette[2])).unwrap()[1], [26, 128, 128]);
     }
 
     #[test]

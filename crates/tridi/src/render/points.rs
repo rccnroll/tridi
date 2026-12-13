@@ -43,7 +43,8 @@ const EDL_FS: &str = include_str!("shaders/edl_fs.glsl");
 /// A cloud on the GPU: everything any color mode needs, uploaded once.
 pub(super) struct Points {
     pos: VertexBuffer<[f32; 3]>,
-    color: Option<VertexBuffer<[f32; 3]>>,
+    /// sRGB bytes: an integer attribute, the shader divides it by 255
+    color: Option<VertexBuffer<[u8; 3]>>,
     normal: Option<VertexBuffer<[f32; 3]>>,
     /// None for a field that didn't run along the points
     fields: Vec<Option<Field>>,
@@ -65,7 +66,7 @@ impl Points {
         let n = i32::try_from(count).map_err(|_err| RenderError::TooManyPoints { count })?;
         let axes = [0, 1, 2].map(|a| range(input.points.iter().filter_map(|p| p.get(a).copied())));
         // a column shorter than the points would have GL read past its end
-        let vec3s = |v: Option<&[[f32; 3]]>| Some(VertexBuffer::new_with_data(ctx, v.filter(|v| v.len() == count)?));
+        let column = |v: Option<&[[f32; 3]]>| Some(VertexBuffer::new_with_data(ctx, v.filter(|v| v.len() == count)?));
         // a short field stays in its place, so `Shade::Field` keeps its index;
         // a NaN or infinite value goes up as the ramp's low end, since the
         // shader's clamp of a NaN is undefined
@@ -91,8 +92,10 @@ impl Points {
         });
         Ok(Self {
             pos: VertexBuffer::new_with_data(ctx, &input.points),
-            color: vec3s(input.colors.as_deref()),
-            normal: vec3s(normals.as_deref()),
+            color: (input.colors.as_deref())
+                .filter(|v| v.len() == count)
+                .map(|v| VertexBuffer::new_with_data(ctx, v)),
+            normal: column(normals.as_deref()),
             fields: fields.collect(),
             axes,
             n,

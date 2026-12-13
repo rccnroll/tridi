@@ -75,7 +75,7 @@ pub(crate) enum State {
 pub(crate) enum Upload {
     Mesh(CpuModel),
     Cloud {
-        colors: Option<Vec<[f32; 3]>>,
+        colors: Option<Vec<[u8; 3]>>,
         fields: Vec<Vec<f32>>,
     },
 }
@@ -362,7 +362,7 @@ mod tests {
     }
 
     /// Two points with these colors and these fields, all 0 and 1.
-    fn cloud(colors: Option<Vec<[f32; 3]>>, fields: &[&str]) -> Item {
+    fn cloud(colors: Option<Vec<[u8; 3]>>, fields: &[&str]) -> Item {
         let n = fields.len();
         let pcd = format!(
             "VERSION 0.7\nFIELDS x y z {}\nSIZE 4 4 4{}\nTYPE F F F{}\nCOUNT 1 1 1{}\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA ascii\n0 0 0{}\n1 1 1{}\n",
@@ -443,12 +443,12 @@ mod tests {
         assert_eq!(c.auto, ColorMode::Height);
         // several files: a tint, unless its own colors say something
         assert_eq!(ready(cloud(None, &[]), tint, true).caps.auto, ColorMode::Tint);
-        let grey = Some(vec![[0.5; 3]; 2]);
+        let grey = Some(vec![[128; 3]; 2]);
         let r = ready(cloud(grey.clone(), &[]), tint, true);
         assert!(r.caps.rgb);
         assert_eq!(r.caps.auto, ColorMode::Tint);
         assert_eq!(ready(cloud(grey, &[]), tint, false).caps.auto, ColorMode::Rgb);
-        let two = Some(vec![[0.5; 3], [0.1; 3]]);
+        let two = Some(vec![[128; 3], [26; 3]]);
         assert_eq!(ready(cloud(two, &[]), tint, true).caps.auto, ColorMode::Rgb);
     }
 }

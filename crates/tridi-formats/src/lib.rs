@@ -126,8 +126,9 @@ impl From<&str> for ReadError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cloud {
     pub points: Vec<[f32; 3]>,
-    /// 0..1, one per point, only if the file has them
-    pub colors: Option<Vec<[f32; 3]>>,
+    /// sRGB red, green and blue bytes, one per point, only if the file
+    /// has them
+    pub colors: Option<Vec<[u8; 3]>>,
     /// triangles as index triples, for ply/off files that have faces
     pub faces: Option<Vec<u32>>,
     /// each point's record in the file, 0-based, when some were dropped
@@ -232,9 +233,10 @@ fn read_cloud(r: &mut dyn BufRead, len: u64, ext: &str, opts: ReadOptions) -> Fo
         _ => return Err(FormatError::Unsupported { ext: ext.to_owned() }),
     };
     // NaNs: PCL organized clouds mark missing points that way (a mesh keeps
-    // them, or its indices would shift)
-    let keep: Vec<bool> = c.points.iter().map(|p| p.iter().all(|v| v.is_finite())).collect();
-    if c.faces.is_none() && keep.contains(&false) {
+    // them, or its indices would shift); the mask only if there are some
+    let finite = |p: &[f32; 3]| p.iter().all(|v| v.is_finite());
+    if c.faces.is_none() && !c.points.iter().all(finite) {
+        let keep: Vec<bool> = c.points.iter().map(finite).collect();
         // a sample's positions aren't the file's records: no index for it
         if opts.points.is_none() {
             c.index = Some(keep.iter().enumerate().filter(|(_, kept)| **kept).map(|(i, _)| i).collect());
@@ -499,10 +501,25 @@ pub(crate) fn narrow(v: f64) -> f32 {
     v
 }
 
-/// rgb packed in 32 bits (PCL writes it as a float, `Open3D` as U4) -> 0..1
-pub(crate) fn unpack_rgb(bits: u32) -> [f32; 3] {
-    let c = |s: u32| f32::from(u8::try_from((bits >> s) & 255).unwrap_or(0)) / 255.0;
-    [c(16), c(8), c(0)]
+/// rgb packed in 32 bits (PCL writes it as a float, `Open3D` as U4) -> its
+/// red, green and blue bytes
+pub(crate) fn unpack_rgb(bits: u32) -> [u8; 3] {
+    let [_, r, g, b] = bits.to_be_bytes();
+    [r, g, b]
+}
+
+/// A color channel 0..1 as a byte, to the nearest: what the GPU makes of it
+/// when it writes the pixel. Out of range is clamped, NaN is 0.
+#[must_use]
+pub fn color_byte(unit: f32) -> u8 {
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..255 first; a NaN casts to 0"
+    )]
+    let b = (unit.clamp(0.0, 1.0) * 255.0).round() as u8;
+    b
 }
 
 // }}}
@@ -512,7 +529,7 @@ pub(crate) fn unpack_rgb(bits: u32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{close, tmp};
+    use crate::test_support::tmp;
     use std::env;
 
     #[test]
@@ -702,7 +719,7 @@ mod tests {
         let mut columns = vec![vec![]; 5];
         for i in 0..n {
             let [red, green, blue] = rgb(i);
-            let [u0, u1, u2] = color_of(x(i));
+            let [u0, u1, u2] = rgb(i).map(|c| f32::from(c) / 255.0);
             ascii.extend(format!("{} {} 0 1 7\n", packed(i), x(i)).as_bytes());
             ply_ascii.extend(format!("{} 0 1 7 {red} {green} {blue}\n", x(i)).as_bytes());
             xyz.extend(format!("{} 0 1\n", x(i)).as_bytes());
@@ -751,8 +768,8 @@ mod tests {
         [i & 255, i >> 8, 77].map(|c| u8::try_from(c).unwrap())
     }
 
-    /// The color, 0..1, of `numbered`'s point whose x is `x`.
-    fn color_of(x: f32) -> [f32; 3] {
+    /// The color of `numbered`'s point whose x is `x`.
+    fn color_of(x: f32) -> [u8; 3] {
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
@@ -760,7 +777,7 @@ mod tests {
             reason = "x is a small whole number"
         )]
         let i = x as usize;
-        rgb(i).map(|c| f32::from(c) / 255.0)
+        rgb(i)
     }
 
     // a thumbnail's read: about the budget, from the whole cloud (each
@@ -788,7 +805,7 @@ mod tests {
                 assert!(c.colors.is_some(), "file {i} ({ext}): no colors");
                 let colors = c.colors.unwrap();
                 assert_eq!(colors.len(), kept, "file {i} ({ext})");
-                let wrong = c.points.iter().zip(&colors).filter(|(p, c)| !close(color_of(p[0]), **c)).count();
+                let wrong = c.points.iter().zip(&colors).filter(|(p, c)| color_of(p[0]) != **c).count();
                 assert_eq!(wrong, 0, "file {i} ({ext}): points with another's color");
             }
         }

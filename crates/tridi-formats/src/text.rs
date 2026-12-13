@@ -5,7 +5,7 @@
 use std::io::BufRead;
 
 use crate::{
-    Cloud, Lines, ReadError,
+    Cloud, Lines, ReadError, color_byte,
     sample::{Reservoir, Slot},
 };
 
@@ -39,9 +39,9 @@ pub(crate) fn read(r: &mut dyn BufRead, ext: &str, budget: Option<usize>) -> Res
         };
         let rest: Vec<f32> = words.map_while(|w| w.parse().ok()).collect();
         let c = match (ext, rest.as_slice()) {
-            ("xyzrgb", &[r, g, b, ..]) => Some([r, g, b]),
+            ("xyzrgb", &[r, g, b, ..]) => Some([r, g, b].map(color_byte)),
             // x y z intensity r g b, or x y z r g b
-            ("pts", &([_, r, g, b, ..] | [r, g, b])) => Some([r, g, b].map(|v| v / 255.0)),
+            ("pts", &([_, r, g, b, ..] | [r, g, b])) => Some([r, g, b].map(|v| color_byte(v / 255.0))),
             _ => None,
         };
         all_colored &= c.is_some();
@@ -75,10 +75,7 @@ pub(crate) fn read(r: &mut dyn BufRead, ext: &str, budget: Option<usize>) -> Res
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        load_cloud, parse_cloud,
-        test_support::{close, tmp},
-    };
+    use crate::{load_cloud, parse_cloud, test_support::tmp};
 
     #[test]
     fn text_formats() {
@@ -86,10 +83,10 @@ mod tests {
         assert_eq!(c.points.len(), 2);
         assert!(c.colors.is_none());
         let c = load_cloud(&tmp("a.xyzrgb", b"1 2 3 1 0 0\n")).unwrap();
-        assert!(close(c.colors.unwrap()[0], [1.0, 0.0, 0.0]));
+        assert_eq!(c.colors.unwrap()[0], [255, 0, 0]);
         let c = load_cloud(&tmp("a.pts", b"2\n1 2 3 -500 255 0 0\n4 5 6 -500 0 255 0\n")).unwrap();
         assert_eq!(c.points.len(), 2);
-        assert!(close(c.colors.unwrap()[1], [0.0, 1.0, 0.0]));
+        assert_eq!(c.colors.unwrap()[1], [0, 255, 0]);
     }
 
     #[test]

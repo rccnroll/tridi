@@ -6,7 +6,7 @@
 use std::io::{self, BufRead, Read};
 
 use crate::{
-    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, key, named_fields, narrow, read_header,
+    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, color_byte, key, named_fields, narrow, read_header,
     sample::{Reservoir, Sample, Slot},
 };
 
@@ -63,7 +63,7 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     let budget = opts.points.filter(|_| list.is_none());
     let sample = Sample::new(n, budget);
     // uchar colors are 0..255, float ones 0..1
-    let unit = |f: &Field, v: f64| if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 };
+    let unit = |f: &Field, v: f64| color_byte(if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 });
 
     // capped by the file's size, as in pcd.rs
     let cap = sample.most(n.min(len));
@@ -368,7 +368,7 @@ mod tests {
         let c = load_cloud(&tmp("a.ply", ascii)).unwrap();
         assert_eq!(c.points.len(), 2);
         assert!(close(c.points[1], [1.0, 2.0, 3.0]));
-        assert!(close(c.colors.unwrap()[1], [0.0, 0.0, 1.0]));
+        assert_eq!(c.colors.unwrap()[1], [0, 0, 255]);
 
         let mut bin = b"ply\nformat binary_little_endian 1.0\nelement vertex 2\nproperty double x\nproperty double y\nproperty double z\nend_header\n".to_vec();
         for v in [0.0_f64, 0.0, 0.0, 4.0, 5.0, 6.0] {

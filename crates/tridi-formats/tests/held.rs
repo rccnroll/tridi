@@ -76,7 +76,7 @@ mod tests {
     // compressed PCD whose header claims 2M points over a few KB of LZF (each
     // 3-byte instruction unpacking 264 bytes) holds no unpacked block
     #[test]
-    fn a_thumbnail_read_holds_the_sample_not_the_file() {
+    fn a_read_holds_the_cloud_not_the_file() {
         let n = 2_000_000;
         let dir = env::temp_dir().join(format!("tridi-held-{}", process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -132,6 +132,17 @@ mod tests {
             assert!(error.contains(&format!("line {line} ")), "{name}: {error}");
             assert!(held < 4 << 20, "{name}: {held} bytes held at once");
         }
+        // a full read of colored points holds 12 bytes of position and 3 of
+        // color a point, the colors as the file's bytes
+        let path = dir.join("rgb.pcd");
+        let mut rgb = format!("FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F U\nPOINTS {n}\nDATA binary\n").into_bytes();
+        rgb.resize(rgb.len() + n * 16, 1);
+        fs::write(&path, rgb).unwrap();
+        let held = peak(|| {
+            let (c, _) = load_cloud_with_fields(&path, ReadOptions::ALL).unwrap();
+            assert_eq!(c.colors.map(|c| c.len()), Some(n));
+        });
+        assert!(held < n * 16, "rgb.pcd: {held} bytes held at once for {n} points");
         fs::remove_dir_all(dir).unwrap();
     }
 }

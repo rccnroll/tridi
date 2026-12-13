@@ -186,7 +186,7 @@ impl Entry {
     /// Its cloud as the scene takes it: the points and normals it keeps,
     /// lent, with `colors` and `fields`, which only the GPU takes; None if
     /// it has no cloud.
-    pub(crate) fn points_in(&self, colors: Option<Vec<[f32; 3]>>, fields: Vec<Vec<f32>>) -> Option<PointsIn<'_>> {
+    pub(crate) fn points_in(&self, colors: Option<Vec<[u8; 3]>>, fields: Vec<Vec<f32>>) -> Option<PointsIn<'_>> {
         let c = self.cloud.as_ref()?;
         Some(PointsIn {
             points: Cow::Borrowed(&c.points),

@@ -29,7 +29,8 @@ pub enum Input<'a> {
 /// lines, and the upload reads them where they are.
 pub struct PointsIn<'a> {
     pub points: Cow<'a, [[f32; 3]]>,
-    pub colors: Option<Vec<[f32; 3]>>,
+    /// sRGB bytes, as the files hold them
+    pub colors: Option<Vec<[u8; 3]>>,
     pub normals: Option<Cow<'a, [[f32; 3]]>>,
     pub fields: Vec<Vec<f32>>,
 }

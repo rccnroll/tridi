@@ -131,7 +131,7 @@ struct Kept<'f> {
     xyz: [&'f Field; 3],
     rgb: Option<&'f Field>,
     points: Vec<[f32; 3]>,
-    colors: Option<Vec<[f32; 3]>>,
+    colors: Option<Vec<[u8; 3]>>,
     /// each scalar field read, with its values
     scalars: Vec<(&'f Field, Vec<f32>)>,
 }
@@ -521,7 +521,7 @@ mod tests {
         let packed = f32::from_bits(0x00ff_8000);
         let s = format!("FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS 1\nDATA ascii\n1 2 3 {packed:e}\n");
         let c = load_cloud(&tmp("pcl.pcd", s.as_bytes())).unwrap();
-        assert!(close(c.colors.unwrap()[0], [1.0, 128.0 / 255.0, 0.0]));
+        assert_eq!(c.colors.unwrap()[0], [255, 128, 0]);
     }
 
     // a field-major body handed over in pieces of any size, values cut

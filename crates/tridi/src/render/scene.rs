@@ -227,7 +227,7 @@ mod tests {
             let points: Vec<[f32; 3]> = (0..40_u16)
                 .flat_map(|r| (0..40_u16).map(move |c| [x + f32::from(c) / 80.0, f32::from(r) / 80.0 - 0.25, 0.0]))
                 .collect();
-            let colors = Some(vec![rgb; points.len()]);
+            let colors = Some(vec![rgb.map(tridi_formats::color_byte); points.len()]);
             Input::Points(PointsIn {
                 points: points.into(),
                 colors,

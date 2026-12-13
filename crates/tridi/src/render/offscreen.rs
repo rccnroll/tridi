@@ -233,7 +233,7 @@ mod tests {
             .flat_map(|row| (0..40_u16).map(move |col| [f32::from(col) / 40.0 - 0.5, f32::from(row) / 50.0 - 0.5, 1.0]))
             .collect();
         pts.extend((0..20_u16).map(|i| [0.0, 0.0, f32::from(i) / 20.0]));
-        let cols = vec![[0.0; 3]; pts.len()];
+        let cols = vec![[0; 3]; pts.len()];
         let input = Input::Points(PointsIn {
             points: pts.into(),
             colors: Some(cols),
@@ -262,7 +262,7 @@ mod tests {
         let field = points.iter().map(|p| p[0] + 0.5).collect();
         let input = Input::Points(PointsIn {
             points: points.into(),
-            colors: Some(vec![[0.0, 1.0, 0.0]; n]),
+            colors: Some(vec![[0, 255, 0]; n]),
             normals: Some(vec![[0.0, 0.0, 1.0]; n].into()),
             fields: vec![field],
         });

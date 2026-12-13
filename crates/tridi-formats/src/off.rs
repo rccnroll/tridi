@@ -2,7 +2,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::{Cloud, FormatError, FormatResult};
+use crate::{Cloud, FormatError, FormatResult, color_byte};
 
 // }}}
 
@@ -60,7 +60,7 @@ fn parse(raw: &[u8]) -> Result<Cloud, String> {
                 return Err("COFF vertex without color".into());
             };
             let k = if [r, g, b].iter().any(|&v| v > 1.0) { 255.0 } else { 1.0 };
-            cols.push([r, g, b].map(|v| v / k));
+            cols.push([r, g, b].map(|v| color_byte(v / k)));
         }
     }
     if points.len() < n {

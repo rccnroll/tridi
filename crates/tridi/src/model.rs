@@ -349,7 +349,7 @@ fn read_charged(f: File, budget: &mut Budget) -> io::Result<Vec<u8>> {
 }
 
 fn from_faces(c: Cloud) -> CpuModel {
-    let colors = c.colors.map(|v| v.iter().map(|c| Srgba::from([c[0], c[1], c[2], 1.0])).collect());
+    let colors = c.colors.map(|v| v.iter().map(|&[r, g, b]| Srgba::new(r, g, b, 255)).collect());
     model(TriMesh {
         positions: Positions::F32(c.points.into_iter().map(Vec3::from).collect()),
         indices: Indices::U32(c.faces.unwrap_or_default()),
