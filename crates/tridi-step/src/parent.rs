@@ -311,8 +311,8 @@ fn receive(
 }
 
 /// The helper's stdout as frames, until it ends: a u32 count and that many
-/// u64 solid ids; then per solid its u64 id, a u32 byte length and the
-/// bytes.
+/// u64 solid ids; then per solid one or more frames (a big one is split),
+/// each its u64 id, a u32 byte length and the bytes.
 fn read_frames(mut r: impl Read, tx: &Sender<Frame>) {
     fn u32_at(r: &mut impl Read) -> Option<usize> {
         let mut w = [0; 4];
@@ -367,7 +367,7 @@ fn decode(bytes: &[u8], grey: [f32; 3]) -> StepMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, fs, path::PathBuf, process};
+    use std::{env, fs, path::PathBuf, process, process::Command};
 
     fn data(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name)
@@ -460,6 +460,64 @@ mod tests {
         let ms = solids("cube.step", Purpose::Thumbnail);
         assert_eq!(triangles(&ms), 12);
         assert_eq!(bbox(&ms), ([0.0; 3], [1.0; 3]));
+    }
+
+    // a part over 4 GB on the wire (a bolt placed 2,000 times) would wrap
+    // its frame's u32 length and garble every frame after it: it comes as
+    // frames of whole triangles under one id. main.cpp built with 2-triangle
+    // frames, against a tessellator that hands over 5 triangles
+    #[test]
+    fn big_part_comes_in_frames() {
+        const STUB: &str = r#"
+            #include <cstddef>
+            #include <cstdint>
+            #include <vector>
+            using IdsFn = int (*)(void *, const uint64_t *, size_t);
+            using PartFn = int (*)(void *, uint64_t, const float *, size_t);
+            extern "C" int tridi_step_tessellate(const char *, int, const uint64_t *, size_t, void *ctx, IdsFn ids, PartFn part) {
+                uint64_t list[] = {1, 2};
+                std::vector<float> v(5 * 3 * 9);
+                for (size_t i = 0; i < v.size(); i++) v[i] = float(i);
+                return ids(ctx, list, 2) || part(ctx, 1, v.data(), v.size()) || part(ctx, 2, nullptr, 0);
+            }"#;
+        let dir = env::temp_dir().join(format!("tridi-step-frames-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (stub, exe) = (dir.join("stub.cpp"), dir.join("helper"));
+        fs::write(&stub, STUB).unwrap();
+        let cxx = env::var_os("CXX").unwrap_or_else(|| "c++".into());
+        let built = Command::new(cxx)
+            .args(["-std=c++17", "-DFRAME_TRIANGLES=2", "-pthread", "-o"])
+            .arg(&exe)
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("helper/main.cpp"))
+            .arg(&stub)
+            .status()
+            .unwrap();
+        assert!(built.success(), "building main.cpp");
+        let out = Command::new(&exe).arg("any.step").output().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let (tx, rx) = mpsc::channel();
+        read_frames(out.stdout.as_slice(), &tx);
+        drop(tx);
+        let frames: Vec<(u64, Vec<u8>)> = rx
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Solid(id, bytes) => Some((id, bytes)),
+                Frame::Ids(_) => None,
+            })
+            .collect();
+        let t = 3 * FLOATS * 4;
+        let sizes: Vec<(u64, usize)> = frames.iter().map(|(id, b)| (*id, b.len())).collect();
+        assert_eq!(
+            sizes,
+            [(1, 2 * t), (1, 2 * t), (1, t), (2, 0)],
+            "frames of at most 2 triangles, an empty part in one"
+        );
+        let want: Vec<u8> = (0_u16..5 * 3 * 9).flat_map(|i| f32::from(i).to_le_bytes()).collect();
+        assert_eq!(
+            frames.into_iter().flat_map(|(_, b)| b).collect::<Vec<u8>>(),
+            want,
+            "the part, in order"
+        );
     }
 
     #[test]
