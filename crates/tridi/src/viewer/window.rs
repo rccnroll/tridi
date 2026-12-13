@@ -28,7 +28,7 @@ use winit::{
     window::Window,
 };
 
-use super::{ViewError, ViewResult, load::Loaded};
+use super::{ViewError, ViewResult, load::UserEvent};
 use crate::{RenderError, Scene, Theme, quiet_stderr};
 
 // }}}
@@ -38,7 +38,7 @@ use crate::{RenderError, Scene, Theme, quiet_stderr};
 thread_local! {
     /// winit makes one event loop per process; it lives with the thread that
     /// first showed a window, and every later window reuses it.
-    static EVENTS: RefCell<Option<EventLoop<Loaded>>> = const { RefCell::new(None) };
+    static EVENTS: RefCell<Option<EventLoop<UserEvent>>> = const { RefCell::new(None) };
 }
 
 /// The first build failed for want of a display. winit counts it as made all
@@ -48,12 +48,12 @@ static NO_DISPLAY: AtomicBool = AtomicBool::new(false);
 
 /// Runs `f` on this thread's event loop, made on first use; another thread
 /// than the one that made it gets [`ViewError::OtherThread`].
-pub(crate) fn with_event_loop<T, F: FnOnce(&mut EventLoop<Loaded>) -> ViewResult<T>>(f: F) -> ViewResult<T> {
+pub(crate) fn with_event_loop<T, F: FnOnce(&mut EventLoop<UserEvent>) -> ViewResult<T>>(f: F) -> ViewResult<T> {
     EVENTS.with_borrow_mut(|slot| {
         let events = if let Some(e) = slot {
             e
         } else {
-            let mut b = EventLoop::<Loaded>::with_user_event();
+            let mut b = EventLoop::<UserEvent>::with_user_event();
             // a library may be called off the main thread (a test is): Linux allows it
             EventLoopBuilderExtWayland::with_any_thread(&mut b, true);
             slot.insert(b.build().map_err(|e| match e {

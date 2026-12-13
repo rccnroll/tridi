@@ -8,11 +8,13 @@ mod action;
 mod app;
 mod camera;
 mod document;
+mod frame;
 mod input;
 mod load;
 mod navigate;
 mod normals;
 mod overlay;
+mod services;
 mod view;
 mod window;
 

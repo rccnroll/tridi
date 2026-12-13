@@ -103,8 +103,8 @@ impl Generation {
     }
 }
 
-/// What a loader thread sends the event loop.
-pub(crate) enum Loaded {
+/// What other threads send the event loop: the loaders' pieces, the desktop's scheme.
+pub(crate) enum UserEvent {
     /// the file `id`, or one of its solids if it's STEP; boxed, as it's
     /// much bigger than `Done`
     Part {
@@ -124,7 +124,7 @@ pub(crate) enum Loaded {
     Scheme(u32),
 }
 
-impl Loaded {
+impl UserEvent {
     /// Whether it was sent for the window of generation `g`.
     pub(crate) fn is_for(&self, g: Generation) -> bool {
         match self {
@@ -144,7 +144,7 @@ pub(crate) fn load_all(
     jobs: Vec<(FileId, [f32; 3], Source)>,
     generation: Generation,
     stop: &Arc<AtomicBool>,
-    proxy: &EventLoopProxy<Loaded>,
+    proxy: &EventLoopProxy<UserEvent>,
 ) {
     let several = jobs.len() > 1;
     let mut files = vec![];
@@ -154,10 +154,10 @@ pub(crate) fn load_all(
             Source::Cloud { cloud, .. } => {
                 let ready = Box::new(ready(Item::Cloud(cloud, vec![]), tint, several));
                 // the event loop is gone: nobody to show it to
-                if proxy.send_event(Loaded::Part { generation, id, ready }).is_err() {
+                if proxy.send_event(UserEvent::Part { generation, id, ready }).is_err() {
                     return;
                 }
-                let done = Loaded::Done {
+                let done = UserEvent::Done {
                     generation,
                     id,
                     result: Ok(0),
@@ -185,7 +185,7 @@ pub(crate) fn load_all(
                         return;
                     }
                     #[expect(clippy::let_underscore_must_use, reason = "a closed window is found out below")]
-                    let _ = proxy.send_event(Loaded::Part {
+                    let _ = proxy.send_event(UserEvent::Part {
                         generation,
                         id,
                         ready: Box::new(ready(item, tint, several)),
@@ -197,7 +197,7 @@ pub(crate) fn load_all(
                     break;
                 }
                 // the event loop is gone (the thread that ran it ended)
-                if proxy.send_event(Loaded::Done { generation, id, result }).is_err() {
+                if proxy.send_event(UserEvent::Done { generation, id, result }).is_err() {
                     break;
                 }
             }
@@ -336,7 +336,7 @@ mod tests {
         let old = Generation::next();
         assert_ne!(ours, old);
         assert!(
-            Loaded::Done {
+            UserEvent::Done {
                 generation: ours,
                 id: FileId(0),
                 result: Ok(0)
@@ -344,7 +344,7 @@ mod tests {
             .is_for(ours)
         );
         assert!(
-            !Loaded::Done {
+            !UserEvent::Done {
                 generation: old,
                 id: FileId(0),
                 result: Ok(0)

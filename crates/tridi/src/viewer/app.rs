@@ -3,23 +3,18 @@
 
 // ========================================== Imports ========================================== {{{
 
-use glutin::prelude::*;
 use glutin_winit::GlWindow;
 use std::{
-    env,
     error::Error,
     fmt,
     io::Write,
     iter, mem,
-    path::{Path, PathBuf},
-    ptr,
     sync::{
         Arc, Once,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
-use three_d::{ClearState, Modifiers, PhysicalPoint, RenderTarget, SquareMatrix};
+use three_d::{Modifiers, PhysicalPoint};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, StartCause, WindowEvent},
@@ -30,23 +25,19 @@ use winit::{
 
 use super::{
     Shown, ViewError, ViewResult, Viewer,
-    action::{
-        Action, Effects, Model, PANEL_ROWS, Panels, apply, base_style, caps, file_styles, file_tint, layer_styles, legend_mode,
-        legend_size, on,
-    },
-    camera::{depth_at, parse_view, unproject},
-    document::{Document, Entry, done_line},
+    action::{Action, Effects, Model, Panels, apply},
+    camera::parse_view,
+    document::{Document, done_line},
+    frame::{self, Mirror, Reads, fit_window},
     input::{self, mouse_button, wheel, wheel_either},
-    load::{Generation, Loaded, Ready, Source, State, load_all},
-    normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    overlay::{Look, PanelView, draw_marks, draw_normals, hint, note, overlay, picker, picks_panel, row, status_line},
+    load::{Generation, Ready, Source, State, UserEvent, load_all},
+    normals::NormalLines,
+    services::Services,
     view::ViewState,
-    window::{Gl, scale, viewport, visuals, with_event_loop},
+    window::{Gl, scale, with_event_loop},
 };
 use crate::{
-    FileId, Input, LoadError, LoadResult, Style, Theme,
-    display::{ColorMode, settings},
-    is_gltf, pick,
+    FileId, Input, LoadError, LoadResult, Theme, is_gltf,
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
     up_for,
 };
@@ -55,18 +46,9 @@ use crate::{
 
 // ========================================= Constants ========================================= {{{
 
-/// The theme's palette color normals facing away from the eye are drawn in: its orange.
-const WARNING: usize = 4;
-
 /// The desktop's `color-scheme` is watched from the first window that
 /// follows it on, by one thread for the process's one event loop.
 static WATCHING: Once = Once::new();
-
-/// How long the note of a copy, a paste or a screenshot stays.
-const COPIED_FOR: Duration = Duration::from_secs(2);
-
-/// A file's name in the picks panel, characters at most.
-const NAME_MAX: usize = 28;
 
 // }}}
 
@@ -109,18 +91,15 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         },
         input: input::Input::default(),
         normal_lines: NormalLines::default(),
-        orbit_at: None,
-        pick_at: None,
-        drawn: Drawn::opened(theme),
+        reads: Reads::default(),
+        mirror: Mirror::opened(theme),
         follow: forced.is_none(),
         app_id,
         out,
         gl: None,
         err: None,
         failed: vec![],
-        shot: false,
-        clipboard: None,
-        copied: None,
+        services: Services::default(),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let ran = with_event_loop(|events| {
@@ -129,7 +108,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
                 let proxy = events.create_proxy();
                 watch(move |scheme| {
                     // the event loop is gone: nobody to switch
-                    if proxy.send_event(Loaded::Scheme(scheme)).is_err() {
+                    if proxy.send_event(UserEvent::Scheme(scheme)).is_err() {
                         debug!("color scheme {scheme}: no event loop");
                     }
                 });
@@ -160,17 +139,13 @@ struct App {
     input: input::Input,
     /// N's lines on screen, kept while the view doesn't change
     normal_lines: NormalLines,
-    /// a double click's pixel, physical, from the top left: the next frame
-    /// reads the depth there and orbits around what it hits
-    orbit_at: Option<(f32, f32)>,
-    /// a Shift click's pixel that found no cloud point, physical, from the
-    /// top left: the next frame reads the depth there and picks the mesh's
-    /// surface it hits
-    pick_at: Option<(f32, f32)>,
+    /// what the next frame reads back: a double click's depth, a Shift
+    /// click's surface, F12's pixels
+    reads: Reads,
     /// files not read yet
     pending: usize,
     /// what the scene and the panels were last told of the model
-    drawn: Drawn,
+    mirror: Mirror,
     /// no theme forced: the desktop's is followed
     follow: bool,
     /// the Wayland `app_id` the dock groups the window by
@@ -183,48 +158,8 @@ struct App {
     err: Option<ViewError>,
     /// the files that failed, and why
     failed: Vec<(String, LoadError)>,
-    /// F12: the next frame saves the scene to a PNG
-    shot: bool,
-    /// made at the first copy, and kept: on X11 what's copied goes with it
-    clipboard: Option<arboard::Clipboard>,
-    /// when the last copy or paste was, and the note that says how it went
-    copied: Option<(Instant, String)>,
-}
-
-/// The guides and the theme the GL scene and egui were last set to: the
-/// frame sets them again where the model differs.
-struct Drawn {
-    axes: bool,
-    grid: bool,
-    theme: &'static Theme,
-}
-
-impl Drawn {
-    /// What a window opens with: the triad on, no grid, `theme`'s ramp and panels.
-    fn opened(theme: &'static Theme) -> Self {
-        Self {
-            axes: true,
-            grid: false,
-            theme,
-        }
-    }
-
-    /// The scene's guides and ramp and egui's look set to the model's, where they differ.
-    fn mirror(&mut self, gl: &mut Gl, m: &Model) {
-        if self.axes != m.view.axes {
-            gl.scene.set_axes(m.view.axes);
-            self.axes = m.view.axes;
-        }
-        if self.grid != m.view.grid {
-            gl.scene.set_grid(m.view.grid);
-            self.grid = m.view.grid;
-        }
-        if self.theme.name != m.theme.name {
-            gl.scene.set_ramp(m.theme.ramp, m.theme.scale());
-            gl.gui.context().set_visuals(visuals(m.theme));
-            self.theme = m.theme;
-        }
-    }
+    /// the clipboard, and the note of the last copy, paste or screenshot
+    services: Services,
 }
 
 impl App {
@@ -302,7 +237,7 @@ impl App {
             let names: Vec<&str> = self.model.doc.entries().iter().map(|f| f.name.as_str()).collect();
             let gl = Gl::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up)?;
             fit_window(&mut self.model.view, &gl.window);
-            self.drawn = Drawn::opened(self.model.theme);
+            self.mirror = Mirror::opened(self.model.theme);
             self.gl = Some(gl);
         }
         let bounds = self.model.doc.bounds();
@@ -334,14 +269,14 @@ impl App {
         for line in lines {
             tell(&mut *self.out, format_args!("{line}"));
         }
-        self.orbit_at = orbit_at.or(self.orbit_at);
-        self.pick_at = pick_at.or(self.pick_at);
-        self.shot |= screenshot;
+        self.reads.orbit_at = orbit_at.or(self.reads.orbit_at);
+        self.reads.pick_at = pick_at.or(self.reads.pick_at);
+        self.reads.shot |= screenshot;
         if let Some((text, done)) = clipboard {
-            self.clip(text, done);
+            self.services.copy(text, done);
         }
         if let Some(note) = note {
-            self.copied = Some((Instant::now(), note));
+            self.services.note(note);
         }
         if paste {
             self.paste(event_loop);
@@ -355,149 +290,17 @@ impl App {
         self.request_redraw();
     }
 
-    /// `text` to the clipboard; the note says `done` for a while, or why not.
-    fn clip(&mut self, text: String, done: String) {
-        let said = match self.clipboard().map(|c| c.set_text(text)) {
-            Some(Ok(())) => done,
-            Some(Err(e)) => {
-                warn!("cannot copy: {e}");
-                "cannot copy".to_owned()
-            }
-            None => "no clipboard".to_owned(),
-        };
-        self.copied = Some((Instant::now(), said));
-    }
-
     /// Ctrl+V: the view the clipboard holds, as Ctrl+C wrote it; anything
     /// else leaves the view as it is and the note says so.
     fn paste(&mut self, event_loop: &ActiveEventLoop) {
-        let view = match self.clipboard().map(arboard::Clipboard::get_text) {
-            Some(Ok(text)) => parse_view(&text),
-            Some(Err(_)) => None,
-            None => return self.copied = Some((Instant::now(), "no clipboard".to_owned())),
-        };
+        let Some(text) = self.services.paste() else { return };
         if self.gl.is_none() {
             return;
         }
-        match view {
+        match parse_view(&text) {
             Some(v) => self.act(event_loop, Action::SetCamera(v)),
-            None => self.copied = Some((Instant::now(), "not a view".to_owned())),
+            None => self.services.note("not a view".to_owned()),
         }
-    }
-
-    /// F12's picture, `width` by `height` pixels top row first, saved as a
-    /// PNG where `screenshot_path` says; its path on stdout, and a note.
-    fn save_shot(&mut self, pixels: &[[u8; 4]], width: u32, height: u32) {
-        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        let pictures = env::var_os("XDG_PICTURES_DIR").or_else(|| env::var_os("HOME")).map(PathBuf::from);
-        let path = screenshot_path(&cwd, pictures.as_deref(), local_now());
-        // the window is opaque: no alpha
-        let rgb: Vec<u8> = pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
-        let saved = image::save_buffer_with_format(&path, &rgb, width, height, image::ExtendedColorType::Rgb8, image::ImageFormat::Png);
-        let note = match saved {
-            Ok(()) => {
-                tell(&mut *self.out, format_args!("screenshot: {}", path.display()));
-                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                format!("saved {name}")
-            }
-            Err(e) => {
-                warn!("cannot save {}: {e}", path.display());
-                "cannot save the screenshot".to_owned()
-            }
-        };
-        self.copied = Some((Instant::now(), note));
-    }
-
-    /// The clipboard, made the first time: on X11 what's copied goes with it.
-    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
-        if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().map_err(|e| warn!("no clipboard: {e}")).ok();
-        }
-        self.clipboard.as_mut()
-    }
-
-    /// Where the picks are on screen, numbered from 1: those of shown files,
-    /// in view.
-    fn marks(&self) -> Vec<(usize, (f32, f32))> {
-        if self.gl.is_none() {
-            return vec![];
-        }
-        let mvp = self.model.view.cam.projection() * self.model.view.cam.view();
-        let size = self.model.view.logical;
-        // a surface pick of no one file always shows
-        let shown = |file: Option<FileId>| file.is_none_or(|f| self.model.doc.get(f).is_some_and(on));
-        (self.model.doc.picks.iter().enumerate())
-            .filter(|(_, p)| shown(p.file))
-            .filter_map(|(n, p)| Some((n + 1, pick::screen(p.at, mvp, size)?)))
-            .collect()
-    }
-
-    /// What the picks panel shows, if it's open: the picks in view, each
-    /// with its place in `picks`, its row, its file's name when there are
-    /// several files, and whether that file is shown.
-    fn panel_view(&self) -> PanelView {
-        let mut view = PanelView::default();
-        if self.gl.is_none() || !self.model.panels.picks {
-            return view;
-        }
-        let shown = |file: Option<FileId>| file.is_none_or(|f| self.model.doc.get(f).is_some_and(on));
-        let picks = &self.model.doc.picks;
-        let range = pick::shown(picks.len(), self.model.panels.top, PANEL_ROWS);
-        (view.above, view.below) = (range.start, picks.len() - range.end);
-        for (n, p) in picks.iter().enumerate().take(range.end).skip(range.start) {
-            let name = (self.model.doc.entries().len() > 1).then(|| {
-                p.file
-                    .and_then(|f| self.model.doc.get(f))
-                    .map_or_else(String::new, |f| pick::short_name(&f.name, NAME_MAX))
-            });
-            let prev = n.checked_sub(1).and_then(|k| picks.get(k));
-            view.rows.push((n, pick::row(n + 1, p, prev), name, shown(p.file)));
-        }
-        view
-    }
-
-    /// The style of each layer drawn this frame, by its file's id, sizes in
-    /// physical pixels at `dpr`.
-    fn styles(&self, dpr: f32) -> Vec<(FileId, Style)> {
-        let per_file = file_styles(&self.model.view.display, self.model.doc.entries(), self.model.theme, dpr);
-        let files = self.model.doc.entries().iter().zip(per_file);
-        layer_styles(base_style(&self.model.view.display, dpr), files)
-    }
-
-    /// What each file's legend row says of how it's drawn.
-    fn looks(&self) -> Vec<Option<Look>> {
-        let all = &self.model.view.display;
-        (self.model.doc.entries().iter())
-            .map(|f| {
-                let State::Shown { caps, tint, .. } = &f.state else { return None };
-                let s = settings(all, &f.overrides, caps, *tint);
-                Some(Look {
-                    swatch: (s.color == ColorMode::Tint).then_some(s.tint),
-                    size: legend_size(all, &s),
-                    mode: legend_mode(all, &f.overrides, &s.color),
-                })
-            })
-            .collect()
-    }
-
-    /// The file `id`'s tint, its own or its base one, once it's shown.
-    fn tint(&self, id: FileId) -> Option<[f32; 3]> {
-        self.model.doc.get(id).and_then(file_tint)
-    }
-
-    /// The files N draws the normals of, by their place in the legend:
-    /// shown, with normals on and some to draw.
-    fn normals_on(&self) -> Vec<usize> {
-        if self.gl.is_none() {
-            return vec![];
-        }
-        (self.model.doc.entries().iter().enumerate())
-            .filter(|(_, f)| {
-                let wanted = caps(f).is_some_and(|c| settings(&self.model.view.display, &f.overrides, c, [0.0; 3]).normals);
-                on(f) && wanted && !f.normals.1.is_empty()
-            })
-            .map(|(i, _)| i)
-            .collect()
     }
 
     /// The pointer for where the cursor is now, if it isn't `was` any more:
@@ -515,119 +318,47 @@ impl App {
         }
     }
 
-    /// Draws the scene and the panels, and shows the frame.
+    /// Draws the frame, then does what it read back: the picker's color,
+    /// a surface pick, F12's file, a double click's orbit.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(gl) = self.gl.as_mut() {
-            fit_window(&mut self.model.view, &gl.window);
-            self.drawn.mirror(gl, &self.model);
-        }
-        let marks = self.marks();
-        let normals_on = self.normals_on();
-        // a line says its file: its tint, the one its swatch shows in tint mode
-        let line_colors: Vec<[f32; 3]> = (self.model.doc.entries().iter())
-            .map(|f| file_tint(f).unwrap_or_else(|| self.model.theme.tint(f.slot)))
-            .collect();
-        // the palette has six colors: always there
-        let away = self.model.theme.palette.get(WARNING).copied().unwrap_or_default();
-        let lines = self.panel_view();
-        // "copied" stays a while, then a timer redraws without it
-        self.copied = self.copied.take().filter(|(t, _)| t.elapsed() < COPIED_FOR);
-        if let Some((t, _)) = &self.copied {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(*t + COPIED_FOR));
-        }
-        let status = self.copied.as_ref().map(|(_, s)| s.as_str());
-        let looks = self.looks();
-        let tint = self.model.panels.picker.and_then(|id| self.tint(id));
-        let (dpr, vp) = (self.model.view.dpr, self.model.view.viewport);
-        let styles = self.styles(dpr);
         let Some(gl) = self.gl.as_mut() else { return };
-        let screen = RenderTarget::screen(&gl.context, vp.width, vp.height);
-        let [r, g, b] = self.model.theme.bg;
-        screen.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
-        gl.scene.render(&screen, &self.model.view.cam, &styles);
-        // F12: the scene alone, the panels not drawn yet; three-d's
-        // read_color gives the top row first
-        let shot = mem::take(&mut self.shot).then(|| (screen.read_color::<[u8; 4]>(), vp.width, vp.height));
-        // a double click's point, from the depth the scene left (the panels
-        // come next); Some(None) on the background
-        let surface = |px| {
-            let (px, d) = depth_at(&screen, vp, px)?;
-            unproject(&self.model.view.cam, px, d)
+        self.mirror.mirror(gl, &self.model);
+        // the note stays a while, then a timer redraws without it
+        let note = self.services.current();
+        if let Some((until, _)) = note {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+        }
+        let reads = mem::take(&mut self.reads);
+        let note = note.map(|(_, s)| s);
+        let drawn = match frame::redraw(gl, &mut self.model, &mut self.input, &mut self.normal_lines, note, reads) {
+            Ok(d) => d,
+            Err(e) => {
+                self.err = Some(e);
+                return event_loop.exit();
+            }
         };
-        let center = self.orbit_at.take().map(surface);
-        // a Shift click on no cloud point: the surface under it, if any
-        let picked = self.pick_at.take().and_then(surface);
-        // N's lines, now that the scene's depth hides what it covers; a
-        // moving view's are a stride of the points: the next frame, all
-        let files: Vec<FileNormals> = (normals_on.iter())
-            .filter_map(|&i| Some(file_normals(i, self.model.doc.entries().get(i)?)))
-            .collect();
-        // each file's switch, once it's in the scene: one turned on or off,
-        // or a new one, changes what covers the points
-        let visible: Vec<Option<bool>> = self.model.doc.entries().iter().map(|f| f.in_scene.then_some(f.visible)).collect();
-        let normal_lines = normal_lines(&mut self.normal_lines, &files, &self.model.view, &visible, &screen);
-        if !files.is_empty() && !self.normal_lines.complete() {
-            gl.window.request_redraw();
-        }
-        let (legend, help) = (self.model.panels.legend, self.model.panels.help);
-        let v = &self.model.view;
-        let state = status_line(v.ortho, v.fov, v.display.size_step, v.orbit_point, gl.scene.grid_size(&v.cam));
-        let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
-        let input = &mut self.input;
-        let (hover, over) = (row(&input.rows, input.cursor), row(&input.panel_rows, input.cursor));
-        let (rows, swatches) = (&mut input.rows, &mut input.swatches);
-        let (panel_rows, panel_rect) = (&mut input.panel_rows, &mut input.panel_rect);
-        let mut events = mem::take(&mut input.gui_events);
-        let (open, mut color) = (self.model.panels.picker, tint);
-        let mut shown = None;
-        gl.gui.update(&mut events, ms, vp, dpr, |ui| {
-            (*rows, *swatches) = overlay(ui, self.model.doc.entries(), &looks, hover, legend, help);
-            hint(ui, self.model.doc.entries(), help, &state);
-            if let (Some(id), Some(c)) = (open, color.as_mut()) {
-                shown = picker(ui, rows, id, c);
-            }
-            (*panel_rows, *panel_rect) = picks_panel(ui, &lines, over, status);
-            if let Some(s) = status.filter(|_| lines.rows.is_empty()) {
-                note(ui, s);
-            }
-            draw_normals(ui, &normal_lines, &line_colors, away);
-            draw_marks(ui, &marks, over);
-        });
-        if let Err(e) = screen.write(|| gl.gui.render()) {
-            warn!("cannot draw the panels: {e}");
-        }
-        // egui sizes a new area on one frame and shows it on the next
-        if gl.gui.context().has_requested_repaint() {
-            gl.window.request_redraw();
-        }
-        if let Err(source) = gl.surface.swap_buffers(&gl.ctx) {
-            self.err = Some(ViewError::Gl {
-                step: "show the frame",
-                source,
-            });
-            event_loop.exit();
-        }
-        // no row for the picker's file (the legend hidden): it closes
-        self.model.panels.picker = self.model.panels.picker.filter(|_| shown.is_some());
-        self.input.picker_rect = shown.map(|(r, _)| r);
-        if let (Some(id), Some((_, true)), Some(c)) = (self.model.panels.picker, shown, color) {
-            // the scene was drawn before the picker: again, with the new color
-            self.act(event_loop, Action::PickColor(id, c));
-        }
-        if let Some(p) = picked {
-            self.act(event_loop, Action::PickSurface(p));
-        }
-        if let Some((pixels, width, height)) = shot {
-            self.save_shot(&pixels, width, height);
+        if drawn.again {
             self.request_redraw();
         }
-        if let Some(at) = center {
+        if let Some((id, c)) = drawn.color {
+            self.act(event_loop, Action::PickColor(id, c));
+        }
+        if let Some(p) = drawn.surface {
+            self.act(event_loop, Action::PickSurface(p));
+        }
+        if let Some((pixels, width, height)) = drawn.shot {
+            if let Some(path) = self.services.save_shot(&pixels, width, height) {
+                tell(&mut *self.out, format_args!("screenshot: {}", path.display()));
+            }
+            self.request_redraw();
+        }
+        if let Some(at) = drawn.orbit {
             self.act(event_loop, Action::OrbitAround(at));
         }
     }
 }
 
-impl ApplicationHandler<Loaded> for App {
+impl ApplicationHandler<UserEvent> for App {
     // the window opens with the first file read, in `user_event`
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
@@ -639,17 +370,17 @@ impl ApplicationHandler<Loaded> for App {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Loaded) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         // a closed window's loader, late: the loop outlived it
         if !event.is_for(self.generation) {
             return;
         }
         match event {
-            Loaded::Part { id, ready, .. } => self.part(event_loop, id, *ready),
-            Loaded::Done { id, result, .. } => self.done(event_loop, id, result),
-            Loaded::Scheme(scheme) if self.follow => self.act(event_loop, Action::SetTheme(theme_of(Some(scheme)))),
+            UserEvent::Part { id, ready, .. } => self.part(event_loop, id, *ready),
+            UserEvent::Done { id, result, .. } => self.done(event_loop, id, result),
+            UserEvent::Scheme(scheme) if self.follow => self.act(event_loop, Action::SetTheme(theme_of(Some(scheme)))),
             // a forced theme stays
-            Loaded::Scheme(_) => {}
+            UserEvent::Scheme(_) => {}
         }
     }
 
@@ -738,96 +469,6 @@ fn toggle_fullscreen(w: &Window) {
     w.set_fullscreen(w.fullscreen().is_none().then_some(Fullscreen::Borderless(None)));
 }
 
-/// Where F12 saves: `tridi-YYYYMMDD-HHMMSS.png` at `now` (local time: year,
-/// month, day, hours, minutes, seconds), in `cwd`; in `pictures` when `cwd`
-/// is `/` (a launcher's), where nobody looks and nobody may write.
-pub(crate) fn screenshot_path(cwd: &Path, pictures: Option<&Path>, now: (i32, u32, u32, u32, u32, u32)) -> PathBuf {
-    let (year, month, day, hour, min, sec) = now;
-    let dir = match pictures {
-        Some(pictures) if cwd == Path::new("/") => pictures,
-        _ => cwd,
-    };
-    dir.join(format!("tridi-{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}.png"))
-}
-
-/// The local time now: year, month, day, hours, minutes, seconds; zeros if
-/// the C library can't tell.
-fn local_now() -> (i32, u32, u32, u32, u32, u32) {
-    // SAFETY: time(NULL) only returns the time; localtime_r writes into our
-    // own tm (a plain C struct, all zeros a valid value) and keeps no pointer
-    let tm = unsafe {
-        let t = libc::time(ptr::null_mut());
-        let mut tm: libc::tm = mem::zeroed();
-        if libc::localtime_r(&raw const t, &raw mut tm).is_null() {
-            return (0, 0, 0, 0, 0, 0);
-        }
-        tm
-    };
-    let u = |v: libc::c_int| u32::try_from(v).unwrap_or(0);
-    (
-        tm.tm_year + 1900,
-        u(tm.tm_mon + 1),
-        u(tm.tm_mday),
-        u(tm.tm_hour),
-        u(tm.tm_min),
-        u(tm.tm_sec),
-    )
-}
-
-/// The normals for N of `f`, the `i`-th file in the legend: its points (a
-/// cloud's, kept for picking; a mesh's vertices) and their normals.
-fn file_normals(i: usize, f: &Entry) -> FileNormals<'_> {
-    let (vertices, normals) = &f.normals;
-    let points = f.cloud.as_ref().map_or(vertices, |c| &c.points);
-    (i, points.as_slice(), normals.as_slice())
-}
-
-/// N's lines of `files` as the view's camera sees them, `visible` each
-/// file's switch once it has a layer, the depth buffer read from `screen`
-/// (the scene drawn) only when they're recomputed.
-fn normal_lines(
-    cache: &mut NormalLines,
-    files: &[FileNormals],
-    view: &ViewState,
-    visible: &[Option<bool>],
-    screen: &RenderTarget,
-) -> Vec<Line> {
-    if files.is_empty() {
-        return vec![];
-    }
-    let cam = &view.cam;
-    let mvp = cam.projection() * cam.view();
-    let size = view.logical;
-    let key = normals::key(mvp, size, visible, files.iter().map(|(i, p, _)| (*i, p.len())));
-    let sight = Sight {
-        mvp,
-        eye: cam.position(),
-        along: view.ortho.then(|| cam.view_direction()),
-        size,
-    };
-    let depth = || {
-        let vp = view.viewport;
-        Some(DepthBuffer {
-            values: screen.read_depth(),
-            width: usize::try_from(vp.width).ok()?,
-            height: usize::try_from(vp.height).ok()?,
-            unproject: cam.projection().invert()?,
-        })
-    };
-    cache.lines(key, files, &sight, depth).to_vec()
-}
-
-/// The view told the window's size and scale as they are now.
-fn fit_window(view: &mut ViewState, w: &Window) {
-    view.set_window(viewport(w), scale(w), logical_size(w));
-}
-
-/// The window's size in logical pixels, as the cursor is.
-fn logical_size(w: &Window) -> (f32, f32) {
-    let s = w.inner_size().to_logical::<f32>(w.scale_factor());
-    (s.width, s.height)
-}
-
 /// A line for the user on `out` (stdout): what tridi read, what it did.
 fn tell(out: &mut dyn Write, line: fmt::Arguments) {
     #[expect(clippy::let_underscore_must_use, reason = "a closed stdout (a pipe to head) is no reason to stop")]
@@ -850,20 +491,6 @@ fn chain(e: &(dyn Error + 'static)) -> String {
 mod tests {
     use super::*;
     use crate::{DARK, LIGHT};
-
-    // F12's file: in the current directory, or the pictures' from `/`
-    #[test]
-    fn screenshot_name_and_place() {
-        let t = (2026, 12, 10, 9, 5, 3);
-        assert_eq!(
-            screenshot_path(Path::new("/home/r/scans"), None, t),
-            Path::new("/home/r/scans/tridi-20261210-090503.png")
-        );
-        assert_eq!(
-            screenshot_path(Path::new("/"), Some(Path::new("/home/r/Pictures")), t),
-            Path::new("/home/r/Pictures/tridi-20261210-090503.png")
-        );
-    }
 
     #[test]
     fn forced_theme_wins() {
