@@ -14,8 +14,10 @@
 
 use eyre::{OptionExt, WrapErr};
 use std::{
-    env, fs,
-    io::Write,
+    env,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -39,6 +41,10 @@ const DESKTOP: &str = include_str!("../share/applications/io.github.rccnroll.tri
 pub const EXTS: [&str; 12] = [
     "pcd", "ply", "xyz", "xyzrgb", "pts", "glb", "gltf", "obj", "stl", "off", "step", "stp",
 ];
+
+/// How much of a cached thumbnail is read for its `Thumb::URI`: the text
+/// chunks come before the image data, within the first few hundred bytes.
+const THUMB_HEAD: u64 = 64 * 1024;
 
 // }}}
 
@@ -200,7 +206,7 @@ pub fn clear_thumbnails(dir: &Path) -> usize {
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 dirs.push(p);
             } else if p.extension().is_some_and(|x| x == "png")
-                && fs::read(&p).ok().and_then(|b| thumb_uri(&b)).is_some_and(|u| ours(&u))
+                && head(&p).and_then(|b| thumb_uri(&b)).is_some_and(|u| ours(&u))
                 && fs::remove_file(&p).is_ok()
             {
                 n += 1;
@@ -208,6 +214,23 @@ pub fn clear_thumbnails(dir: &Path) -> usize {
         }
     }
     n
+}
+
+/// The first `THUMB_HEAD` bytes of `p`, if it's a regular file: not a link
+/// (root follows none of a user's), a device or a pipe (opened without
+/// blocking, then asked what it is).
+fn head(p: &Path) -> Option<Vec<u8>> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(p)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut b = Vec::new();
+    f.take(THUMB_HEAD).read_to_end(&mut b).ok()?;
+    Some(b)
 }
 
 fn ours(uri: &str) -> bool {
@@ -281,7 +304,9 @@ pub mod tests {
         iter::once,
         os::unix::fs::{PermissionsExt, symlink},
         process,
-        sync::{Mutex, PoisonError},
+        sync::{Mutex, PoisonError, mpsc},
+        thread,
+        time::Duration,
     };
     use tridi::DARK;
 
@@ -315,6 +340,29 @@ pub mod tests {
         }
         assert_eq!(clear_thumbnails(&dir), 3);
         assert!(dir.join("normal/d.png").exists(), "a photo's thumbnail must stay");
+    }
+
+    // `post-install` runs this as root on every user's cache: a pipe there
+    // must not block it (and the package manager's lock with it), nor may it
+    // follow a link (to /dev/zero, or another user's files)
+    #[test]
+    fn clearing_skips_pipes_and_links() {
+        let dir = env::temp_dir().join(format!("tridi-thumbs-fifo-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(dir.join("normal")).unwrap();
+        fs::write(dir.join("normal/ours.png"), png("file:///home/x/scan.pcd")).unwrap();
+        let ok = Command::new("mkfifo").arg(dir.join("normal/pipe.png")).status().unwrap();
+        assert!(ok.success(), "mkfifo");
+        symlink(dir.join("normal/ours.png"), dir.join("normal/link.png")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let d = dir.clone();
+        thread::spawn(move || tx.send(clear_thumbnails(&d)));
+        let n = rx.recv_timeout(Duration::from_secs(5));
+        assert_eq!(n, Ok(1), "only the regular file is cleared, without blocking");
+        assert!(dir.join("normal/link.png").is_symlink(), "the link stays");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     // pip's tridi in a venv (a script that execs the bundled binary) or a
