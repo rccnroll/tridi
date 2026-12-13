@@ -17,9 +17,11 @@ use three_d_asset::Geometry;
 use winit::event_loop::EventLoopProxy;
 
 use crate::{
-    Cloud, Input, Item, LoadResult, PointsIn, Purpose, Theme, auto_mode,
+    Cloud, FileId, Input, Item, LoadResult, PointsIn, Purpose, auto_mode,
     display::{Caps, ColorMode},
-    load, own_colors, split_normals, triangles,
+    load, own_colors,
+    render::framing::bounds,
+    split_normals, triangles,
 };
 
 // }}}
@@ -50,20 +52,13 @@ impl Source {
     }
 }
 
-/// A file to show, as the legend shows it.
-pub(crate) struct File {
-    pub(crate) name: String,
-    pub(crate) state: State,
-}
-
 pub(crate) enum State {
     Loading,
     Failed,
-    /// its layer in the scene, what it can show, its base tint, how many
+    /// what it can show, its base tint, how many
     /// points or triangles so far and their bbox; `loading` until the last
     /// of a STEP file's solids is in, then how many were given up on
     Shown {
-        layer: usize,
         caps: Caps,
         tint: [f32; 3],
         count: usize,
@@ -82,7 +77,11 @@ pub(crate) struct Ready {
     pub(crate) caps: Caps,
     pub(crate) count: usize,
     pub(crate) unit: &'static str,
+    /// the tight box of its points or placed vertices: the extent stdout
+    /// says, what a surface pick's file is found by
     pub(crate) bb: AxisAlignedBoundingBox,
+    /// its box as the scene places it: what the view frames
+    pub(crate) bounds: AxisAlignedBoundingBox,
     /// a cloud's points kept for picking, with their records in the file
     pub(crate) cloud: Option<Cloud>,
     /// N's lines: a mesh's vertices, placed, and their normals; a cloud's
@@ -104,20 +103,20 @@ impl Generation {
     }
 }
 
-/// What a loader thread sends the event loop.
-pub(crate) enum Loaded {
-    /// the i-th file, or one of its solids if it's STEP; boxed, as it's
+/// What other threads send the event loop: the loaders' pieces, the desktop's scheme.
+pub(crate) enum UserEvent {
+    /// the file `id`, or one of its solids if it's STEP; boxed, as it's
     /// much bigger than `Done`
     Part {
         generation: Generation,
-        i: usize,
+        id: FileId,
         ready: Box<Ready>,
     },
-    /// the i-th file is all in: how many solids were given up on, or why
+    /// the file `id` is all in: how many solids were given up on, or why
     /// nothing came
     Done {
         generation: Generation,
-        i: usize,
+        id: FileId,
         result: LoadResult<usize>,
     },
     /// the portal's new `color-scheme`, for every window: one that follows
@@ -125,7 +124,7 @@ pub(crate) enum Loaded {
     Scheme(u32),
 }
 
-impl Loaded {
+impl UserEvent {
     /// Whether it was sent for the window of generation `g`.
     pub(crate) fn is_for(&self, g: Generation) -> bool {
         match self {
@@ -136,32 +135,31 @@ impl Loaded {
 }
 
 /// Hands the clouds to the event loop at once and reads the files on as many
-/// threads as there are cores, each sent to the event loop as it's ready. A
-/// file's tint is its place on the command line, so it doesn't change with
-/// the order they finish in. Once `stop` is set (the window closed) each
-/// thread ends: before its next file, or within a STEP file, whose helper is
-/// killed.
+/// threads as there are cores, each sent to the event loop as it's ready.
+/// `jobs` are each file's id, its base tint (the caller's, so it doesn't
+/// change with the order they finish in) and where it comes from. Once
+/// `stop` is set (the window closed) each thread ends: before its next
+/// file, or within a STEP file, whose helper is killed.
 pub(crate) fn load_all(
-    sources: Vec<Source>,
-    theme: &'static Theme,
+    jobs: Vec<(FileId, [f32; 3], Source)>,
     generation: Generation,
     stop: &Arc<AtomicBool>,
-    proxy: &EventLoopProxy<Loaded>,
+    proxy: &EventLoopProxy<UserEvent>,
 ) {
-    let several = sources.len() > 1;
+    let several = jobs.len() > 1;
     let mut files = vec![];
-    for (i, source) in sources.into_iter().enumerate() {
+    for (id, tint, source) in jobs {
         match source {
-            Source::File(p) => files.push((i, p)),
+            Source::File(p) => files.push((id, tint, p)),
             Source::Cloud { cloud, .. } => {
-                let ready = Box::new(ready(Item::Cloud(cloud, vec![]), theme.tint(i), several));
+                let ready = Box::new(ready(Item::Cloud(cloud, vec![]), tint, several));
                 // the event loop is gone: nobody to show it to
-                if proxy.send_event(Loaded::Part { generation, i, ready }).is_err() {
+                if proxy.send_event(UserEvent::Part { generation, id, ready }).is_err() {
                     return;
                 }
-                let done = Loaded::Done {
+                let done = UserEvent::Done {
                     generation,
-                    i,
+                    id,
                     result: Ok(0),
                 };
                 if proxy.send_event(done).is_err() {
@@ -170,26 +168,26 @@ pub(crate) fn load_all(
             }
         }
     }
-    let files: Arc<[(usize, PathBuf)]> = files.into();
+    let files: Arc<[(FileId, [f32; 3], PathBuf)]> = files.into();
     let next = Arc::new(AtomicUsize::new(0));
     let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get).min(files.len());
     for _ in 0..workers {
         let (files, next, stop, proxy) = (Arc::clone(&files), Arc::clone(&next), Arc::clone(stop), proxy.clone());
         thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let Some((i, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                let Some((id, tint, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
                     break;
                 };
-                let (i, tint) = (*i, theme.tint(*i));
+                let (id, tint) = (*id, *tint);
                 let result = load(p, crate::MESH, Purpose::View, &|| stop.load(Ordering::Relaxed), &mut |item| {
                     // the window closed, the helper not killed yet: nobody to show it to
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
                     #[expect(clippy::let_underscore_must_use, reason = "a closed window is found out below")]
-                    let _ = proxy.send_event(Loaded::Part {
+                    let _ = proxy.send_event(UserEvent::Part {
                         generation,
-                        i,
+                        id,
                         ready: Box::new(ready(item, tint, several)),
                     });
                 });
@@ -199,7 +197,7 @@ pub(crate) fn load_all(
                     break;
                 }
                 // the event loop is gone (the thread that ran it ended)
-                if proxy.send_event(Loaded::Done { generation, i, result }).is_err() {
+                if proxy.send_event(UserEvent::Done { generation, id, result }).is_err() {
                     break;
                 }
             }
@@ -210,12 +208,13 @@ pub(crate) fn load_all(
 /// Makes what was read ready for the scene, with what its file can show;
 /// `tint` is its file's base tint, `several` whether other files are open.
 fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
-    match item {
+    let mut ready = match item {
         Item::Cloud(c, fields) => {
             let own = own_colors(&c, several.then_some(tint)).is_some();
             let (normals, fields) = split_normals(fields);
             Ready {
                 bb: bbox(c.points.iter().copied().map(Vec3::from)),
+                bounds: AxisAlignedBoundingBox::EMPTY,
                 caps: Caps {
                     mesh: false,
                     rgb: c.colors.is_some(),
@@ -258,6 +257,7 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                         Geometry::Points(_) => vec![],
                     }
                 })),
+                bounds: AxisAlignedBoundingBox::EMPTY,
                 // its own colors or material; its vertex normals shade it
                 caps: Caps {
                     mesh: true,
@@ -272,7 +272,15 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                 input: Input::Mesh(m),
             }
         }
-    }
+    };
+    // the box the scene places it in: a cloud's is its tight box, already
+    // taken; a mesh's parts are boxed apart
+    ready.bounds = if matches!(ready.input, Input::Points(_)) {
+        ready.bb
+    } else {
+        bounds(&ready.input)
+    };
+    ready
 }
 
 /// A mesh's vertices where it places them and their normals, the ones
@@ -301,7 +309,10 @@ fn vertex_normals(m: &CpuModel) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
 
 fn bbox<I: Iterator<Item = Vec3>>(pts: I) -> AxisAlignedBoundingBox {
     let mut bb = AxisAlignedBoundingBox::EMPTY;
-    bb.expand(&pts.collect::<Vec<_>>());
+    // one point at a time: a cloud's points are not copied to get its box
+    for p in pts {
+        bb.expand(&[p]);
+    }
     bb
 }
 
@@ -333,17 +344,17 @@ mod tests {
         let old = Generation::next();
         assert_ne!(ours, old);
         assert!(
-            Loaded::Done {
+            UserEvent::Done {
                 generation: ours,
-                i: 0,
+                id: FileId(0),
                 result: Ok(0)
             }
             .is_for(ours)
         );
         assert!(
-            !Loaded::Done {
+            !UserEvent::Done {
                 generation: old,
-                i: 0,
+                id: FileId(0),
                 result: Ok(0)
             }
             .is_for(ours)

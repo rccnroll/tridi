@@ -8,13 +8,9 @@ use three_d::egui::{
     color_picker::{Alpha, color_picker_color32},
 };
 
-use super::{
-    KEYS,
-    load::{File, State},
-    normals::Line,
-};
+use super::{KEYS, document::Entry, load::State, normals::Line};
 use crate::{
-    FOV,
+    FOV, FileId,
     display::{ColorMode, point_size},
 };
 
@@ -48,8 +44,9 @@ const NORMAL_DOT: f32 = 1.5;
 
 // ========================================== Overlay ========================================== {{{
 
-/// Places on screen, logical pixels, and the file or pick each is of.
-pub(crate) type Hits = Vec<(egui::Rect, usize)>;
+/// Places on screen, logical pixels, and the file (its id) or pick (its
+/// place in the picks) each is of.
+pub(crate) type Hits<T> = Vec<(egui::Rect, T)>;
 
 /// What a file's legend row says of how it's drawn, beyond its name.
 pub(crate) struct Look {
@@ -86,13 +83,12 @@ pub(crate) fn mode_label(m: &ColorMode) -> &str {
 /// their file: both empty without it.
 pub(crate) fn overlay(
     ui: &egui::Ui,
-    files: &[File],
-    visible: &[bool],
+    files: &[Entry],
     looks: &[Option<Look>],
-    hover: Option<usize>,
+    hover: Option<FileId>,
     legend: bool,
     help: bool,
-) -> (Hits, Hits) {
+) -> (Hits<FileId>, Hits<FileId>) {
     let panel = |id: &str, at: egui::Align2, off: [f32; 2], add: &mut dyn FnMut(&mut egui::Ui)| {
         egui::Area::new(egui::Id::new(id))
             .anchor(at, off)
@@ -125,7 +121,6 @@ pub(crate) fn overlay(
                 let look = looks.get(i).and_then(Option::as_ref);
                 let (on, tint, count) = match &f.state {
                     State::Shown {
-                        layer,
                         count,
                         unit,
                         loading,
@@ -141,8 +136,11 @@ pub(crate) fn overlay(
                         let colors = look
                             .and_then(|l| l.mode.as_ref())
                             .map_or_else(String::new, |m| format!(", {}", mode_label(m)));
-                        let on = visible.get(*layer).copied().unwrap_or(true);
-                        (on, look.and_then(|l| l.swatch), format!("{count} {unit}{size}{colors}{more}"))
+                        (
+                            f.visible,
+                            look.and_then(|l| l.swatch),
+                            format!("{count} {unit}{size}{colors}{more}"),
+                        )
                     }
                     State::Loading => (false, None, "loading…".to_owned()),
                     State::Failed => (false, None, "failed".to_owned()),
@@ -163,13 +161,13 @@ pub(crate) fn overlay(
                 }
                 if matches!(f.state, State::Shown { .. }) {
                     // a little bigger than drawn, to be easy to hit
-                    swatches.push((r.expand(SWATCH_SLACK), i));
+                    swatches.push((r.expand(SWATCH_SLACK), f.id));
                 }
                 let name = text(f.name.clone());
-                ui.label(if hover == Some(i) { name.strong().underline() } else { name });
+                ui.label(if hover == Some(f.id) { name.strong().underline() } else { name });
                 let last = ui.label(text(count));
                 // half the grid's spacing above and below: no gap between rows
-                rows.push((r.union(last.rect).expand2(egui::vec2(0.0, 2.0)), i));
+                rows.push((r.union(last.rect).expand2(egui::vec2(0.0, 2.0)), f.id));
                 ui.end_row();
             }
         });
@@ -179,7 +177,7 @@ pub(crate) fn overlay(
 
 /// Bottom left, dim, on one row that never wraps: without `help`, a hint
 /// that ? shows the keys; then the status line (`status`, when there's one).
-pub(crate) fn hint(ui: &egui::Ui, files: &[File], help: bool, status: &str) {
+pub(crate) fn hint(ui: &egui::Ui, files: &[Entry], help: bool, status: &str) {
     let loading = files
         .iter()
         .any(|f| matches!(f.state, State::Loading | State::Shown { loading: true, .. }));
@@ -292,13 +290,13 @@ fn keys_grid(ui: &mut egui::Ui, id: &str, lines: &[&str]) {
     });
 }
 
-/// The color picker of file `i`'s tint, `color` as on screen (sRGB, as the
+/// The color picker of file `id`'s tint, `color` as on screen (sRGB, as the
 /// swatch draws it): egui's, without alpha, right of the legend at the
 /// height of the file's row. Returns where it is, so a click outside closes
 /// it, and whether the color changed; None if the file has no row (the
 /// legend hidden).
-pub(crate) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, usize)], i: usize, color: &mut [f32; 3]) -> Option<(egui::Rect, bool)> {
-    let (row, _) = rows.iter().find(|(_, f)| *f == i)?;
+pub(crate) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, FileId)], id: FileId, color: &mut [f32; 3]) -> Option<(egui::Rect, bool)> {
+    let (row, _) = rows.iter().find(|(_, f)| *f == id)?;
     // past the legend's widest row and its frame
     let right = rows.iter().map(|(r, _)| r.max.x).fold(row.max.x, f32::max);
     let [r8, g8, b8] = color.map(byte);
@@ -320,14 +318,14 @@ pub(crate) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, usize)], i: usize, colo
 /// What a click on the legend lands on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Click {
-    /// file i's swatch: its color picker
-    Swatch(usize),
-    /// the rest of file i's row: it turns off or on
-    Row(usize),
+    /// the file's swatch: its color picker
+    Swatch(FileId),
+    /// the rest of the file's row: it turns off or on
+    Row(FileId),
 }
 
 /// What a click at `cursor` lands on in the legend: a swatch first, then a row.
-pub(crate) fn click(rows: &[(egui::Rect, usize)], swatches: &[(egui::Rect, usize)], cursor: Option<(f32, f32)>) -> Option<Click> {
+pub(crate) fn click(rows: &[(egui::Rect, FileId)], swatches: &[(egui::Rect, FileId)], cursor: Option<(f32, f32)>) -> Option<Click> {
     row(swatches, cursor)
         .map(Click::Swatch)
         .or_else(|| row(rows, cursor).map(Click::Row))
@@ -349,7 +347,7 @@ pub(crate) struct PanelView {
 /// cursor (`over`) in bold, and how many are scrolled out; below, what the
 /// last copy did (`status`), or how to copy. Returns the rows and their
 /// pick, and where the panel is: Ctrl+C on it copies the picks.
-pub(crate) fn picks_panel(ui: &egui::Ui, view: &PanelView, over: Option<usize>, status: Option<&str>) -> (Hits, Option<egui::Rect>) {
+pub(crate) fn picks_panel(ui: &egui::Ui, view: &PanelView, over: Option<usize>, status: Option<&str>) -> (Hits<usize>, Option<egui::Rect>) {
     let mut rows = vec![];
     if view.rows.is_empty() {
         return (rows, None);
@@ -474,8 +472,8 @@ fn scene_painter(ui: &egui::Ui) -> egui::Painter {
         .layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("picks")))
 }
 
-/// The file whose legend row is under the cursor.
-pub(crate) fn row(rows: &[(egui::Rect, usize)], cursor: Option<(f32, f32)>) -> Option<usize> {
+/// What the row under the cursor is of: a legend row's file, a pick row's pick.
+pub(crate) fn row<T: Copy>(rows: &[(egui::Rect, T)], cursor: Option<(f32, f32)>) -> Option<T> {
     let (x, y) = cursor?;
     rows.iter().find(|(r, _)| r.contains(egui::pos2(x, y))).map(|(_, i)| *i)
 }
@@ -586,11 +584,12 @@ mod tests {
     #[test]
     fn swatch_click_is_not_a_toggle() {
         let rect = |x0, y0, x1, y1| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
-        let rows = [(rect(10.0, 10.0, 200.0, 26.0), 0), (rect(10.0, 26.0, 200.0, 42.0), 1)];
-        let swatches = [(rect(10.0, 12.0, 24.0, 24.0), 0), (rect(10.0, 28.0, 24.0, 40.0), 1)];
-        assert_eq!(click(&rows, &swatches, Some((15.0, 30.0))), Some(Click::Swatch(1)));
-        assert_eq!(click(&rows, &swatches, Some((100.0, 30.0))), Some(Click::Row(1)));
-        assert_eq!(click(&rows, &swatches, Some((100.0, 18.0))), Some(Click::Row(0)));
+        let (a, b) = (FileId(0), FileId(1));
+        let rows = [(rect(10.0, 10.0, 200.0, 26.0), a), (rect(10.0, 26.0, 200.0, 42.0), b)];
+        let swatches = [(rect(10.0, 12.0, 24.0, 24.0), a), (rect(10.0, 28.0, 24.0, 40.0), b)];
+        assert_eq!(click(&rows, &swatches, Some((15.0, 30.0))), Some(Click::Swatch(b)));
+        assert_eq!(click(&rows, &swatches, Some((100.0, 30.0))), Some(Click::Row(b)));
+        assert_eq!(click(&rows, &swatches, Some((100.0, 18.0))), Some(Click::Row(a)));
         assert_eq!(click(&rows, &swatches, Some((300.0, 18.0))), None);
         assert_eq!(click(&rows, &swatches, None), None);
     }

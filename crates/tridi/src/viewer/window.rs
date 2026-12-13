@@ -19,7 +19,7 @@ use std::{
     },
     time::Instant,
 };
-use three_d::{Camera, Context, GUI, HasContext, Vec3, Viewport, context, egui};
+use three_d::{Context, GUI, HasContext, Vec3, Viewport, context, egui};
 use winit::{
     error::EventLoopError,
     event_loop::{ActiveEventLoop, EventLoop},
@@ -28,11 +28,8 @@ use winit::{
     window::Window,
 };
 
-use super::{
-    ViewError, ViewResult,
-    load::{File, Loaded},
-};
-use crate::{Input, RenderError, Scene, Theme, quiet_stderr};
+use super::{ViewError, ViewResult, load::UserEvent};
+use crate::{RenderError, Scene, Theme, quiet_stderr};
 
 // }}}
 
@@ -41,7 +38,7 @@ use crate::{Input, RenderError, Scene, Theme, quiet_stderr};
 thread_local! {
     /// winit makes one event loop per process; it lives with the thread that
     /// first showed a window, and every later window reuses it.
-    static EVENTS: RefCell<Option<EventLoop<Loaded>>> = const { RefCell::new(None) };
+    static EVENTS: RefCell<Option<EventLoop<UserEvent>>> = const { RefCell::new(None) };
 }
 
 /// The first build failed for want of a display. winit counts it as made all
@@ -51,12 +48,12 @@ static NO_DISPLAY: AtomicBool = AtomicBool::new(false);
 
 /// Runs `f` on this thread's event loop, made on first use; another thread
 /// than the one that made it gets [`ViewError::OtherThread`].
-pub(crate) fn with_event_loop<T, F: FnOnce(&mut EventLoop<Loaded>) -> ViewResult<T>>(f: F) -> ViewResult<T> {
+pub(crate) fn with_event_loop<T, F: FnOnce(&mut EventLoop<UserEvent>) -> ViewResult<T>>(f: F) -> ViewResult<T> {
     EVENTS.with_borrow_mut(|slot| {
         let events = if let Some(e) = slot {
             e
         } else {
-            let mut b = EventLoop::<Loaded>::with_user_event();
+            let mut b = EventLoop::<UserEvent>::with_user_event();
             // a library may be called off the main thread (a test is): Linux allows it
             EventLoopBuilderExtWayland::with_any_thread(&mut b, true);
             slot.insert(b.build().map_err(|e| match e {
@@ -84,7 +81,6 @@ pub(crate) struct Gl {
     pub(crate) gui: GUI,
     /// egui's clock, for its fade-in
     pub(crate) start: Instant,
-    pub(crate) cam: Camera,
     pub(crate) context: Context,
     pub(crate) ctx: PossiblyCurrentContext,
     pub(crate) surface: Surface<WindowSurface>,
@@ -92,16 +88,8 @@ pub(crate) struct Gl {
 }
 
 impl Gl {
-    /// Opens the window with the first file read.
-    pub(crate) fn open(
-        event_loop: &ActiveEventLoop,
-        files: &[File],
-        app_id: &str,
-        theme: &Theme,
-        up: Vec3,
-        input: Input,
-    ) -> ViewResult<Self> {
-        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    /// Opens the window on an empty scene, titled by the files' `names`.
+    pub(crate) fn open(event_loop: &ActiveEventLoop, names: &[&str], app_id: &str, theme: &Theme, up: Vec3) -> ViewResult<Self> {
         let attrs = Window::default_attributes()
             .with_title(format!("tridi — {}", names.join(", ")))
             // the app_id the dock groups the window by, matching the .desktop
@@ -152,15 +140,13 @@ impl Gl {
         let context = Context::from_gl_context(Arc::new(gl)).map_err(|source| RenderError::Gl { step: "load GL", source })?;
         // SAFETY: a plain query on the current context
         debug!(renderer = unsafe { context.get_parameter_string(context::RENDERER) }, "GL");
-        let scene = Scene::new(&context, vec![input], true, up, theme.ramp, theme.scale())?;
-        let cam = scene.camera(viewport(&window));
+        let scene = Scene::new(&context, vec![], true, up, theme.ramp, theme.scale())?;
         let gui = GUI::new(&context);
         gui.context().set_visuals(visuals(theme));
         Ok(Self {
             scene,
             gui,
             start: Instant::now(),
-            cam,
             context,
             ctx,
             surface,
