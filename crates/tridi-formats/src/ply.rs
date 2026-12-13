@@ -69,15 +69,15 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
             vals.push(narrow(v(f)));
         }
     };
-    // faces: an optional `element face M` right after vertex, whose only
-    // property is the index list
+    // faces: an optional `element face M` right after vertex, with an index
+    // list among its properties
     let fel = el + 1 + props.len();
     let m: usize = match head.get(fel) {
         Some(l) if key(l) == "element" && word(l, 1) == "face" => word(l, 2).parse().map_err(|_err| "bad face count")?,
         _ => 0,
     };
-    let list = face_list(&head, fel, m, ascii)?;
-    let mut faces = list.map(|_| Vec::with_capacity(m.min(body.len()) * 3));
+    let list = face_list(&head, fel, m)?;
+    let mut faces = list.as_ref().map(|_| Vec::with_capacity(m.min(body.len()) * 3));
     let mut add_face = |idx: &[u32]| -> Result<(), String> {
         if idx.iter().any(|&i| usize::try_from(i).map_or(true, |i| i >= n)) {
             return Err("PLY face index out of range".into());
@@ -103,11 +103,8 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
             }
             push(&|f: &Field| t.get(f.col).copied().unwrap_or(f64::NAN));
         }
-        for line in lines.take(m) {
-            let t: Vec<u32> = line.split_whitespace().map_while(|s| s.parse().ok()).collect();
-            let (&k, rest) = t.split_first().ok_or("bad PLY face line")?;
-            let k = usize::try_from(k).map_err(|_err| "bad PLY face line")?;
-            add_face(rest.get(..k).ok_or("PLY face line too short")?)?;
+        if let Some(list) = &list {
+            ascii_faces(&mut lines, list, m, &mut add_face)?;
         }
     } else {
         let len = n.checked_mul(stride).ok_or("bad vertex count")?;
@@ -115,7 +112,7 @@ fn parse(raw: &[u8]) -> Result<(Cloud, Vec<ScalarField>), String> {
         for row in data.chunks_exact(stride) {
             push(&|f: &Field| row.get(f.off..).and_then(|b| f.kind.read(b, big)).unwrap_or(f64::NAN));
         }
-        if let Some(list) = list {
+        if let Some(list) = &list {
             binary_faces(body.get(len..).unwrap_or_default(), list, m, big, &mut add_face)?;
         }
     }
@@ -177,41 +174,93 @@ fn scalar_columns(fields: &[Field]) -> Vec<&Field> {
     fields.iter().filter(|f| !NOT_SCALAR.contains(&f.name.as_str())).collect()
 }
 
-/// The face element's index list, `(count type, index type)`: None without
-/// faces. Its only property must be that list.
-fn face_list(head: &[Vec<String>], fel: usize, m: usize, ascii: bool) -> Result<Option<(Scalar, Scalar)>, String> {
+/// How a face is laid out: its index list, and the face's other properties
+/// before and after it (per-face colors, flags), which are skipped.
+struct FaceList {
+    count: Scalar,
+    index: Scalar,
+    before: Vec<Scalar>,
+    after: Vec<Scalar>,
+}
+
+/// The face element's layout: None without faces. One of its properties
+/// must be the index list; a second list is refused, there's no telling
+/// which is the triangles.
+fn face_list(head: &[Vec<String>], fel: usize, m: usize) -> Result<Option<FaceList>, String> {
     if m == 0 {
         return Ok(None);
     }
-    let Some(l) = head.get(fel + 1).filter(|l| word(l, 1) == "list" && l.len() >= 5) else {
+    let props = head.get(fel + 1..).unwrap_or_default().iter().take_while(|l| key(l) == "property");
+    let (mut list, mut before, mut after) = (None, vec![], vec![]);
+    for l in props {
+        if word(l, 1) != "list" {
+            let around = if list.is_some() { &mut after } else { &mut before };
+            around.push(ply_type(word(l, 1))?);
+        } else if list.is_some() {
+            return Err("PLY face element with two lists".into());
+        } else {
+            list = Some((ply_type(word(l, 2))?, ply_type(word(l, 3))?));
+        }
+    }
+    let Some((count, index)) = list else {
         return Err("PLY face element without an index list".into());
     };
-    if !ascii && head.get(fel + 2).is_some_and(|l| key(l) == "property") {
-        return Err("binary PLY faces with extra properties".into());
-    }
-    Ok(Some((ply_type(word(l, 2))?, ply_type(word(l, 3))?)))
+    Ok(Some(FaceList {
+        count,
+        index,
+        before,
+        after,
+    }))
 }
 
-/// `m` binary faces from `body`, each a count then that many indices.
+/// `m` ascii face lines from `lines`, each a count then that many indices,
+/// after the face's other properties before the list.
+fn ascii_faces(
+    lines: &mut dyn Iterator<Item = &str>,
+    list: &FaceList,
+    m: usize,
+    add_face: &mut dyn FnMut(&[u32]) -> Result<(), String>,
+) -> Result<(), String> {
+    for line in lines.take(m) {
+        let words = line.split_whitespace().skip(list.before.len());
+        let t: Vec<u32> = words.map_while(|s| s.parse().ok()).collect();
+        let (&k, rest) = t.split_first().ok_or("bad PLY face line")?;
+        let k = usize::try_from(k).map_err(|_err| "bad PLY face line")?;
+        add_face(rest.get(..k).ok_or("PLY face line too short")?)?;
+    }
+    Ok(())
+}
+
+/// `m` binary faces from `body`, each a count then that many indices, with
+/// the bytes of the face's other properties around them.
 fn binary_faces(
     mut body: &[u8],
-    (count, index): (Scalar, Scalar),
+    list: &FaceList,
     m: usize,
     big: bool,
     add_face: &mut dyn FnMut(&[u32]) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut take = |kind: Scalar| -> Result<u64, String> {
-        let (a, b) = body.split_at_checked(kind.size()).ok_or("truncated file")?;
-        body = b;
-        kind.read_int(a, big).ok_or_else(|| "bad PLY face index".to_owned())
+    /// The next `n` bytes of `body`.
+    fn next<'a>(body: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
+        let (a, b) = body.split_at_checked(n).ok_or("truncated file")?;
+        *body = b;
+        Ok(a)
+    }
+    let take = |body: &mut &[u8], kind: Scalar| -> Result<u64, String> {
+        kind.read_int(next(body, kind.size())?, big)
+            .ok_or_else(|| "bad PLY face index".to_owned())
     };
+    let bytes = |props: &[Scalar]| props.iter().map(|t| t.size()).sum::<usize>();
+    let (before, after) = (bytes(&list.before), bytes(&list.after));
     let mut idx = vec![];
     for _ in 0..m {
-        let k = take(count)?;
+        next(&mut body, before)?;
+        let k = take(&mut body, list.count)?;
         idx.clear();
         for _ in 0..k {
-            idx.push(u32::try_from(take(index)?).map_err(|_err| "PLY face index out of range")?);
+            idx.push(u32::try_from(take(&mut body, list.index)?).map_err(|_err| "PLY face index out of range")?);
         }
+        next(&mut body, after)?;
         add_face(&idx)?;
     }
     Ok(())
@@ -252,6 +301,33 @@ mod tests {
         }
         let c = load_cloud(&tmp("b.ply", &bin)).unwrap();
         assert!(close(c.points[1], [4.0, 5.0, 6.0]) && c.colors.is_none());
+    }
+
+    // faces with their own properties around the index list (MeshLab's
+    // per-face colors, flags): the list is read, the rest skipped
+    #[test]
+    fn faces_with_extra_properties() {
+        let head = "ply\nformat {f} 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement face 2\nproperty ushort flags\nproperty list uchar int vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
+        let mut bin = head.replace("{f}", "binary_little_endian").into_bytes();
+        for v in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend(v.to_le_bytes());
+        }
+        for face in [[0_i32, 1, 2], [0, 2, 3]] {
+            bin.extend(7_u16.to_le_bytes());
+            bin.push(3);
+            bin.extend(face.iter().flat_map(|i| i.to_le_bytes()));
+            bin.extend([255, 0, 0]);
+        }
+        let c = load_cloud(&tmp("face_rgb.ply", &bin)).unwrap();
+        assert_eq!(c.faces, Some(vec![0, 1, 2, 0, 2, 3]), "binary");
+        let ascii = head.replace("{f}", "ascii") + "0 0 0\n1 0 0\n1 1 0\n0 1 0\n7 3 0 1 2 255 0 0\n7 3 0 2 3 255 0 0\n";
+        let c = load_cloud(&tmp("face_rgb_ascii.ply", ascii.as_bytes())).unwrap();
+        assert_eq!(c.faces, Some(vec![0, 1, 2, 0, 2, 3]), "ascii");
+        // two lists: which one is the triangles isn't known
+        let two = head
+            .replace("{f}", "binary_little_endian")
+            .replace("property uchar red", "property list uchar int texcoord");
+        assert!(load_cloud(&tmp("two_lists.ply", two.as_bytes())).is_err(), "two lists");
     }
 }
 
