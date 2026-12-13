@@ -414,6 +414,11 @@ pub(crate) fn read_header(r: &mut dyn BufRead, last: &str) -> Result<(Vec<Vec<St
         }
         off += u64::try_from(got).unwrap_or(u64::MAX);
         read += 1;
+        // cut by the cap, not ended by the file: the rest of the line, a
+        // keyword's tail, would be lost
+        if off > MAX_HEADER && !line.ends_with(b"\n") {
+            return Err(format!("header longer than {MAX_HEADER} bytes").into());
+        }
         let words: Vec<String> = String::from_utf8_lossy(&line).split_whitespace().map(str::to_owned).collect();
         let k = key(&words);
         if k.is_empty() || k.starts_with('#') || k == "comment" || k == "obj_info" {
@@ -625,6 +630,23 @@ mod tests {
                     element face 999999999999999999\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n";
         assert!(parse_cloud(ply, "ply").is_ok_and(|c| c.points.len() == 1));
         parse_cloud(b"OFF\n999999999999999999 999999999999999999 0\n0 0 0\n", "off").unwrap_err();
+    }
+
+    // a header line cut by the header's cap is not a shorter line: `DATA
+    // binary_compressed` cut to `DATA binary` would pick the wrong decoder
+    #[test]
+    fn a_header_line_cut_at_the_cap_is_an_error() {
+        let mut head = "FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS 1\n".to_owned();
+        let cut_at = 64 * 1024 + 1 - "DATA binary".len();
+        while head.len() < cut_at {
+            let pad = (cut_at - head.len()).clamp(3, 1000);
+            head += &["#", &"a".repeat(pad - 2), "\n"].concat();
+        }
+        assert_eq!(head.len(), cut_at);
+        let mut b = (head + "DATA binary_compressed\n").into_bytes();
+        b.extend([0_u8; 12]);
+        let e = parse_cloud(&b, "pcd").unwrap_err();
+        assert!(e.to_string().contains("header"), "{e}");
     }
 
     // 6. unreadable file -> an error, not an empty window
