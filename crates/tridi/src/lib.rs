@@ -26,6 +26,7 @@ mod folder;
 mod model;
 mod pick;
 mod render;
+mod sampled;
 mod scheme;
 #[cfg(test)]
 mod test_support;

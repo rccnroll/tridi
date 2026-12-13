@@ -20,7 +20,7 @@ use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAss
 use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields, load_stl, open_file};
 use wavefront_obj::{mtl, obj};
 
-use crate::Folder;
+use crate::{Folder, sampled};
 
 #[cfg(feature = "step")]
 use tridi_step::{StepError, StepMesh};
@@ -156,7 +156,11 @@ pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bo
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let model = match ext.as_str() {
         "stl" => stl(path, purpose)?,
-        "glb" | "gltf" | "obj" => load_asset(path, &ext, purpose)?,
+        "glb" | "gltf" | "obj" => match load_asset(path, &ext, purpose)? {
+            Some(m) => m,
+            // only a thumbnail's is ever None: the window's is read whole
+            None => sampled::load(path, &ext, purpose.triangles().unwrap_or(usize::MAX))?,
+        },
         // a solid is never empty: the helper sends only those with triangles
         #[cfg(feature = "step")]
         "step" | "stp" => {
@@ -268,16 +272,21 @@ pub fn up_for(gltf: bool) -> Vec3 {
 /// thumbnailer for good. A named file is read only if `beside` allows it;
 /// otherwise it's left out, and three-d-asset's error names it. The model's
 /// own file and those it names share `purpose`'s budget (`model_bytes`).
-fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<CpuModel> {
+/// None for a thumbnail's model over that budget: too big to read whole,
+/// it is read as a sample (`sampled`).
+fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<Option<CpuModel>> {
     let asset = |source| LoadError::Asset {
         ext: ext.to_owned(),
         source,
     };
     let failed = |p: &Path, e| asset(three_d_asset::Error::FailedLoading(p.display().to_string(), e));
+    let sampled = |e: &io::Error| purpose.triangles().is_some() && e.kind() == ErrorKind::FileTooLarge;
     let mut budget = Budget::new(purpose.model_bytes());
-    let bytes = open_file(path)
-        .and_then(|f| read_charged(f, &mut budget))
-        .map_err(|e| failed(path, e))?;
+    let bytes = match open_file(path).and_then(|f| read_charged(f, &mut budget)) {
+        Ok(b) => b,
+        Err(e) if sampled(&e) => return Ok(None),
+        Err(e) => return Err(failed(path, e)),
+    };
     // the model under a name of its own: three-d-asset panics on a path that
     // isn't UTF-8, and picks the reader from the extension, case-sensitively
     // (SolidWorks writes .STL). The files it names are then relative to ""
@@ -295,6 +304,7 @@ fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<CpuModel> 
             }
             match beside(&folder, &r, &mut budget) {
                 Ok(b) => todo.push((r, b)),
+                Err(e) if sampled(&e) => return Ok(None),
                 Err(e) => warn!("{}: not reading {}: {e}", path.display(), r.display()),
             }
         }
@@ -307,7 +317,7 @@ fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<CpuModel> 
     let r = panic::catch_unwind(panic::AssertUnwindSafe(|| raw.deserialize::<CpuModel>(&key)));
     #[expect(clippy::map_err_ignore, reason = "the panic payload says nothing a user can act on")]
     let model = r.map_err(|_| LoadError::Panicked { ext: ext.to_owned() })?;
-    model.map_err(asset)
+    model.map(Some).map_err(asset)
 }
 
 /// The files the model file `name` names, as three-d-asset will ask for
@@ -421,7 +431,7 @@ fn tri_mesh(m: StepMesh) -> TriMesh {
     }
 }
 
-fn model(mesh: TriMesh) -> CpuModel {
+pub(crate) fn model(mesh: TriMesh) -> CpuModel {
     CpuModel {
         name: String::new(),
         geometries: vec![Primitive {
@@ -475,9 +485,32 @@ impl Budget {
 
 // =========================================== Tests =========================================== {{{
 
+/// Fixtures for the tests of this module and of `sampled`.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    use std::{env, fs, process};
+
+    /// A fresh folder for one test's model and the files it names.
+    pub(crate) fn folder(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("tridi-refs-{}-{name}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(dir.join("tex")).unwrap();
+        dir
+    }
+
+    /// The glb, gltf or obj at `path` read whole, by three-d-asset.
+    pub(crate) fn whole(path: &Path) -> CpuModel {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        load_asset(path, ext, Purpose::View).unwrap().unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{tests_support::folder, *};
     use crate::{test_support::tmp, theme::LIGHT};
     use std::{
         env,
@@ -654,16 +687,6 @@ mod tests {
     fn mtl(textured: bool) -> String {
         let map = if textured { "map_Kd tex/a.png\n" } else { "" };
         format!("newmtl m\nNs 10\nKa 0 0 0\nKd 1 0 0\nKs 0 0 0\nd 1\nillum 2\n{map}")
-    }
-
-    /// A fresh folder for one test's model and the files it names.
-    fn folder(name: &str) -> PathBuf {
-        let dir = env::temp_dir().join(format!("tridi-refs-{}-{name}", process::id()));
-        if dir.exists() {
-            fs::remove_dir_all(&dir).unwrap();
-        }
-        fs::create_dir_all(dir.join("tex")).unwrap();
-        dir
     }
 
     /// A glTF triangle whose positions are in the file `bin` names, textured
