@@ -141,9 +141,10 @@ commit.
        mv CHANGELOG.new CHANGELOG.md
 3. Commit `chore(release): X.Y.Z`, then
    `git tag vX.Y.Z && git push origin main vX.Y.Z`.
-4. The Release workflow builds both packages and the Python wheel, tries
-   the wheel in a clean Debian, and opens a draft release with them and
-   this version's changelog. Edit the notes, publish.
+4. The Release workflow builds the Arch, Debian and Fedora packages, the
+   Python wheel and the AUR `PKGBUILD`, tries the rpm in a clean Fedora
+   and the wheel in a clean Debian, and opens a draft release with them
+   and this version's changelog. Edit the notes, publish.
 5. Publishing starts two workflows that wait for an approval (Actions,
    the run, Review deployments): PyPI sends the wheel, crates.io publishes
    `tridi-formats`, `tridi-step`, `tridi` and `tridi-cli`, dependencies
@@ -154,5 +155,6 @@ commit.
    and dnf repositories on GitHub Pages.
 6. The AUR package is the release's `PKGBUILD` and `tridi.install`
    assets, rendered from `packaging/arch/PKGBUILD` by
-   `packaging/aur/render.sh` for the tag's tarball: take those two files,
-   nothing to commit.
+   `packaging/aur/render.sh` for the tag's tarball. Copy those two files
+   into the AUR checkout, run `makepkg --printsrcinfo > .SRCINFO` there
+   (the AUR refuses a push without it), commit the three and push.
