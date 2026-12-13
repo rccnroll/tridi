@@ -7,11 +7,11 @@
 use gltf::{Gltf, buffer::Source as Buffer, image::Source as Image};
 use std::{
     collections::HashSet,
-    fs::{self, OpenOptions},
-    io::Read,
-    os::unix::fs::OpenOptionsExt,
+    fs::{self, Metadata},
+    io::{self, ErrorKind, Read},
+    os::unix::fs::MetadataExt,
     panic,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     str,
 };
 use three_d::{CpuMaterial, CpuModel, Mat4, Srgba, Vec3};
@@ -19,8 +19,25 @@ use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAss
 use tridi_formats::{Cloud, FormatError, ScalarField, load_cloud_with_fields};
 use wavefront_obj::{mtl, obj};
 
+use crate::Folder;
+
 #[cfg(feature = "step")]
 use tridi_step::{StepError, StepMesh};
+
+// }}}
+
+// ========================================= Constants ========================================= {{{
+
+/// The most one file a model names may hold: a glTF buffer of 512 MiB is
+/// about 16 M vertices with normals and UVs, and a texture at 16384², the
+/// most a GPU samples, is rarely a tenth of that as a PNG or JPEG.
+const REFERENCE_MAX: u64 = 512 << 20;
+
+/// The most the files one model names may hold together. three-d-asset
+/// keeps the bytes, copies them into vertex vectors, and the renderer copies
+/// those to the GPU: about three times this at the peak, which a laptop
+/// still has.
+const REFERENCES_MAX: u64 = 1 << 30;
 
 // }}}
 
@@ -200,12 +217,16 @@ fn load_asset(path: &Path, ext: &str) -> LoadResult<CpuModel> {
         ext: ext.to_owned(),
         source,
     };
-    let bytes = fs::read(path).map_err(|e| asset(three_d_asset::Error::FailedLoading(path.display().to_string(), e)))?;
+    let failed = |p: &Path, e| asset(three_d_asset::Error::FailedLoading(p.display().to_string(), e));
+    let bytes = fs::read(path).map_err(|e| failed(path, e))?;
     // the model under a name of its own: three-d-asset panics on a path that
     // isn't UTF-8, and picks the reader from the extension, case-sensitively
     // (SolidWorks writes .STL). The files it names are then relative to ""
     let key = PathBuf::from(format!("model.{ext}"));
-    let dir = path.parent().unwrap_or(Path::new(""));
+    // a bare file name's folder is the current one
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let folder = Folder::open(dir).map_err(|e| failed(dir, e))?;
+    let mut budget = Budget::new(REFERENCE_MAX, REFERENCES_MAX);
     let mut raw = RawAssets::new();
     let mut seen = HashSet::from([key.clone()]);
     let mut todo = vec![(key.clone(), bytes)];
@@ -214,14 +235,9 @@ fn load_asset(path: &Path, ext: &str) -> LoadResult<CpuModel> {
             if !seen.insert(r.clone()) {
                 continue;
             }
-            if let Some(b) = beside(dir, &r) {
-                todo.push((r, b));
-            } else {
-                warn!(
-                    "{}: not reading {}: missing, outside its folder, or not a file",
-                    path.display(),
-                    r.display()
-                );
+            match beside(&folder, &r, &mut budget) {
+                Ok(b) => todo.push((r, b)),
+                Err(e) => warn!("{}: not reading {}: {e}", path.display(), r.display()),
             }
         }
         raw.insert(&name, bytes);
@@ -279,27 +295,17 @@ fn references(name: &Path, bytes: &[u8]) -> Vec<PathBuf> {
     uris.into_iter().filter(|u| !u.starts_with("data:")).map(|u| base.join(u)).collect()
 }
 
-/// The bytes of `rel` in `dir`, if it names a regular file there: a
-/// relative path without `..`, whose last component isn't a link, and what
-/// it opens is a file, not a device or a pipe (opened without blocking,
-/// then asked what it is). None for anything else, or a file that can't be
-/// read.
-fn beside(dir: &Path, rel: &Path) -> Option<Vec<u8>> {
-    if !rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
-        return None;
-    }
-    let mut f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(rel))
-        .ok()?;
-    if !f.metadata().ok()?.is_file() {
-        return None;
-    }
+/// The bytes of the regular file `rel` beneath `folder` (see `Folder` for
+/// the rule), charged to `budget`. An error, with nothing read, for
+/// anything else, a file over the budget or one read already under another
+/// name.
+fn beside(folder: &Folder, rel: &Path, budget: &mut Budget) -> io::Result<Vec<u8>> {
+    let f = folder.open_file(rel)?;
+    let size = budget.charge(&f.metadata()?)?;
     let mut bytes = Vec::new();
-    #[expect(clippy::verbose_file_reads, reason = "fs::read would follow the link and block on a pipe")]
-    f.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    // `take`: a file that grew since it was measured is read as measured
+    f.take(size).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn from_faces(c: Cloud) -> CpuModel {
@@ -341,6 +347,48 @@ fn model(mesh: TriMesh) -> CpuModel {
 
 // }}}
 
+// ========================================== Budget =========================================== {{{
+
+/// What the files one model names may still take: each at most `file`
+/// bytes, all together `left`, each file once whatever its names (a link
+/// loop or hard links would name one big file many times).
+struct Budget {
+    file: u64,
+    left: u64,
+    read: HashSet<(u64, u64)>,
+}
+
+impl Budget {
+    fn new(file: u64, total: u64) -> Self {
+        Self {
+            file,
+            left: total,
+            read: HashSet::new(),
+        }
+    }
+
+    /// Takes the file `m` describes from the budget, and returns its size;
+    /// an error, taking nothing, if it doesn't fit or was taken already.
+    fn charge(&mut self, m: &Metadata) -> io::Result<u64> {
+        let size = m.len();
+        if size > self.file {
+            let why = format!("{size} bytes, over the {} one file a model names may hold", self.file);
+            return Err(io::Error::new(ErrorKind::FileTooLarge, why));
+        }
+        if size > self.left {
+            let why = format!("{size} bytes, over the {} left to the files the model names", self.left);
+            return Err(io::Error::new(ErrorKind::FileTooLarge, why));
+        }
+        if !self.read.insert((m.dev(), m.ino())) {
+            return Err(io::Error::other("read already, under another name"));
+        }
+        self.left -= size;
+        Ok(size)
+    }
+}
+
+// }}}
+
 // =========================================== Tests =========================================== {{{
 
 #[cfg(test)]
@@ -350,9 +398,12 @@ mod tests {
     use std::{
         env,
         ffi::{CString, OsStr},
-        fs,
+        fs::{self, File, OpenOptions},
         io::Cursor,
-        os::unix::ffi::{OsStrExt, OsStringExt},
+        os::unix::{
+            ffi::{OsStrExt, OsStringExt},
+            fs::{OpenOptionsExt, symlink},
+        },
         path::PathBuf,
         process,
         sync::mpsc,
@@ -543,6 +594,119 @@ mod tests {
         fs::write(dir.join("m.gltf"), gltf("pipe.bin", "tex/a.png")).unwrap();
         let r = load_within(dir.join("m.gltf"), 5);
         assert!(matches!(r, Some(Err(_))), "the pipe was opened: {r:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // a link anywhere on the way, to a folder or to the file itself, is not
+    // followed: an extracted archive or a cloned repository can hold one
+    // pointing at /etc or /dev, and the files there are not the model's
+    #[test]
+    fn model_reads_through_no_link() {
+        let (dir, other) = (folder("links"), folder("linked"));
+        write_bin_and_png(&dir);
+        write_bin_and_png(&other);
+        fs::write(other.join("m.mtl"), mtl(false)).unwrap();
+        symlink(&other, dir.join("sub")).unwrap();
+        symlink("/dev", dir.join("dev")).unwrap();
+        symlink(other.join("tri.bin"), dir.join("out.bin")).unwrap();
+        symlink("tri.bin", dir.join("in.bin")).unwrap();
+        for bin in ["sub/tri.bin", "dev/zero", "out.bin", "in.bin"] {
+            fs::write(dir.join("m.gltf"), gltf(bin, "tex/a.png")).unwrap();
+            let r = load_within(dir.join("m.gltf"), 5);
+            assert!(matches!(r, Some(Err(_))), "{bin} was read: {r:?}");
+        }
+        fs::write(dir.join("m.obj"), "mtllib sub/m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        assert!(load(&dir.join("m.obj"), LIGHT.mesh).is_err(), "the linked folder's .mtl was read");
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(other).unwrap();
+    }
+
+    /// A glTF whose triangle is in `tri.bin`, naming the other files `more`
+    /// as buffers too, as three-d-asset reads every buffer named.
+    fn gltf_naming(more: &[String]) -> String {
+        let more = more
+            .iter()
+            .map(|u| format!(r#",{{"uri":"{u}","byteLength":1}}"#))
+            .collect::<Vec<_>>()
+            .concat();
+        gltf("tri.bin", "tex/a.png").replacen(r#""byteLength":36}"#, &format!(r#""byteLength":36}}{more}"#), 1)
+    }
+
+    // a file bigger than a model's file may be is refused before it's read:
+    // a sparse file costs nothing on disk and its size in memory
+    #[test]
+    fn model_reads_no_file_over_its_cap() {
+        let dir = folder("sparse");
+        write_bin_and_png(&dir);
+        File::create(dir.join("big.bin")).unwrap().set_len(REFERENCE_MAX + 1).unwrap();
+        fs::write(dir.join("m.gltf"), gltf_naming(&["big.bin".to_owned()])).unwrap();
+        let r = load_within(dir.join("m.gltf"), 20);
+        assert!(matches!(r, Some(Err(_))), "the sparse file was read: {r:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // one file named many times, through a link loop, is read once: the
+    // names are many, the memory one file's
+    #[test]
+    fn model_reads_a_file_once() {
+        let dir = folder("loop");
+        write_bin_and_png(&dir);
+        File::create(dir.join("big.bin")).unwrap().set_len(64 << 20).unwrap();
+        symlink(".", dir.join("l")).unwrap();
+        let aliases: Vec<String> = (0..8).map(|n| format!("{}big.bin", "l/".repeat(n))).collect();
+        fs::write(dir.join("m.gltf"), gltf_naming(&aliases)).unwrap();
+        let r = load_within(dir.join("m.gltf"), 20);
+        assert!(matches!(r, Some(Err(_))), "the aliases were read: {r:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // each file once, each under its cap, all under the total; a refused
+    // file takes nothing from what's left
+    #[test]
+    fn budget_takes_each_file_once() {
+        let dir = folder("budget");
+        for (name, len) in [("a", 10), ("b", 10), ("c", 11), ("d", 10), ("e", 5)] {
+            fs::write(dir.join(name), vec![0; len]).unwrap();
+        }
+        fs::hard_link(dir.join("a"), dir.join("hard")).unwrap();
+        let folder = Folder::open(&dir).unwrap();
+        let mut budget = Budget::new(10, 25);
+        let mut read = |name: &str| beside(&folder, Path::new(name), &mut budget).map(|b| b.len());
+        assert_eq!(read("a").unwrap(), 10);
+        assert!(read("hard").is_err(), "a's hard link was read again, with 15 left");
+        assert!(read("c").is_err(), "11 bytes, over the 10 of one file");
+        assert_eq!(read("b").unwrap(), 10);
+        assert!(read("d").is_err(), "10 bytes, over the 5 left");
+        assert_eq!(read("e").unwrap(), 5, "what's left");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // a pipe or a device named by a model is looked at, never opened: an
+    // open alone has effects (it wakes a pipe's writer, rewinds a tape)
+    #[test]
+    fn special_file_is_never_opened() {
+        let dir = folder("never");
+        write_bin_and_png(&dir);
+        let pipe = dir.join("pipe.bin");
+        let c = CString::new(pipe.clone().into_os_string().into_vec()).unwrap();
+        // SAFETY: a valid C string, alive for the call
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+        // a writer waits in open() until the pipe has a reader
+        let (tx, rx) = mpsc::channel();
+        let p = pipe.clone();
+        let writer = thread::spawn(move || {
+            tx.send("ready").unwrap();
+            let _w = OpenOptions::new().write(true).open(&p).unwrap();
+            tx.send("woken").unwrap();
+        });
+        assert_eq!(rx.recv().unwrap(), "ready", "the writer started");
+        thread::sleep(Duration::from_millis(200));
+        fs::write(dir.join("m.gltf"), gltf("pipe.bin", "tex/a.png")).unwrap();
+        assert!(matches!(load_within(dir.join("m.gltf"), 5), Some(Err(_))), "the pipe was read");
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "the pipe was opened");
+        // let the writer go
+        let _r = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&pipe).unwrap();
+        writer.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 }
