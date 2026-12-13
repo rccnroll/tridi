@@ -120,7 +120,7 @@ pub(crate) fn redraw(
     let normals_on = normals_on(m);
     // a line says its file: its tint, the one its swatch shows in tint mode
     let line_colors: Vec<[f32; 3]> = (m.doc.entries().iter())
-        .map(|f| file_tint(f).unwrap_or_else(|| m.theme.tint(f.slot)))
+        .map(|f| file_tint(f).unwrap_or_else(|| m.theme.tint(f.id.tint_index())))
         .collect();
     // the palette has six colors: always there
     let away = m.theme.palette.get(WARNING).copied().unwrap_or_default();

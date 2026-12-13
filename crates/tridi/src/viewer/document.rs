@@ -44,9 +44,6 @@ pub(crate) struct Entry {
     /// its own settings: a display key with the mouse on its legend row
     /// sets them, a right click on the row clears them
     pub(crate) overrides: Overrides,
-    /// its tint's place in the theme's palette: the order it came in, so
-    /// a file taken out recolors no other
-    pub(crate) slot: usize,
     /// where it's placed in the scene: the identity for now
     pub(crate) transform: Mat4,
 }
@@ -58,8 +55,6 @@ pub(crate) struct Document {
     pub(crate) picks: Vec<Pick>,
     /// the next file's id: one more than the last, never one taken out
     next_id: u32,
-    /// the next file's tint slot: how many files came in so far
-    next_slot: usize,
 }
 
 impl Document {
@@ -69,11 +64,10 @@ impl Document {
             entries: vec![],
             picks: vec![],
             next_id: 0,
-            next_slot: 0,
         }
     }
 
-    /// A file at the legend's end, loading, with a new id and the next tint slot.
+    /// A file at the legend's end, loading, with a new id.
     pub(crate) fn add(&mut self, name: String, given: String) -> FileId {
         let id = FileId(self.next_id);
         self.entries.push(Entry {
@@ -87,15 +81,13 @@ impl Document {
             cloud: None,
             normals: (vec![], vec![]),
             overrides: Overrides::default(),
-            slot: self.next_slot,
             transform: Mat4::identity(),
         });
         self.next_id += 1;
-        self.next_slot += 1;
         id
     }
 
-    /// The file `id` taken out, if it's there; the others keep their ids and slots.
+    /// The file `id` taken out, if it's there; the others keep their ids, and so their tints.
     #[cfg_attr(not(test), expect(dead_code, reason = "live updates call it"))]
     pub(crate) fn remove(&mut self, id: FileId) -> Option<Entry> {
         let at = self.position(id)?;
@@ -250,13 +242,12 @@ mod tests {
     }
 
     #[test]
-    fn tint_slots_follow_insertion() {
+    fn tint_follows_the_id_not_the_place() {
         let (mut d, [a, b, c]) = doc(["a", "b", "c"]);
-        let slot = |d: &Document, id| d.get(id).map(|e| e.slot);
-        assert_eq!((slot(&d, a), slot(&d, b), slot(&d, c)), (Some(0), Some(1), Some(2)));
+        assert_eq!((a.tint_index(), b.tint_index(), c.tint_index()), (0, 1, 2));
         d.remove(b);
         let new = d.add("d".to_owned(), "d".to_owned());
-        assert_eq!((slot(&d, c), slot(&d, new)), (Some(2), Some(3)));
+        assert_eq!((c.tint_index(), new.tint_index()), (2, 3));
     }
 }
 

@@ -477,7 +477,7 @@ pub(crate) fn on(f: &Entry) -> bool {
 pub(crate) fn retint(files: &mut [Entry], theme: &Theme) {
     for f in files {
         if let State::Shown { tint, .. } = &mut f.state {
-            *tint = theme.tint(f.slot);
+            *tint = theme.tint(f.id.tint_index());
         }
     }
 }
@@ -499,12 +499,12 @@ pub(crate) fn caps(f: &Entry) -> Option<&Caps> {
 }
 
 /// Each file's style, in legend order (None while it isn't shown): its
-/// settings over `all`, its tint `theme.tint(slot)`, sizes times `dpr`.
+/// settings over `all`, its tint `theme.tint(id.tint_index())`, sizes times `dpr`.
 pub(crate) fn file_styles(all: &Display, files: &[Entry], theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
     (files.iter())
         .map(|f| {
             let c = caps(f)?;
-            let s = settings(all, &f.overrides, c, theme.tint(f.slot));
+            let s = settings(all, &f.overrides, c, theme.tint(f.id.tint_index()));
             Some(Style {
                 size: s.size * dpr,
                 shade: shade(&s.color, &c.fields),
@@ -685,7 +685,7 @@ mod tests {
     }
 
     /// A document of files shown with these caps, each in the scene and
-    /// with its slot's tint.
+    /// with its id's tint.
     fn shown(caps: Vec<Caps>) -> (Document, Vec<FileId>) {
         let mut doc = Document::new();
         let ids = (caps.into_iter().enumerate())

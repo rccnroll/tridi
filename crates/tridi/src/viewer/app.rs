@@ -71,10 +71,10 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     for s in &sources {
         doc.add(s.name(), s.given());
     }
-    // a file's tint is its slot's, taken as it came in: the order they
+    // a file's tint is its id's, taken as it came in: the order they
     // finish in changes nothing
     let jobs: Vec<_> = (doc.entries().iter().zip(sources))
-        .map(|(e, s)| (e.id, theme.tint(e.slot), s))
+        .map(|(e, s)| (e.id, theme.tint(e.id.tint_index()), s))
         .collect();
     let generation = Generation::next();
     let mut app = App {
@@ -186,7 +186,7 @@ impl App {
                 f.state = State::Shown {
                     caps: r.caps,
                     // the theme now, which may not be the one it was read under
-                    tint: self.model.theme.tint(f.slot),
+                    tint: self.model.theme.tint(f.id.tint_index()),
                     count: r.count,
                     unit: r.unit,
                     bb: r.bb,
