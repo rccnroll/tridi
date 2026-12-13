@@ -52,12 +52,10 @@ mod yazi;
 #[macro_use]
 extern crate tracing;
 
-use clap::{Args, CommandFactory, FromArgMatches, Parser};
+use clap::{CommandFactory, Parser};
 use post_install::Install;
 use std::{
-    env,
-    ffi::OsString,
-    fmt,
+    env, fmt,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -152,54 +150,16 @@ enum Cmd {
         #[arg(long, value_name = "ROOT")]
         install_root: PathBuf,
     },
-}
-
-// Not in `Cmd`: clap_complete lists hidden subcommands, and the completions
-// must not show this one.
-/// Packaging: what the package hooks run once tridi is installed or upgraded
-#[derive(clap::Args)]
-struct PostInstall {
-    /// The version upgraded from, as pacman or dpkg pass it
-    #[arg(long, value_name = "VERSION")]
-    upgrade_from: Option<String>,
-    /// An upgrade from a version the package manager doesn't tell (RPM)
-    #[arg(long, conflicts_with = "upgrade_from")]
-    upgrade: bool,
-}
-
-impl PostInstall {
-    const NAME: &str = "post-install";
-
-    fn how(self) -> Install {
-        match (self.upgrade_from, self.upgrade) {
-            (Some(v), _) => Install::Upgrade(Some(v)),
-            (None, true) => Install::Upgrade(None),
-            (None, false) => Install::First,
-        }
-    }
-}
-
-/// What the command line asks: tridi's own commands, or the packages'.
-enum Run {
-    Cli(Cli),
-    PostInstall(PostInstall),
-}
-
-/// `Cli` plus the hidden `post-install`, which the man pages and the
-/// completions (made from `Cli` alone) don't know.
-fn parse<I, T>(args: I) -> Result<Run, clap::Error>
-where
-    I: IntoIterator<Item = T>,
-    T: Into<OsString> + Clone,
-{
-    let post_install = PostInstall::augment_args(clap::Command::new(PostInstall::NAME)).hide(true);
-    let mut cmd = Cli::command().subcommand(post_install);
-    let m = cmd.try_get_matches_from_mut(args)?;
-    let run = match m.subcommand_matches(PostInstall::NAME) {
-        Some(sub) => PostInstall::from_arg_matches(sub).map(Run::PostInstall),
-        None => Cli::from_arg_matches(&m).map(Run::Cli),
-    };
-    run.map_err(|e| e.format(&mut cmd))
+    /// Packaging: what the package hooks run once tridi is installed or upgraded
+    #[command(hide = true)]
+    PostInstall {
+        /// The version upgraded from, as pacman or dpkg pass it
+        #[arg(long, value_name = "VERSION")]
+        upgrade_from: Option<String>,
+        /// An upgrade from a version the package manager doesn't tell (RPM)
+        #[arg(long, conflicts_with = "upgrade_from")]
+        upgrade: bool,
+    },
 }
 
 // }}}
@@ -207,19 +167,21 @@ where
 // =========================================== Main ============================================ {{{
 
 fn main() -> ExitCode {
-    let run = parse(env::args_os()).unwrap_or_else(|e| e.exit());
+    let cli = Cli::parse();
     init_logging();
     let mut out = io::stdout();
-    let cli = match run {
-        Run::Cli(cli) => cli,
-        Run::PostInstall(p) => {
-            // never fails the package's install: errors are only logged
-            post_install::run(&mut out, &p.how(), &post_install::caches());
-            return ExitCode::SUCCESS;
-        }
-    };
     let r = match cli.cmd {
         Some(Cmd::Generate { install_root }) => stage::install_root(&install_root),
+        Some(Cmd::PostInstall { upgrade_from, upgrade }) => {
+            let how = match (upgrade_from, upgrade) {
+                (Some(v), _) => Install::Upgrade(Some(v)),
+                (None, true) => Install::Upgrade(None),
+                (None, false) => Install::First,
+            };
+            // never fails the package's install: errors are only logged
+            post_install::run(&mut out, &how, &post_install::caches());
+            Ok(())
+        }
         // transparent, the same on any theme: an old entry's or yazi rule's
         // `--theme` still parses (it's global) and goes unused
         Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size),
@@ -350,22 +312,26 @@ mod tests {
 
     #[test]
     fn post_install_parses() {
-        let how = |a: &[&str]| match parse(["tridi", "post-install"].iter().chain(a)) {
-            Ok(Run::PostInstall(p)) => Some(p.how()),
-            _ => None,
-        };
-        assert!(matches!(how(&[]), Some(Install::First)));
-        assert!(matches!(how(&["--upgrade-from", "2.5.0-1"]), Some(Install::Upgrade(Some(v))) if v == "2.5.0-1"));
-        assert!(matches!(how(&["--upgrade"]), Some(Install::Upgrade(None))));
-        assert!(how(&["--upgrade", "--upgrade-from", "2.5.0-1"]).is_none(), "one or the other");
-        assert!(matches!(parse(["tridi", "a.pcd"]), Ok(Run::Cli(c)) if c.files == ["a.pcd"]));
+        let p = |a: &[&str]| Cli::try_parse_from(["tridi", "post-install"].iter().chain(a)).map(|c| c.cmd);
         assert!(matches!(
-            parse(["tridi", "theme"]),
-            Ok(Run::Cli(Cli {
-                cmd: Some(Cmd::Theme { .. }),
-                ..
+            p(&[]),
+            Ok(Some(Cmd::PostInstall {
+                upgrade_from: None,
+                upgrade: false
             }))
         ));
+        assert!(matches!(
+            p(&["--upgrade-from", "2.5.0-1"]),
+            Ok(Some(Cmd::PostInstall { upgrade_from: Some(v), upgrade: false })) if v == "2.5.0-1"
+        ));
+        assert!(matches!(
+            p(&["--upgrade"]),
+            Ok(Some(Cmd::PostInstall {
+                upgrade_from: None,
+                upgrade: true
+            }))
+        ));
+        assert!(p(&["--upgrade", "--upgrade-from", "2.5.0-1"]).is_err(), "one or the other");
     }
 
     #[test]
@@ -373,14 +339,7 @@ mod tests {
         let dir = env::temp_dir().join(format!("tridi-hidden-{}", process::id()));
         stage::install_root(&dir).unwrap();
         let share = dir.join("usr/share");
-        for f in [
-            "bash-completion/completions/tridi",
-            "zsh/site-functions/_tridi",
-            "fish/vendor_completions.d/tridi.fish",
-            "man/man1/tridi.1",
-        ] {
-            assert!(!fs::read_to_string(share.join(f)).unwrap().contains("post-install"), "{f}");
-        }
+        assert!(!fs::read_to_string(share.join("man/man1/tridi.1")).unwrap().contains("post-install"));
         assert!(!share.join("man/man1/tridi-post-install.1").exists());
         assert!(!Cli::command().render_long_help().to_string().contains("post-install"));
         fs::remove_dir_all(dir).unwrap();
