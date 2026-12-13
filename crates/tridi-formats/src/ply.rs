@@ -174,65 +174,88 @@ fn scalar_columns(fields: &[Field]) -> Vec<&Field> {
     fields.iter().filter(|f| !NOT_SCALAR.contains(&f.name.as_str())).collect()
 }
 
-/// How a face is laid out: its index list, and the face's other properties
-/// before and after it (per-face colors, flags), which are skipped.
+/// How a face is laid out: its properties in order, and which one is the
+/// index list. The others (per-face colors, flags, `MeshLab`'s per-wedge
+/// texcoord list) are skipped.
 struct FaceList {
-    count: Scalar,
-    index: Scalar,
-    before: Vec<Scalar>,
-    after: Vec<Scalar>,
+    props: Vec<FaceProp>,
+    index: usize,
 }
 
-/// The face element's layout: None without faces. One of its properties
-/// must be the index list; a second list is refused, there's no telling
-/// which is the triangles.
+/// A property of the face element.
+enum FaceProp {
+    Value(Scalar),
+    /// a list: the type of its count, the type of its items
+    List(Scalar, Scalar),
+}
+
+/// The face element's layout: None without faces. The index list is the
+/// one named `vertex_indices` (or `vertex_index`), else the first list.
 fn face_list(head: &[Vec<String>], fel: usize, m: usize) -> Result<Option<FaceList>, String> {
     if m == 0 {
         return Ok(None);
     }
-    let props = head.get(fel + 1..).unwrap_or_default().iter().take_while(|l| key(l) == "property");
-    let (mut list, mut before, mut after) = (None, vec![], vec![]);
-    for l in props {
-        if word(l, 1) != "list" {
-            let around = if list.is_some() { &mut after } else { &mut before };
-            around.push(ply_type(word(l, 1))?);
-        } else if list.is_some() {
-            return Err("PLY face element with two lists".into());
+    let lines: Vec<&Vec<String>> = head
+        .get(fel + 1..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|l| key(l) == "property")
+        .collect();
+    let mut props = Vec::with_capacity(lines.len());
+    for l in &lines {
+        props.push(if word(l, 1) == "list" {
+            FaceProp::List(ply_type(word(l, 2))?, ply_type(word(l, 3))?)
         } else {
-            list = Some((ply_type(word(l, 2))?, ply_type(word(l, 3))?));
-        }
+            FaceProp::Value(ply_type(word(l, 1))?)
+        });
     }
-    let Some((count, index)) = list else {
+    let is_list = |l: &&&Vec<String>| word(l, 1) == "list";
+    let named = |l: &&&Vec<String>| is_list(l) && matches!(word(l, 4), "vertex_indices" | "vertex_index");
+    let Some(index) = lines
+        .iter()
+        .position(|l| named(&l))
+        .or_else(|| lines.iter().position(|l| is_list(&l)))
+    else {
         return Err("PLY face element without an index list".into());
     };
-    Ok(Some(FaceList {
-        count,
-        index,
-        before,
-        after,
-    }))
+    Ok(Some(FaceList { props, index }))
 }
 
-/// `m` ascii face lines from `lines`, each a count then that many indices,
-/// after the face's other properties before the list.
+/// `m` ascii face lines from `lines`: the words of the properties before
+/// the index list skipped, a list's as many as its count says, then the
+/// index list read; the words after it are ignored.
 fn ascii_faces(
     lines: &mut dyn Iterator<Item = &str>,
     list: &FaceList,
     m: usize,
     add_face: &mut dyn FnMut(&[u32]) -> Result<(), String>,
 ) -> Result<(), String> {
+    let mut idx = vec![];
     for line in lines.take(m) {
-        let words = line.split_whitespace().skip(list.before.len());
-        let t: Vec<u32> = words.map_while(|s| s.parse().ok()).collect();
-        let (&k, rest) = t.split_first().ok_or("bad PLY face line")?;
-        let k = usize::try_from(k).map_err(|_err| "bad PLY face line")?;
-        add_face(rest.get(..k).ok_or("PLY face line too short")?)?;
+        let mut words = line.split_whitespace();
+        let mut next = || words.next().ok_or("PLY face line too short");
+        for prop in list.props.get(..list.index).unwrap_or_default() {
+            // a value is one word; a list, its count and as many words
+            let words_of = match prop {
+                FaceProp::Value(_) => 1,
+                FaceProp::List(..) => next()?.parse().map_err(|_err| "bad PLY face line")?,
+            };
+            for _ in 0..words_of {
+                next()?;
+            }
+        }
+        let k: usize = next()?.parse().map_err(|_err| "bad PLY face line")?;
+        idx.clear();
+        for _ in 0..k {
+            idx.push(next()?.parse().map_err(|_err| "bad PLY face index")?);
+        }
+        add_face(&idx)?;
     }
     Ok(())
 }
 
-/// `m` binary faces from `body`, each a count then that many indices, with
-/// the bytes of the face's other properties around them.
+/// `m` binary faces from `body`: each property in turn, the index list
+/// read, the others skipped by their size (a list's from its count).
 fn binary_faces(
     mut body: &[u8],
     list: &FaceList,
@@ -250,17 +273,25 @@ fn binary_faces(
         kind.read_int(next(body, kind.size())?, big)
             .ok_or_else(|| "bad PLY face index".to_owned())
     };
-    let bytes = |props: &[Scalar]| props.iter().map(|t| t.size()).sum::<usize>();
-    let (before, after) = (bytes(&list.before), bytes(&list.after));
     let mut idx = vec![];
     for _ in 0..m {
-        next(&mut body, before)?;
-        let k = take(&mut body, list.count)?;
         idx.clear();
-        for _ in 0..k {
-            idx.push(u32::try_from(take(&mut body, list.index)?).map_err(|_err| "PLY face index out of range")?);
+        for (i, prop) in list.props.iter().enumerate() {
+            match *prop {
+                FaceProp::Value(kind) => {
+                    next(&mut body, kind.size())?;
+                }
+                FaceProp::List(count, item) if i == list.index => {
+                    for _ in 0..take(&mut body, count)? {
+                        idx.push(u32::try_from(take(&mut body, item)?).map_err(|_err| "PLY face index out of range")?);
+                    }
+                }
+                FaceProp::List(count, item) => {
+                    let k = usize::try_from(take(&mut body, count)?).map_err(|_err| "truncated file")?;
+                    next(&mut body, k.checked_mul(item.size()).ok_or("truncated file")?)?;
+                }
+            }
         }
-        next(&mut body, after)?;
         add_face(&idx)?;
     }
     Ok(())
@@ -323,11 +354,42 @@ mod tests {
         let ascii = head.replace("{f}", "ascii") + "0 0 0\n1 0 0\n1 1 0\n0 1 0\n7 3 0 1 2 255 0 0\n7 3 0 2 3 255 0 0\n";
         let c = load_cloud(&tmp("face_rgb_ascii.ply", ascii.as_bytes())).unwrap();
         assert_eq!(c.faces, Some(vec![0, 1, 2, 0, 2, 3]), "ascii");
-        // two lists: which one is the triangles isn't known
-        let two = head
-            .replace("{f}", "binary_little_endian")
-            .replace("property uchar red", "property list uchar int texcoord");
-        assert!(load_cloud(&tmp("two_lists.ply", two.as_bytes())).is_err(), "two lists");
+    }
+
+    // a second list on the faces (MeshLab's per-wedge texcoord, after the
+    // indices; or one before them): skipped, the indices read by their name
+    #[test]
+    fn faces_with_a_second_list() {
+        let head = |f: &str, lists: &str| {
+            format!(
+                "ply\nformat {f} 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement face 2\n{lists}end_header\n"
+            )
+        };
+        let after = "property list uchar int vertex_indices\nproperty list uchar float texcoord\n";
+        let before = "property list uchar float texcoord\nproperty list uchar int vertex_indices\n";
+        let uv = [0.0_f32, 0.0, 1.0, 0.0, 1.0, 1.0];
+        for (lists, uv_first) in [(after, false), (before, true)] {
+            let mut bin = head("binary_little_endian", lists).into_bytes();
+            for v in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0] {
+                bin.extend(v.to_le_bytes());
+            }
+            let mut ascii = head("ascii", lists) + "0 0 0\n1 0 0\n1 1 0\n0 1 0\n";
+            for face in [[0_i32, 1, 2], [0, 2, 3]] {
+                let mut idx = vec![3];
+                idx.extend(face.iter().flat_map(|i| i.to_le_bytes()));
+                let mut tex = vec![6];
+                tex.extend(uv.iter().flat_map(|v| v.to_le_bytes()));
+                let (a, b) = if uv_first { (tex, idx) } else { (idx, tex) };
+                bin.extend(a.iter().chain(&b));
+                let (i, t) = (format!("3 {} {} {}", face[0], face[1], face[2]), "6 0 0 1 0 1 1".to_owned());
+                ascii += &if uv_first { [t, i] } else { [i, t] }.join(" ");
+                ascii.push('\n');
+            }
+            let c = load_cloud(&tmp("second_list.ply", &bin)).unwrap();
+            assert_eq!(c.faces, Some(vec![0, 1, 2, 0, 2, 3]), "binary, texcoord first: {uv_first}");
+            let c = load_cloud(&tmp("second_list_ascii.ply", ascii.as_bytes())).unwrap();
+            assert_eq!(c.faces, Some(vec![0, 1, 2, 0, 2, 3]), "ascii, texcoord first: {uv_first}");
+        }
     }
 }
 
