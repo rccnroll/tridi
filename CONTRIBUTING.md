@@ -71,11 +71,11 @@ way, down this list, and nothing depends on `tridi-cli`:
 - `crates/tridi-formats/` — the point cloud readers, one file per format
   (pcd, ply, off, xyz/xyzrgb/pts). Every byte is untrusted, and the crate
   depends on nothing of tridi's, so the fuzz targets build it alone.
-- `share/` — what the packages install: thumbnailer entry, MIME types,
-  `.desktop`, AppStream metainfo, icons. Under `Papirus/` only symlinks to
-  our mimetype icon: GTK looks for every name of a file's icon, generic
-  ones included, in the current theme before hicolor, so without them
-  Papirus users get its generic file icon.
+- `share/` — the thumbnailer entry, MIME types, `.desktop`, AppStream
+  metainfo and app icon that `tridi-cli` embeds. The packages install what
+  `tridi generate --install-root` stages from them, with the man pages,
+  the completions and the mimetype icon links (`LINKS` in
+  `crates/tridi-cli/src/stage.rs`).
 - `packaging/` — the PKGBUILD and the `.deb` build (cargo-deb, metadata in
   `crates/tridi-cli/Cargo.toml`) with their install scripts, and the
   licenses of the fonts egui builds into the binary.

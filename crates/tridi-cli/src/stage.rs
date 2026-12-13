@@ -40,7 +40,9 @@ const FILES: [(&str, &[u8]); 5] = [
 ];
 
 /// The pcd icon: the app's, under the mimetype's name, in hicolor and in each
-/// Papirus size (Papirus has none of its own).
+/// Papirus size. GTK looks for every name of a file's icon, generic ones
+/// included, in the current theme before hicolor, so without the Papirus
+/// links Papirus users get its generic file icon.
 const LINKS: [(&str, &str); 7] = [
     (
         "icons/hicolor/scalable/mimetypes/application-x-pcd.svg",
@@ -187,7 +189,10 @@ mod tests {
         let mut want = BTreeMap::new();
         let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share");
         walk(&share, &share, &mut want, &mut BTreeMap::new());
-        assert!(want.len() >= 12, "the repo's share/: {want:?}");
+        assert_eq!(want.len(), FILES.len(), "the repo's share/: {want:?}");
+        for (rel, target) in LINKS {
+            want.insert(PathBuf::from(rel), Node::Link(PathBuf::from(target)));
+        }
         let (mut generated, mut ignore) = (BTreeMap::new(), BTreeMap::new());
         walk(&docs, &docs, &mut generated, &mut ignore);
         for (name, node) in generated {
@@ -209,6 +214,9 @@ mod tests {
             .collect();
         assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "the staged paths");
         assert!(got == want, "the staged files' bytes and links' targets");
+        for (rel, _) in LINKS {
+            assert!(root.join("usr/share").join(rel).exists(), "{rel} points nowhere");
+        }
         for (p, m) in modes {
             let mode = if root.join(&p).is_dir() { 0o755 } else { 0o644 };
             assert_eq!(m, mode, "{}", p.display());
