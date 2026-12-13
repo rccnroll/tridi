@@ -42,6 +42,9 @@ const POLL: Duration = Duration::from_millis(200);
 /// A vertex on the wire: position, normal, color.
 const FLOATS: usize = 9;
 
+/// A vertex on the wire, in bytes.
+const VERTEX: usize = 4 * FLOATS;
+
 /// The helper's exit codes (`helper/main.cpp`).
 const NOT_STEP: i32 = 1;
 const NO_SOLID: i32 = 2;
@@ -358,25 +361,39 @@ fn read_frames(mut r: impl Read, tx: &SyncSender<Frame>) {
     }
 }
 
-/// FLOATS f32 per vertex, three vertices per triangle.
+/// FLOATS f32 per vertex, three vertices per triangle, read where they lie
+/// in the frame: each column is sized once, and a solid with no color at
+/// all gets none (the caller's material colors it).
 fn decode(bytes: &[u8], grey: [f32; 3]) -> StepMesh {
-    let f: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
-    let (mut positions, mut normals, mut colors) = (Vec::new(), Vec::new(), Vec::new());
-    let mut colored = false;
-    for &[px, py, pz, nx, ny, nz, red, green, blue] in f.as_chunks::<FLOATS>().0 {
+    let vertices = bytes.as_chunks::<VERTEX>().0;
+    // a face the file gives no color comes negative, a real color 0..1
+    let own = |red: f32| red >= 0.0;
+    let colored = vertices.iter().any(|v| own(floats(v)[6]));
+    let mut positions = Vec::with_capacity(vertices.len());
+    let mut normals = Vec::with_capacity(vertices.len());
+    let mut colors = colored.then(|| Vec::with_capacity(vertices.len()));
+    for v in vertices {
+        let [px, py, pz, nx, ny, nz, red, green, blue] = floats(v);
         positions.push([px, py, pz]);
         normals.push([nx, ny, nz]);
-        // a face the file gives no color comes negative, a real color 0..1
-        let own = red >= 0.0;
-        colored |= own;
-        colors.push(if own { [red, green, blue] } else { grey });
+        if let Some(c) = &mut colors {
+            c.push(if own(red) { [red, green, blue] } else { grey });
+        }
     }
-    // no color anywhere: leave it to the caller's material
     StepMesh {
         positions,
         normals,
-        colors: colored.then_some(colors),
+        colors,
     }
+}
+
+/// The FLOATS little-endian f32 of a vertex on the wire.
+fn floats(v: &[u8; VERTEX]) -> [f32; FLOATS] {
+    let mut f = [0.0; FLOATS];
+    for (f, b) in f.iter_mut().zip(v.as_chunks::<4>().0) {
+        *f = f32::from_le_bytes(*b);
+    }
+    f
 }
 
 // }}}
@@ -596,6 +613,30 @@ mod tests {
     fn missing_file_is_a_read_error() {
         let r = load(Path::new("/nonexistent.step"), [0.5; 3], Purpose::View, &|| false, |_| {});
         assert!(matches!(r, Err(StepError::Read(_))), "{r:?}");
+    }
+
+    // a frame's vertices go straight to their columns, each sized once; a
+    // face without a color gets the grey only in a solid that has some
+    #[test]
+    fn a_frame_decodes_into_columns_sized_once() {
+        // vertex k at (k, 1, 2), normal +z, red `reds[k]` (negative: no color)
+        let frame = |reds: &[f32]| -> Vec<u8> {
+            (0_u8..)
+                .zip(reds)
+                .flat_map(|(k, &red)| [f32::from(k), 1.0, 2.0, 0.0, 0.0, 1.0, red, 0.5, 0.25])
+                .flat_map(f32::to_le_bytes)
+                .collect()
+        };
+        let grey = [0.2; 3];
+        let m = decode(&frame(&[-1.0; 5]), grey);
+        assert_eq!(m.positions, (0_u8..5).map(|k| [f32::from(k), 1.0, 2.0]).collect::<Vec<_>>());
+        assert_eq!(m.normals, [[0.0, 0.0, 1.0]; 5]);
+        assert_eq!((m.positions.capacity(), m.normals.capacity()), (5, 5), "sized once");
+        assert_eq!(m.colors, None);
+        let m = decode(&frame(&[-1.0, 1.0, -1.0, 0.0, -1.0]), grey);
+        let c = m.colors.unwrap();
+        assert_eq!(c, [grey, [1.0, 0.5, 0.25], grey, [0.0, 0.5, 0.25], grey]);
+        assert_eq!(c.capacity(), 5, "sized once");
     }
 
     // a closed window: the helper is killed, nothing comes
