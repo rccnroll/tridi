@@ -10,6 +10,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+use tridi::Folder;
 
 use crate::desktop;
 
@@ -48,9 +49,9 @@ pub enum Install {
 /// Clears our thumbnails in every cache in `caches`, without a word, then
 /// prints on `out` the note `how` calls for. A failure is logged, never
 /// fails the package's install.
-pub fn run(out: &mut dyn Write, how: &Install, caches: &[PathBuf]) {
-    for d in caches {
-        desktop::clear_thumbnails(d);
+pub fn run(out: &mut dyn Write, how: &Install, caches: Vec<Folder>) {
+    for c in caches {
+        desktop::clear_cache(c);
     }
     let note = match how {
         Install::First => WELCOME,
@@ -62,21 +63,27 @@ pub fn run(out: &mut dyn Write, how: &Install, caches: &[PathBuf]) {
     }
 }
 
-/// Every user's thumbnail cache that exists: `/home/*/.cache/thumbnails`
-/// and root's.
-pub fn caches() -> Vec<PathBuf> {
+/// Every user's thumbnail cache that exists, `/home/*/.cache/thumbnails`
+/// and root's, held open.
+pub fn caches() -> Vec<Folder> {
     let homes = fs::read_dir("/home").into_iter().flatten().flatten();
     // as the shell's `/home/*`: no dot entries
     let users = homes
         .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
         .map(|e| e.path());
-    let mut dirs: Vec<PathBuf> = users
-        .chain([PathBuf::from("/root")])
-        .map(|h| h.join(".cache/thumbnails"))
-        .filter(|d| Path::is_dir(d))
-        .collect();
-    dirs.sort();
-    dirs
+    caches_of(users.chain([PathBuf::from("/root")]).collect())
+}
+
+/// The thumbnail caches in `homes`. A home's own path is root's (`/home`
+/// is), what is beneath it the user's: `.cache` and `thumbnails` are opened
+/// through no link, so a user can't point root at someone else's folder.
+fn caches_of(mut homes: Vec<PathBuf>) -> Vec<Folder> {
+    homes.sort();
+    let cache = Path::new(".cache/thumbnails");
+    homes
+        .iter()
+        .filter_map(|h| Folder::open(h).and_then(|h| h.open_folder(cache)).ok())
+        .collect()
 }
 
 /// Whether the package version `v` (`2.5.9.r3.gabc1234-1`, as pacman or
@@ -102,11 +109,11 @@ fn before_2_6(v: &str) -> bool {
 mod tests {
     use super::*;
     use crate::desktop::tests::png;
-    use std::{env, process};
+    use std::{env, os::unix::fs::symlink, process};
 
     fn says(how: &Install) -> String {
         let mut out = Vec::new();
-        run(&mut out, how, &[]);
+        run(&mut out, how, Vec::new());
         String::from_utf8(out).unwrap()
     }
 
@@ -137,17 +144,36 @@ mod tests {
         if tmp.exists() {
             fs::remove_dir_all(&tmp).unwrap(); // a failed run's
         }
-        let caches = [tmp.join("a"), tmp.join("b")];
+        let homes = [tmp.join("a"), tmp.join("b")];
+        let caches: Vec<PathBuf> = homes.iter().map(|h| h.join(".cache/thumbnails")).collect();
         for c in &caches {
             fs::create_dir_all(c.join("normal")).unwrap();
             fs::write(c.join("normal/scan.png"), png("file:///home/x/scan.pcd")).unwrap();
             fs::write(c.join("normal/photo.png"), png("file:///home/x/photo.png")).unwrap();
         }
-        run(&mut Vec::new(), &Install::Upgrade(None), &caches);
+        run(&mut Vec::new(), &Install::Upgrade(None), caches_of(homes.to_vec()));
         for c in &caches {
             assert!(!c.join("normal/scan.png").exists(), "{}", c.display());
             assert!(c.join("normal/photo.png").exists(), "{}", c.display());
         }
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    // root clears every home: a user's `.cache` that is a link to someone
+    // else's folder is not entered
+    #[test]
+    fn a_linked_cache_is_not_entered() {
+        let tmp = env::temp_dir().join(format!("tridi-post-install-link-{}", process::id()));
+        if tmp.exists() {
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+        let (home, other) = (tmp.join("mallory"), tmp.join("bob/.cache"));
+        fs::create_dir_all(other.join("thumbnails/normal")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(other.join("thumbnails/normal/scan.png"), png("file:///home/bob/scan.pcd")).unwrap();
+        symlink(&other, home.join(".cache")).unwrap();
+        run(&mut Vec::new(), &Install::Upgrade(None), caches_of(vec![home]));
+        assert!(other.join("thumbnails/normal/scan.png").exists(), "root followed the link");
         fs::remove_dir_all(tmp).unwrap();
     }
 }

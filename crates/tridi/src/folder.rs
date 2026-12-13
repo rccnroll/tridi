@@ -1,5 +1,6 @@
 //! A folder whose regular files are opened by a name someone else wrote:
-//! a model's buffers and textures, named by the model.
+//! a model's buffers and textures, named by the model, and a user's
+//! thumbnail cache, walked by root.
 //!
 //! The rule: a name is a relative path of plain components, it resolves
 //! beneath the folder through no link at all (not a linked subfolder, not a
@@ -24,7 +25,7 @@
 
 use std::{
     ffi::{CString, OsStr},
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, ErrorKind},
     mem,
     os::{
@@ -59,14 +60,26 @@ impl Folder {
     /// a link is on its way, or if it isn't a regular file. The size isn't capped here: ask the file's
     /// `metadata` before reading it.
     pub fn open_file(&self, rel: &Path) -> io::Result<File> {
-        if !rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
-            return Err(refused("not a relative path of plain names"));
-        }
+        plain(rel)?;
         let f = File::from(self.resolve(rel, libc::O_RDONLY | libc::O_NONBLOCK)?);
         if !f.metadata()?.is_file() {
             return Err(refused("not a regular file"));
         }
         Ok(f)
+    }
+
+    /// The folder `rel` beneath this one, held open. Refused as
+    /// `open_file`'s names are: a link on the way, the last name included,
+    /// is never followed.
+    pub fn open_folder(&self, rel: &Path) -> io::Result<Self> {
+        plain(rel)?;
+        Ok(Self(self.resolve(rel, libc::O_PATH | libc::O_DIRECTORY)?))
+    }
+
+    /// The entries of the folder held, wherever its path leads now:
+    /// `/proc/self/fd` reopens this very folder, not its path.
+    pub fn entries(&self) -> io::Result<fs::ReadDir> {
+        fs::read_dir(format!("/proc/self/fd/{}", self.0.as_raw_fd()))
     }
 
     /// Deletes the file `name` in this folder, not a folder and not
@@ -97,6 +110,14 @@ impl Folder {
 
 fn refused(why: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, why)
+}
+
+/// Refuses `rel` unless it's a relative path of plain names.
+fn plain(rel: &Path) -> io::Result<()> {
+    if !rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(refused("not a relative path of plain names"));
+    }
+    Ok(())
 }
 
 fn c_name(name: &OsStr) -> io::Result<CString> {
@@ -174,7 +195,7 @@ fn openat(dir: BorrowedFd, name: &OsStr, flags: libc::c_int) -> io::Result<Owned
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, fs, io::Read, os::unix::fs::symlink, path::PathBuf, process};
+    use std::{env, io::Read, os::unix::fs::symlink, path::PathBuf, process};
 
     type Resolver = fn(BorrowedFd, &Path, libc::c_int) -> io::Result<OwnedFd>;
 
@@ -246,6 +267,23 @@ mod tests {
         }
         let dev = Folder::open(Path::new("/dev")).unwrap();
         assert!(dev.open_file(Path::new("null")).is_err(), "a device was read");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // a folder swapped for a link (to another user's files) is not entered
+    #[test]
+    fn only_a_folder_beneath_opens() {
+        let root = tree("folder");
+        let dir = Folder::open(&root.join("d")).unwrap();
+        let mut s = String::new();
+        let sub = dir.open_folder(Path::new("sub")).unwrap();
+        sub.open_file(Path::new("b.bin")).unwrap().read_to_string(&mut s).unwrap();
+        assert_eq!(s, "b");
+        for rel in ["out", "l", "dev", "l/sub", "a.bin", "..", "/tmp"] {
+            assert!(dir.open_folder(Path::new(rel)).is_err(), "{rel:?} was entered");
+        }
+        let names: Vec<_> = dir.entries().unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(names.iter().any(|n| n == "sub") && names.len() == 6, "{names:?}");
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -179,7 +179,7 @@ fn main() -> ExitCode {
                 (None, false) => Install::First,
             };
             // never fails the package's install: errors are only logged
-            post_install::run(&mut out, &how, &post_install::caches());
+            post_install::run(&mut out, &how, post_install::caches());
             Ok(())
         }
         // transparent, the same on any theme: an old entry's or yazi rule's

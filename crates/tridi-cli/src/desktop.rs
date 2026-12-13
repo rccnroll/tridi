@@ -199,20 +199,28 @@ fn entry(program: &Path) -> String {
 
 // ====================================== Thumbnail cache ====================================== {{{
 
-/// Deletes the cached thumbnails of our formats under `dir` (a
-/// `~/.cache/thumbnails`), failed attempts included; returns how many.
+/// Deletes the cached thumbnails of our formats under `dir`, the
+/// `~/.cache/thumbnails` of the user running this (its path is trusted,
+/// links included); returns how many.
 pub fn clear_thumbnails(dir: &Path) -> usize {
+    Folder::open(dir).map_or(0, clear_cache)
+}
+
+/// The same in the cache `top`, held open. Each subfolder is opened through
+/// its parent, never through a link: root, clearing a user's cache, can't
+/// be led into a folder the user swapped for a link to someone else's.
+pub fn clear_cache(top: Folder) -> usize {
     let mut n = 0;
-    let mut dirs = vec![dir.to_path_buf()];
-    while let Some(d) = dirs.pop() {
-        let (Ok(rd), Ok(folder)) = (fs::read_dir(&d), Folder::open(&d)) else {
+    let mut folders = vec![top];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = folder.entries() else {
             continue;
         };
-        for e in rd.flatten() {
-            let p = e.path();
+        for e in entries.flatten() {
+            let name = e.file_name();
             if e.file_type().is_ok_and(|t| t.is_dir()) {
-                dirs.push(p);
-            } else if p.extension().is_some_and(|x| x == "png") && clear(&folder, &e.file_name()) {
+                folders.extend(folder.open_folder(Path::new(&name)).ok());
+            } else if Path::new(&name).extension().is_some_and(|x| x == "png") && clear(&folder, &name) {
                 n += 1;
             }
         }
