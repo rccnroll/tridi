@@ -167,14 +167,15 @@ pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bo
     Ok(0)
 }
 
-/// Normals where missing, and the grey for a primitive without a material,
-/// which would be white on white.
+/// Normals where missing or not one per vertex (three-d-asset gives an
+/// STL's one per facet, which the renderer refuses or misreads), and the
+/// grey for a primitive without a material, which would be white on white.
 fn finish(mut model: CpuModel, grey: [f32; 3]) -> Item {
     let slot = model.materials.len();
     let mut used = false;
     for g in &mut model.geometries {
         if let Geometry::Triangles(t) = &mut g.geometry
-            && t.normals.is_none()
+            && t.normals.as_ref().is_none_or(|n| n.len() != t.vertex_count())
         {
             t.compute_normals();
         }
@@ -537,6 +538,33 @@ mod tests {
         assert_eq!(tris(load(&tmp("T.STL", stl), LIGHT.mesh).unwrap()), Some(1));
         let obj = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n";
         assert_eq!(tris(load(&tmp("q.obj", obj), LIGHT.mesh).unwrap()), Some(2));
+    }
+
+    // the renderer takes a normal per vertex: an STL gives one per facet,
+    // which three-d-asset passes on as they are (a flat quad: 4 vertices,
+    // 2 facets)
+    #[test]
+    fn an_stl_has_a_normal_per_vertex() {
+        let facet = "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 1 1 0\nendloop\nendfacet\n";
+        let stl = format!(
+            "solid q\n{facet}{}endsolid q\n",
+            facet.replace("1 0 0\nvertex 1 1 0", "1 1 0\nvertex 0 1 0")
+        );
+        let normals = match load(&tmp("q.stl", stl.as_bytes()), LIGHT.mesh) {
+            Ok(Item::Mesh(m)) => match &m.geometries[0].geometry {
+                Geometry::Triangles(t) => (t.vertex_count(), t.normals.clone().unwrap_or_default()),
+                Geometry::Points(_) => (0, vec![]),
+            },
+            _ => (0, vec![]),
+        };
+        assert_eq!((normals.0, normals.1.len()), (4, 4));
+        assert!(
+            normals
+                .1
+                .iter()
+                .all(|n| three_d::InnerSpace::magnitude2(n - Vec3::unit_z()) < 1e-12),
+            "{normals:?}"
+        );
     }
 
     #[test]
