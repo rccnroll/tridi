@@ -17,7 +17,7 @@ use std::{
 };
 use three_d::{CpuMaterial, CpuModel, Mat4, Srgba, Vec3};
 use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAssets};
-use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields};
+use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields, open_file};
 use wavefront_obj::{mtl, obj};
 
 use crate::Folder;
@@ -242,7 +242,7 @@ fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<CpuModel> 
     };
     let failed = |p: &Path, e| asset(three_d_asset::Error::FailedLoading(p.display().to_string(), e));
     let mut budget = Budget::new(purpose.model_bytes());
-    let bytes = File::open(path)
+    let bytes = open_file(path)
         .and_then(|f| read_charged(f, &mut budget))
         .map_err(|e| failed(path, e))?;
     // the model under a name of its own: three-d-asset panics on a path that
@@ -458,6 +458,25 @@ mod tests {
             Item::Mesh(m) => Some(triangles(&m)),
             Item::Cloud(..) => None,
         }
+    }
+
+    // a pipe named like a model, with no writer: an error at once, never a
+    // read that waits for one (a file manager's thumbnailer would hang)
+    #[test]
+    fn a_pipe_is_refused_not_waited_on() {
+        let dir = env::temp_dir().join(format!("tridi-fifo-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for ext in ["pcd", "ply", "xyz", "off", "stl", "glb", "step"] {
+            let path = dir.join(format!("pipe.{ext}"));
+            let c = CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid C string
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || tx.send(load(&path, LIGHT.mesh).is_err()));
+            let refused = rx.recv_timeout(Duration::from_secs(10));
+            assert_eq!(refused, Ok(true), ".{ext}: still waiting after 10 s, or read");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     // 8. GLB written by Open3D: data in the JSON chunk as data URIs, no BIN

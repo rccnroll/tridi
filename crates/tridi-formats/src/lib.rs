@@ -39,8 +39,9 @@ mod text;
 
 use std::{
     borrow::Cow,
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, ErrorKind, Read},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -180,13 +181,26 @@ pub fn load_cloud(path: &Path) -> FormatResult<Cloud> {
 }
 
 /// Like [`load_cloud`], with the scalar fields of the file, and what
-/// `opts` keeps. The file is read as a stream, never whole.
+/// `opts` keeps. The file is read as a stream, never whole; it must be a
+/// regular file ([`open_file`]).
 pub fn load_cloud_with_fields(path: &Path, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     const BUFFER: usize = 1 << 16;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let f = File::open(path).map_err(FormatError::Io)?;
+    let f = open_file(path).map_err(FormatError::Io)?;
     let len = f.metadata().map_err(FormatError::Io)?.len();
     read_cloud(&mut BufReader::with_capacity(BUFFER, f), len, &ext, opts)
+}
+
+/// The regular file at `path`, opened for reading; an error, at once, for
+/// anything else. Opened without blocking, then asked what it is: a pipe
+/// or a device named like a cloud would otherwise wait for a writer, or
+/// never end.
+pub fn open_file(path: &Path) -> io::Result<File> {
+    let f = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(f)
 }
 
 /// A cloud from a file's bytes, `ext` lowercase. What the fuzz targets call.

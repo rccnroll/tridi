@@ -8,9 +8,10 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{
-    fs,
+    fs::OpenOptions,
     io::{self, Read},
     iter,
+    os::unix::fs::OpenOptionsExt,
     path::Path,
     process::{Child, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
@@ -153,8 +154,17 @@ enum Ended {
 /// Returns how many solids it gave up on.
 #[instrument(skip(grey, stop, part))]
 pub fn load<F: FnMut(StepMesh)>(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bool, mut part: F) -> StepResult<usize> {
-    // OpenCASCADE tells a missing file from a bad one only on its console
-    fs::File::open(path).map_err(StepError::Read)?;
+    // OpenCASCADE tells a missing file from a bad one only on its console;
+    // and it would wait on a pipe for a writer: opened without blocking,
+    // only a regular file is handed to it
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(StepError::Read)?;
+    if !f.metadata().map_err(StepError::Read)?.is_file() {
+        return Err(StepError::Read(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")));
+    }
     let start = Instant::now();
     let (passes, until): (&[Quality], _) = match purpose {
         Purpose::View => (&[Quality::Fine, Quality::Coarse], None),
