@@ -262,7 +262,6 @@ impl App {
             screenshot,
             clipboard,
             paste,
-            note,
             fullscreen,
             quit,
         } = apply(&mut self.model, a);
@@ -274,9 +273,6 @@ impl App {
         self.reads.shot |= screenshot;
         if let Some((text, done)) = clipboard {
             self.services.copy(text, done);
-        }
-        if let Some(note) = note {
-            self.services.note(note);
         }
         if paste {
             self.paste(event_loop);

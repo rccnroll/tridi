@@ -184,8 +184,6 @@ pub(crate) struct Effects {
     pub(crate) clipboard: Option<(String, String)>,
     /// read the clipboard, then `SetCamera` or the note "not a view"
     pub(crate) paste: bool,
-    /// a note for a while
-    pub(crate) note: Option<String>,
     pub(crate) fullscreen: bool,
     pub(crate) quit: bool,
 }
