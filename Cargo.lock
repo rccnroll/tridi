@@ -2519,6 +2519,7 @@ version = "3.2.0"
 dependencies = [
  "arboard",
  "futures-lite",
+ "gltf",
  "glutin",
  "glutin-winit",
  "image",
@@ -2529,6 +2530,7 @@ dependencies = [
  "tracing",
  "tridi-formats",
  "tridi-step",
+ "wavefront_obj",
  "winit",
  "zbus",
 ]

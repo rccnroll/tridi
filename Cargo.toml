@@ -21,6 +21,9 @@ libc = "0.2"
 # no "window": it pins winit 0.28, whose title bar GNOME at scale 2 rejects
 three-d = { version = "0.19", default-features = false, features = ["egui-gui"] }
 three-d-asset = { version = "0.10", features = ["gltf", "obj", "stl", "data-url", "png", "jpeg"] }
+# three-d-asset's own: the files a model names, which tridi's model.rs reads itself
+gltf = "1"
+wavefront_obj = "11"
 winit = "0.30"
 clap = { version = "4.6.7", features = ["derive"] }
 clap_mangen = "0.3.3"

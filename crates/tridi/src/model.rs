@@ -4,10 +4,20 @@
 
 // ========================================== Imports ========================================== {{{
 
-use std::{panic, path::Path};
+use gltf::{Gltf, buffer::Source as Buffer, image::Source as Image};
+use std::{
+    collections::HashSet,
+    fs::{self, OpenOptions},
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    panic,
+    path::{Component, Path, PathBuf},
+    str,
+};
 use three_d::{CpuMaterial, CpuModel, Mat4, Srgba, Vec3};
-use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io};
+use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAssets};
 use tridi_formats::{Cloud, FormatError, ScalarField, load_cloud_with_fields};
+use wavefront_obj::{mtl, obj};
 
 #[cfg(feature = "step")]
 use tridi_step::{StepError, StepMesh};
@@ -178,18 +188,43 @@ pub fn up_for(gltf: bool) -> Vec3 {
 
 // ========================================== Helpers ========================================== {{{
 
+/// Reads a glb, gltf, obj or stl, and the files it names beside itself
+/// (glTF buffers and images, an OBJ's material library and its textures).
+///
+/// Not three-d-asset's `io::load`, which opens whatever path a model names:
+/// a downloaded `"uri": "/dev/zero"` filled the memory, a pipe blocked the
+/// thumbnailer for good. A named file is read only if `beside` allows it;
+/// otherwise it's left out, and three-d-asset's error names it.
 fn load_asset(path: &Path, ext: &str) -> LoadResult<CpuModel> {
     let asset = |source| LoadError::Asset {
         ext: ext.to_owned(),
         source,
     };
-    let mut raw = io::load(&[path]).map_err(asset)?;
-    // three-d-asset picks the reader from the extension, case-sensitively:
-    // SolidWorks writes .STL, so file it under a lowercase name
-    let key = path.with_extension(ext);
-    if key != path {
-        let bytes = raw.remove(path).map_err(asset)?;
-        raw.insert(&key, bytes);
+    let bytes = fs::read(path).map_err(|e| asset(three_d_asset::Error::FailedLoading(path.display().to_string(), e)))?;
+    // the model under a name of its own: three-d-asset panics on a path that
+    // isn't UTF-8, and picks the reader from the extension, case-sensitively
+    // (SolidWorks writes .STL). The files it names are then relative to ""
+    let key = PathBuf::from(format!("model.{ext}"));
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let mut raw = RawAssets::new();
+    let mut seen = HashSet::from([key.clone()]);
+    let mut todo = vec![(key.clone(), bytes)];
+    while let Some((name, bytes)) = todo.pop() {
+        for r in references(&name, &bytes) {
+            if !seen.insert(r.clone()) {
+                continue;
+            }
+            if let Some(b) = beside(dir, &r) {
+                todo.push((r, b));
+            } else {
+                warn!(
+                    "{}: not reading {}: missing, outside its folder, or not a file",
+                    path.display(),
+                    r.display()
+                );
+            }
+        }
+        raw.insert(&name, bytes);
     }
     // three-d-asset panics on some files (unwrap on a .obj that isn't UTF-8):
     // make it an error so the other files still open
@@ -199,6 +234,72 @@ fn load_asset(path: &Path, ext: &str) -> LoadResult<CpuModel> {
     #[expect(clippy::map_err_ignore, reason = "the panic payload says nothing a user can act on")]
     let model = r.map_err(|_| LoadError::Panicked { ext: ext.to_owned() })?;
     model.map_err(asset)
+}
+
+/// The files the model file `name` names, as three-d-asset will ask for
+/// them: relative to `name`'s folder. Only what its readers use: glTF
+/// buffers and texture images, an OBJ's material library, a material's
+/// diffuse and bump maps; data URIs are inline.
+fn references(name: &Path, bytes: &[u8]) -> Vec<PathBuf> {
+    let uris: Vec<String> = match name.extension().and_then(|e| e.to_str()) {
+        Some("gltf" | "glb") => Gltf::from_slice(bytes).map_or_else(
+            |_err| vec![],
+            |g| {
+                let buffers = g.buffers().filter_map(|b| match b.source() {
+                    Buffer::Uri(uri) => Some(uri),
+                    Buffer::Bin => None,
+                });
+                let images = g.textures().filter_map(|t| match t.source().source() {
+                    Image::Uri { uri, .. } => Some(uri),
+                    Image::View { .. } => None,
+                });
+                buffers.chain(images).map(str::to_owned).collect()
+            },
+        ),
+        Some("obj") => str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| obj::parse(s).ok())
+            .and_then(|o| o.material_library)
+            .into_iter()
+            .collect(),
+        Some("mtl") => str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| mtl::parse(s).ok())
+            .map(|m| {
+                m.materials
+                    .into_iter()
+                    .flat_map(|m| [m.diffuse_map, m.bump_map])
+                    .flatten()
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => vec![],
+    };
+    let base = name.parent().unwrap_or(Path::new(""));
+    uris.into_iter().filter(|u| !u.starts_with("data:")).map(|u| base.join(u)).collect()
+}
+
+/// The bytes of `rel` in `dir`, if it names a regular file there: a
+/// relative path without `..`, whose last component isn't a link, and what
+/// it opens is a file, not a device or a pipe (opened without blocking,
+/// then asked what it is). None for anything else, or a file that can't be
+/// read.
+fn beside(dir: &Path, rel: &Path) -> Option<Vec<u8>> {
+    if !rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    let mut f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(rel))
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    #[expect(clippy::verbose_file_reads, reason = "fs::read would follow the link and block on a pipe")]
+    f.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 fn from_faces(c: Cloud) -> CpuModel {
@@ -246,7 +347,18 @@ fn model(mesh: TriMesh) -> CpuModel {
 mod tests {
     use super::*;
     use crate::{test_support::tmp, theme::LIGHT};
-    use std::fs;
+    use std::{
+        env,
+        ffi::{CString, OsStr},
+        fs,
+        io::Cursor,
+        os::unix::ffi::{OsStrExt, OsStringExt},
+        path::PathBuf,
+        process,
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
 
     /// A file that isn't STEP, in its one piece.
     fn load(path: &Path, grey: [f32; 3]) -> LoadResult<Item> {
@@ -320,6 +432,118 @@ mod tests {
         assert!(load(&tmp("bad.off", b"OFF\n3 1 0\n0 0 0\n"), LIGHT.mesh).is_err());
         // a Windows object file, not a mesh: three-d-asset panics on it
         assert!(load(&tmp("coff.obj", b"d\x86\x07\x00\xff\xfe"), LIGHT.mesh).is_err());
+    }
+
+    /// A red material, textured with tex/a.png if `textured`.
+    fn mtl(textured: bool) -> String {
+        let map = if textured { "map_Kd tex/a.png\n" } else { "" };
+        format!("newmtl m\nNs 10\nKa 0 0 0\nKd 1 0 0\nKs 0 0 0\nd 1\nillum 2\n{map}")
+    }
+
+    /// A fresh folder for one test's model and the files it names.
+    fn folder(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("tridi-refs-{}-{name}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(dir.join("tex")).unwrap();
+        dir
+    }
+
+    /// A glTF triangle whose positions are in the file `bin` names, textured
+    /// with the image `image` names.
+    fn gltf(bin: &str, image: &str) -> String {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"uri":"{bin}","byteLength":36}}],
+            "bufferViews":[{{"buffer":0,"byteLength":36}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],
+            "images":[{{"uri":"{image}"}}],"textures":[{{"source":0}}],
+            "materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
+            "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#
+        )
+    }
+
+    /// The triangle's positions, and a 1x1 PNG.
+    fn write_bin_and_png(dir: &Path) {
+        let bin: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        fs::write(dir.join("tri.bin"), bin).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::new(1, 1)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        fs::write(dir.join("tex/a.png"), png).unwrap();
+    }
+
+    /// `load` on another thread: a reader stuck on a pipe fails the test
+    /// instead of hanging it.
+    fn load_within(path: PathBuf, secs: u64) -> Option<LoadResult<Option<usize>>> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(load(&path, LIGHT.mesh).map(tris)));
+        rx.recv_timeout(Duration::from_secs(secs)).ok()
+    }
+
+    // the files a glTF or OBJ names beside itself still load
+    #[test]
+    fn model_with_relative_files_loads() {
+        let dir = folder("ok");
+        write_bin_and_png(&dir);
+        fs::write(dir.join("m.gltf"), gltf("tri.bin", "tex/a.png")).unwrap();
+        assert_eq!(tris(load(&dir.join("m.gltf"), LIGHT.mesh).unwrap()), Some(1));
+        fs::write(dir.join("m.mtl"), mtl(true)).unwrap();
+        fs::write(dir.join("m.obj"), "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m\nf 1 2 3\n").unwrap();
+        assert_eq!(tris(load(&dir.join("m.obj"), LIGHT.mesh).unwrap()), Some(1));
+        // a folder whose name isn't UTF-8 (Latin-1, from an old zip): three-d-asset
+        // unwraps such paths, and panicked on its way out with a missing texture
+        let latin = dir.join(OsStr::from_bytes(b"caf\xe9"));
+        fs::create_dir_all(latin.join("tex")).unwrap();
+        write_bin_and_png(&latin);
+        fs::write(latin.join("m.gltf"), gltf("tri.bin", "tex/a.png")).unwrap();
+        assert_eq!(tris(load(&latin.join("m.gltf"), LIGHT.mesh).unwrap()), Some(1));
+        fs::write(latin.join("m.gltf"), gltf("tri.bin", "tex/gone.png")).unwrap();
+        assert!(load(&latin.join("m.gltf"), LIGHT.mesh).is_err(), "a missing texture");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // a downloaded model must not make the reader open files elsewhere
+    // (an absolute path, or `..`): /dev/zero would fill the memory
+    #[test]
+    fn model_reads_no_file_outside_its_folder() {
+        let (dir, other) = (folder("in"), folder("out"));
+        write_bin_and_png(&dir);
+        write_bin_and_png(&other);
+        let abs = other.join("tri.bin");
+        let up = format!("../{}/tri.bin", other.file_name().unwrap().to_str().unwrap());
+        for bin in [abs.to_str().unwrap(), &up, "/dev/zero"] {
+            fs::write(dir.join("m.gltf"), gltf(bin, "tex/a.png")).unwrap();
+            assert!(load(&dir.join("m.gltf"), LIGHT.mesh).is_err(), "{bin} was read");
+        }
+        fs::write(other.join("m.mtl"), mtl(false)).unwrap();
+        let obj = format!("mtllib {}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", other.join("m.mtl").display());
+        fs::write(dir.join("m.obj"), obj).unwrap();
+        assert!(load(&dir.join("m.obj"), LIGHT.mesh).is_err(), "the outside .mtl was read");
+        fs::write(dir.join("z.obj"), "mtllib /dev/zero\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        assert!(matches!(load_within(dir.join("z.obj"), 5), Some(Err(_))), "/dev/zero was read");
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(other).unwrap();
+    }
+
+    // a pipe (or a device) named as a buffer: an error, not a reader that
+    // blocks forever
+    #[test]
+    fn model_reads_only_regular_files() {
+        let dir = folder("fifo");
+        write_bin_and_png(&dir);
+        let fifo = CString::new(dir.join("pipe.bin").into_os_string().into_vec()).unwrap();
+        // SAFETY: a valid C string, alive for the call
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0, "mkfifo");
+        fs::write(dir.join("m.gltf"), gltf("pipe.bin", "tex/a.png")).unwrap();
+        let r = load_within(dir.join("m.gltf"), 5);
+        assert!(matches!(r, Some(Err(_))), "the pipe was opened: {r:?}");
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
