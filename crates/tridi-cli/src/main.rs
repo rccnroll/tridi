@@ -142,13 +142,11 @@ enum Cmd {
         /// Thumbnail cache directories
         dirs: Vec<PathBuf>,
     },
-    /// Packaging: write the man page and the bash, zsh and fish completions to DIR,
-    /// or stage every file the packages install under ROOT/usr/share
-    #[command(hide = true, group = clap::ArgGroup::new("out").required(true).args(["dir", "install_root"]))]
+    /// Packaging: stage every file the packages install under ROOT/usr/share
+    #[command(hide = true)]
     Generate {
-        dir: Option<PathBuf>,
-        #[arg(long, conflicts_with = "dir", value_name = "ROOT")]
-        install_root: Option<PathBuf>,
+        #[arg(long, value_name = "ROOT")]
+        install_root: PathBuf,
     },
 }
 
@@ -161,11 +159,7 @@ fn main() -> ExitCode {
     init_logging();
     let mut out = io::stdout();
     let r = match cli.cmd {
-        Some(Cmd::Generate { dir, install_root }) => match (dir, install_root) {
-            (_, Some(root)) => stage::install_root(&root),
-            (Some(dir), None) => stage::write_docs(&dir),
-            (None, None) => Err(eyre::eyre!("generate needs DIR or --install-root ROOT")),
-        },
+        Some(Cmd::Generate { install_root }) => stage::install_root(&install_root),
         // transparent, the same on any theme: an old entry's or yazi rule's
         // `--theme` still parses (it's global) and goes unused
         Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size),
@@ -287,40 +281,34 @@ mod tests {
     }
 
     #[test]
-    fn generate_takes_dir_or_install_root() {
+    fn generate_takes_only_install_root() {
         let g = |a: &[&str]| Cli::try_parse_from(["tridi", "generate"].iter().chain(a)).map(|c| c.cmd);
-        assert!(matches!(
-            g(&["d"]),
-            Ok(Some(Cmd::Generate {
-                dir: Some(_),
-                install_root: None
-            }))
-        ));
-        assert!(matches!(
-            g(&["--install-root", "r"]),
-            Ok(Some(Cmd::Generate {
-                dir: None,
-                install_root: Some(_)
-            }))
-        ));
-        assert!(g(&[]).is_err(), "one of the two");
-        assert!(g(&["d", "--install-root", "r"]).is_err(), "not both");
+        assert!(matches!(g(&["--install-root", "r"]), Ok(Some(Cmd::Generate { .. }))));
+        assert!(g(&[]).is_err(), "the root is required");
+        assert!(g(&["d"]).is_err(), "no DIR form");
     }
 
     #[test]
     fn generate_writes_what_the_packages_install() {
         let dir = env::temp_dir().join(format!("tridi-generate-{}", process::id()));
-        stage::write_docs(&dir).unwrap();
+        let cli = Cli::parse_from(["tridi".as_ref(), "generate".as_ref(), "--install-root".as_ref(), dir.as_os_str()]);
+        let root = match cli.cmd {
+            Some(Cmd::Generate { install_root }) => Some(install_root),
+            _ => None,
+        };
+        stage::install_root(&root.expect("generate")).unwrap();
         for f in [
-            "tridi.1",
-            "tridi-thumb.1",
-            "tridi-theme.1",
-            "tridi-clear-thumbnails.1",
-            "tridi.bash",
-            "_tridi",
-            "tridi.fish",
+            "man/man1/tridi.1",
+            "man/man1/tridi-thumb.1",
+            "man/man1/tridi-theme.1",
+            "man/man1/tridi-clear-thumbnails.1",
+            "bash-completion/completions/tridi",
+            "zsh/site-functions/_tridi",
+            "fish/vendor_completions.d/tridi.fish",
+            "thumbnailers/tridi.thumbnailer",
+            "applications/io.github.rccnroll.tridi.desktop",
         ] {
-            assert!(dir.join(f).is_file(), "{f}");
+            assert!(dir.join("usr/share").join(f).is_file(), "{f}");
         }
         fs::remove_dir_all(dir).unwrap();
     }

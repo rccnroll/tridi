@@ -123,9 +123,9 @@ fn parent(p: &Path) -> eyre::Result<&Path> {
     p.parent().ok_or_else(|| eyre::eyre!("{} has no parent", p.display()))
 }
 
-/// `tridi generate DIR`: the man pages (tridi.1, one per subcommand), and
-/// tridi.bash, _tridi and tridi.fish.
-pub fn write_docs(dir: &Path) -> eyre::Result<()> {
+/// The man pages (tridi.1, one per subcommand), and tridi.bash, _tridi and
+/// tridi.fish, all in `dir`.
+fn write_docs(dir: &Path) -> eyre::Result<()> {
     let mut cmd = crate::Cli::command();
     fs::create_dir_all(dir).wrap_err_with(|| format!("cannot create {}", dir.display()))?;
     clap_mangen::generate_to(cmd.clone(), dir).wrap_err("cannot write the man pages")?;

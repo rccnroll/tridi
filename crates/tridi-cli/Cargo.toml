@@ -30,8 +30,8 @@ toml_edit.workspace = true
 [lints]
 workspace = true
 
-# `packaging/deb/build.sh`; same files as the PKGBUILD's package(). target/assets
-# is `tridi generate`'s output: man pages and completions
+# `packaging/deb/build.sh`; same files as the PKGBUILD's package(). target/root
+# is `tridi generate --install-root`'s output: the files under usr/share
 [package.metadata.deb]
 name = "tridi"
 maintainer = "Rocco Caccioppoli <caccioppolirocco@gmail.com>"
