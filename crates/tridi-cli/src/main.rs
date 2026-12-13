@@ -111,7 +111,7 @@ Bugs: https://github.com/rccnroll/tridi/issues";
 struct Cli {
     /// Files to open together in one window
     #[arg(value_name = "FILE")]
-    files: Vec<String>,
+    files: Vec<PathBuf>,
     /// Theme for this run, instead of the one `tridi theme` saved (`thumb` ignores it)
     #[arg(long, global = true, value_name = "THEME", value_parser = ["light", "dark"])]
     theme: Option<String>,
@@ -125,10 +125,10 @@ enum Cmd {
     Thumb {
         /// The file to draw
         #[arg(value_name = "IN")]
-        input: String,
+        input: PathBuf,
         /// The PNG to write
         #[arg(value_name = "OUT")]
-        output: String,
+        output: PathBuf,
         /// Width and height in pixels
         #[arg(value_name = "SIZE", value_parser = clap::value_parser!(u32).range(1..=4096))]
         size: u32,
@@ -258,6 +258,7 @@ pub fn tell(out: &mut dyn Write, line: fmt::Arguments) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     // old Nautilus entries and yazi rules still pass a theme to `thumb`
     #[test]
@@ -298,6 +299,20 @@ mod tests {
         assert!(
             Cli::command().render_long_help().to_string().contains(tridi::KEYS),
             "the keys in the help"
+        );
+    }
+
+    // a Latin-1 name, from an old zip or an SMB share: still a file to open
+    // and to draw
+    #[test]
+    fn file_names_need_not_be_utf8() {
+        let name = OsStr::from_bytes(b"scan_\xe9.xyz");
+        let c = Cli::try_parse_from([OsStr::new("tridi"), name]).map(|c| c.files);
+        assert!(c.is_ok_and(|f| f.iter().map(Path::new).eq([Path::new(name)])), "FILE");
+        let c = Cli::try_parse_from([OsStr::new("tridi"), OsStr::new("thumb"), name, name, OsStr::new("64")]);
+        assert!(
+            matches!(c, Ok(Cli { cmd: Some(Cmd::Thumb { input, output, .. }), .. }) if Path::new(&input) == name && Path::new(&output) == name),
+            "thumb IN OUT"
         );
     }
 
