@@ -10,7 +10,7 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{
-    io::{self, BufRead, ErrorKind, Read},
+    io::{BufRead, Read},
     mem, ptr,
 };
 
@@ -180,31 +180,55 @@ impl<'f> Kept<'f> {
         }
     }
 
-    /// The value `b` of field `f` for the `k`-th point kept, in a file read
-    /// a field at a time: the first field read makes the point, the others
-    /// fill it in.
-    fn set(&mut self, f: &Field, k: usize, b: &[u8]) {
+    /// What field `f` is to the points: looked up once per field, not per
+    /// value.
+    fn role(&self, f: &Field) -> Role {
         if let Some(axis) = self.xyz.iter().position(|x| ptr::eq(*x, f)) {
-            if let Some(c) = slot(&mut self.points, k, [f32::NAN; 3]).and_then(|p| p.get_mut(axis)) {
-                *c = value(f, b);
-            }
+            Role::Axis(axis)
         } else if self.rgb.is_some_and(|c| ptr::eq(c, f)) {
-            if let Some(c) = self.colors.as_mut().and_then(|cols| slot(cols, k, unpack_rgb(0))) {
-                *c = unpack_rgb(rgb_bits(f, b));
-            }
-        } else if let Some((_, vals)) = self.scalars.iter_mut().find(|(s, _)| ptr::eq(*s, f))
-            && let Some(v) = slot(vals, k, f32::NAN)
-        {
-            *v = value(f, b);
+            Role::Rgb
+        } else if let Some(s) = self.scalars.iter().position(|(s, _)| ptr::eq(*s, f)) {
+            Role::Scalar(s)
+        } else {
+            Role::Skip
         }
     }
 
-    /// Whether field `f` is read at all.
-    fn wants(&self, f: &Field) -> bool {
-        self.xyz.iter().any(|x| ptr::eq(*x, f))
-            || self.rgb.is_some_and(|c| ptr::eq(c, f))
-            || self.scalars.iter().any(|(s, _)| ptr::eq(*s, f))
+    /// The value `b` of field `f`, whose role is `role`, for the `k`-th
+    /// point kept, in a file read a field at a time: the first field read
+    /// makes the point, the others fill it in.
+    fn set(&mut self, f: &Field, role: Role, k: usize, b: &[u8]) {
+        match role {
+            Role::Axis(axis) => {
+                if let Some(c) = slot(&mut self.points, k, [f32::NAN; 3]).and_then(|p| p.get_mut(axis)) {
+                    *c = value(f, b);
+                }
+            }
+            Role::Rgb => {
+                if let Some(c) = self.colors.as_mut().and_then(|cols| slot(cols, k, unpack_rgb(0))) {
+                    *c = unpack_rgb(rgb_bits(f, b));
+                }
+            }
+            Role::Scalar(s) => {
+                if let Some(v) = self.scalars.get_mut(s).and_then(|(_, vals)| slot(vals, k, f32::NAN)) {
+                    *v = value(f, b);
+                }
+            }
+            Role::Skip => {}
+        }
     }
+}
+
+/// What a field is to the points kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// x, y or z: the coordinate it is
+    Axis(usize),
+    Rgb,
+    /// the scalar field kept at that position
+    Scalar(usize),
+    /// not read
+    Skip,
 }
 
 // }}}
@@ -215,7 +239,8 @@ impl<'f> Kept<'f> {
 /// field's `n` values one after the other, then the next field's. Keeps
 /// the values of the points `sample` keeps, of the fields `kept` reads.
 struct FieldMajor<'a, 'f> {
-    fields: &'f [Field],
+    /// each field with its role, in the file's order
+    fields: Vec<(&'f Field, Role)>,
     n: usize,
     sample: Sample,
     kept: &'a mut Kept<'f>,
@@ -227,15 +252,15 @@ struct FieldMajor<'a, 'f> {
     i: usize,
     at: usize,
     k: usize,
-    /// the bytes of the value being read (a field's first value, if its
-    /// COUNT is more)
+    /// the bytes of a value split between two feeds (a field's first
+    /// value, if its COUNT is more)
     value: [u8; 8],
 }
 
 impl<'a, 'f> FieldMajor<'a, 'f> {
     fn new(fields: &'f [Field], n: usize, total: usize, sample: Sample, kept: &'a mut Kept<'f>) -> Self {
         Self {
-            fields,
+            fields: fields.iter().map(|f| (f, kept.role(f))).collect(),
             n,
             sample,
             kept,
@@ -249,38 +274,57 @@ impl<'a, 'f> FieldMajor<'a, 'f> {
     }
 
     /// Takes the next unpacked bytes; an error past the size the header
-    /// gave.
+    /// gave. Whole values are read where they lie, a field not read is
+    /// stepped over a run at a time; only a value split between two feeds
+    /// is gathered first.
     fn feed(&mut self, mut b: &[u8]) -> Result<(), ReadError> {
         self.left = self.left.checked_sub(b.len()).ok_or_else(corrupt)?;
         while !b.is_empty() {
-            let field = self.fields.get(self.f).ok_or_else(corrupt)?;
+            let &(field, role) = self.fields.get(self.f).ok_or_else(corrupt)?;
             let (size, elem) = (field.kind.size(), field.kind.size() * field.count);
-            let (chunk, rest) = b.split_at(b.len().min(elem - self.at));
-            let wanted = self.kept.wants(field);
-            if wanted
-                && let (Some(dst), Some(src)) = (
+            if self.at == 0 && b.len() >= elem {
+                // `i` is under `n`: the next field starts as soon as it reaches it
+                let whole = b.len().div_euclid(elem).min(self.n - self.i);
+                let (values, rest) = b.split_at(whole * elem);
+                if role == Role::Skip {
+                    self.i += whole;
+                } else {
+                    for v in values.chunks_exact(elem) {
+                        self.put(field, role, v);
+                    }
+                }
+                b = rest;
+            } else {
+                let (chunk, rest) = b.split_at(b.len().min(elem - self.at));
+                if let (Some(dst), Some(src)) = (
                     self.value.get_mut(self.at..size.max(self.at).min(self.at + chunk.len())),
                     chunk.get(..size.saturating_sub(self.at).min(chunk.len())),
-                )
-            {
-                dst.copy_from_slice(src);
+                ) {
+                    dst.copy_from_slice(src);
+                }
+                self.at += chunk.len();
+                b = rest;
+                if self.at < elem {
+                    continue;
+                }
+                self.at = 0;
+                let value = self.value;
+                self.put(field, role, &value);
             }
-            self.at += chunk.len();
-            b = rest;
-            if self.at < elem {
-                continue;
-            }
-            self.at = 0;
-            if wanted && self.sample.keeps(self.i) {
-                self.kept.set(field, self.k, self.value.get(..size).unwrap_or_default());
-                self.k += 1;
-            }
-            self.i += 1;
             if self.i == self.n {
                 (self.f, self.i, self.k) = (self.f + 1, 0, 0);
             }
         }
         Ok(())
+    }
+
+    /// The value at the start of `b`, of point `i` of `field`.
+    fn put(&mut self, field: &Field, role: Role, b: &[u8]) {
+        if role != Role::Skip && self.sample.keeps(self.i) {
+            self.kept.set(field, role, self.k, b);
+            self.k += 1;
+        }
+        self.i += 1;
     }
 }
 
@@ -289,52 +333,90 @@ impl<'a, 'f> FieldMajor<'a, 'f> {
 // ========================================== Helpers ========================================== {{{
 
 /// LZF, as PCL uses it for `binary_compressed`: `inp` unpacked into `out`
-/// an instruction at a time. Only the last `LZF_REACH` bytes are kept, all
-/// a back reference can copy from.
-fn lzf(inp: &mut dyn Read, out: &mut dyn FnMut(&[u8]) -> Result<(), ReadError>) -> Result<(), ReadError> {
+/// about `LZF_WINDOW` bytes at a time. Only the last `LZF_REACH` bytes are
+/// kept past that, all a back reference can copy from.
+///
+/// An instruction is a control byte and what it says follows:
+/// - `000LLLLL` then L + 1 literal bytes;
+/// - `LLLOOOOO` (L of 1..6) then the low byte of the offset: copy L + 2
+///   bytes from `(OOOOO << 8) + low + 1` back;
+/// - `111OOOOO`, then the length's rest (L = 7 + that byte), then the low
+///   byte of the offset.
+fn lzf(inp: &mut dyn BufRead, out: &mut dyn FnMut(&[u8]) -> Result<(), ReadError>) -> Result<(), ReadError> {
     let mut win: Vec<u8> = Vec::with_capacity(LZF_WINDOW + LZF_REACH + 264);
-    while let Some(ctrl) = byte(inp)? {
-        let start = win.len();
-        let ctrl = usize::from(ctrl);
-        if ctrl < 32 {
-            // a literal run of ctrl + 1 bytes
-            win.resize(start + ctrl + 1, 0);
-            inp.read_exact(win.get_mut(start..).unwrap_or_default())?;
-        } else {
-            // a back reference: length (7 = more in the next byte) and
-            // offset, high bits in ctrl
-            let mut len = ctrl >> 5;
-            if len == 7 {
-                len += usize::from(byte(inp)?.ok_or_else(corrupt)?);
-            }
-            len += 2;
-            let back = ((ctrl & 0x1f) << 8) + usize::from(byte(inp)?.ok_or_else(corrupt)?) + 1;
-            let from = start.checked_sub(back).ok_or_else(corrupt)?;
-            for k in from..from + len {
-                // byte by byte: the copy may overlap itself
-                let b = *win.get(k).ok_or_else(corrupt)?;
-                win.push(b);
-            }
-        }
-        out(win.get(start..).unwrap_or_default())?;
+    // the bytes of `win` before this one are given already
+    let mut given = 0;
+    let mut flush = |win: &mut Vec<u8>, given: &mut usize| -> Result<(), ReadError> {
         if win.len() > LZF_WINDOW + LZF_REACH {
+            out(win.get(*given..).unwrap_or_default())?;
             win.drain(..win.len() - LZF_REACH);
+            *given = win.len();
+        }
+        Ok(())
+    };
+    let mut cut = [0; 33];
+    loop {
+        let buf = inp.fill_buf()?;
+        let Some(&first) = buf.first() else {
+            break;
+        };
+        // the whole instructions in the buffer, where they lie
+        let mut used = 0;
+        while let Some(&ctrl) = buf.get(used)
+            && let Some(ins) = buf.get(used..used + lzf_len(ctrl))
+        {
+            unpack(ins, &mut win)?;
+            used += ins.len();
+            flush(&mut win, &mut given)?;
+        }
+        if used > 0 {
+            inp.consume(used);
+            continue;
+        }
+        // one cut by the buffer's end, gathered first
+        let ins = cut.get_mut(..lzf_len(first)).unwrap_or_default();
+        inp.read_exact(ins)?;
+        unpack(ins, &mut win)?;
+        flush(&mut win, &mut given)?;
+    }
+    out(win.get(given..).unwrap_or_default())
+}
+
+/// The bytes of the LZF instruction that starts with `ctrl`, `ctrl` too.
+fn lzf_len(ctrl: u8) -> usize {
+    match ctrl >> 5 {
+        0 => usize::from(ctrl) + 2,
+        7 => 3,
+        _ => 2,
+    }
+}
+
+/// Unpacks the whole LZF instruction `ins` at the end of `win`.
+fn unpack(ins: &[u8], win: &mut Vec<u8>) -> Result<(), ReadError> {
+    let (&ctrl, rest) = ins.split_first().ok_or_else(corrupt)?;
+    let ctrl = usize::from(ctrl);
+    if ctrl < 32 {
+        win.extend_from_slice(rest);
+        return Ok(());
+    }
+    let (len, low) = match *rest {
+        [more, low] => ((ctrl >> 5) + usize::from(more), low),
+        [low] => (ctrl >> 5, low),
+        _ => return Err(corrupt()),
+    };
+    let len = len + 2;
+    let back = ((ctrl & 0x1f) << 8) + usize::from(low) + 1;
+    let from = win.len().checked_sub(back).ok_or_else(corrupt)?;
+    if back >= len {
+        win.extend_from_within(from..from + len);
+    } else {
+        for k in from..from + len {
+            // byte by byte: the copy overlaps itself
+            let b = *win.get(k).ok_or_else(corrupt)?;
+            win.push(b);
         }
     }
     Ok(())
-}
-
-/// The next byte of `r`, None at its end.
-fn byte(r: &mut dyn Read) -> io::Result<Option<u8>> {
-    let mut b = [0];
-    match r.read_exact(&mut b) {
-        Ok(()) => {
-            let [b] = b;
-            Ok(Some(b))
-        }
-        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 fn corrupt() -> ReadError {
@@ -435,6 +517,56 @@ mod tests {
         let s = format!("FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F F\nPOINTS 1\nDATA ascii\n1 2 3 {packed:e}\n");
         let c = load_cloud(&tmp("pcl.pcd", s.as_bytes())).unwrap();
         assert!(close(c.colors.unwrap()[0], [1.0, 128.0 / 255.0, 0.0]));
+    }
+
+    // a field-major body handed over in pieces of any size, values cut
+    // between them: the same points, colors and fields as in one piece
+    #[test]
+    fn a_field_major_body_in_any_pieces() {
+        let words = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let (fields, _, _) = header_fields(
+            &words("x h y d z l rgb"),
+            &words("4 4 4 8 4 1 4"),
+            &words("F F F F F U U"),
+            &words("1 3 1 1 1 1 1"),
+        )
+        .unwrap();
+        let n = 5_u8;
+        let mut body = vec![];
+        for f in &fields {
+            for i in 0..n {
+                let v = f64::from(i);
+                match f.name.as_str() {
+                    "x" => body.extend(narrow(v).to_le_bytes()),
+                    "y" => body.extend(narrow(2.0 * v).to_le_bytes()),
+                    "z" => body.extend(narrow(3.0 * v).to_le_bytes()),
+                    "h" => body.extend([9_u8; 12]),
+                    "d" => body.extend((v / 2.0).to_le_bytes()),
+                    "l" => body.push(i),
+                    _ => body.extend(u32::from(i).to_le_bytes()),
+                }
+            }
+        }
+        let read = |piece: usize| {
+            let field = |name: &str| fields.iter().find(|f| f.name == name).unwrap();
+            let mut kept = Kept::new([field("x"), field("y"), field("z")], Some(field("rgb")), 0);
+            kept.scalars = scalar_columns(&fields).into_iter().map(|f| (f, vec![])).collect();
+            let mut columns = FieldMajor::new(&fields, usize::from(n), body.len(), Sample::new(usize::from(n), None), &mut kept);
+            for b in body.chunks(piece) {
+                columns.feed(b).unwrap();
+            }
+            assert_eq!(columns.left, 0);
+            let scalars: Vec<Vec<f32>> = kept.scalars.iter().map(|(_, v)| v.clone()).collect();
+            (kept.points, kept.colors, scalars)
+        };
+        let whole = read(body.len());
+        let i = |i: u8| f32::from(i);
+        assert_eq!(whole.0, (0..n).map(|k| [i(k), 2.0 * i(k), 3.0 * i(k)]).collect::<Vec<_>>());
+        assert_eq!(whole.1.as_ref().unwrap()[3], unpack_rgb(3));
+        assert_eq!(whole.2, [(0..n).map(|k| i(k) / 2.0).collect::<Vec<_>>(), (0..n).map(i).collect()]);
+        for piece in 1..body.len() {
+            assert_eq!(read(piece), whole, "pieces of {piece} bytes");
+        }
     }
 
     #[test]
