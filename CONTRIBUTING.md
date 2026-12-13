@@ -152,5 +152,7 @@ commit.
    `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`). The Repo
    workflow, which needs no approval, puts the packages in the APT, pacman
    and dnf repositories on GitHub Pages.
-6. In `packaging/aur/PKGBUILD`, set `pkgver` and run `updpkgsums` (the
-   tag's tarball now exists), commit `build(aur): X.Y.Z`.
+6. The AUR package is the release's `PKGBUILD` and `tridi.install`
+   assets, rendered from `packaging/arch/PKGBUILD` by
+   `packaging/aur/render.sh` for the tag's tarball: take those two files,
+   nothing to commit.
