@@ -9,7 +9,7 @@ use clap::CommandFactory;
 use clap_complete::Shell;
 use eyre::WrapErr;
 use std::{
-    fs, io,
+    fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
 };
@@ -57,11 +57,11 @@ const LINKS: [(&str, &str); 7] = [
 ];
 const PAPIRUS: &str = "../../../hicolor/scalable/apps/io.github.rccnroll.tridi.svg";
 
-/// Where each completion `write_docs` writes goes, under `usr/share/`.
-const COMPLETIONS: [(&str, &str); 3] = [
-    ("tridi.bash", "bash-completion/completions/tridi"),
-    ("_tridi", "zsh/site-functions/_tridi"),
-    ("tridi.fish", "fish/vendor_completions.d/tridi.fish"),
+/// Where each shell's completions go, under `usr/share/`.
+const COMPLETIONS: [(Shell, &str); 3] = [
+    (Shell::Bash, "bash-completion/completions/tridi"),
+    (Shell::Zsh, "zsh/site-functions/_tridi"),
+    (Shell::Fish, "fish/vendor_completions.d/tridi.fish"),
 ];
 
 const MAN: &str = "man/man1";
@@ -72,25 +72,18 @@ const MAN: &str = "man/man1";
 
 /// Writes the man pages, the completions, the desktop entry, the mime type,
 /// the thumbnailer, the metainfo and the icons under `root/usr/share/`:
-/// files 0644, the directories it creates 0755.
+/// files 0644, the directories it creates 0755. Into a new or emptied root:
+/// the links are not replaced.
 pub fn install_root(root: &Path) -> eyre::Result<()> {
     let share = root.join("usr/share");
     let man = share.join(MAN);
     mkdirs(root, &man)?;
-    write_docs(&man)?;
-    for (from, to) in COMPLETIONS {
-        let to = share.join(to);
-        mkdirs(root, parent(&to)?)?;
-        fs::rename(man.join(from), &to).wrap_err_with(|| format!("cannot move {from} to {}", to.display()))?;
-        chmod(&to, 0o644)?;
-    }
+    write_man(&man)?;
     for e in fs::read_dir(&man).wrap_err_with(|| format!("cannot read {}", man.display()))? {
-        let p = e?.path();
-        if p.extension().is_some_and(|x| x == "1") {
-            chmod(&p, 0o644)?;
-        }
+        chmod(&e?.path(), 0o644)?;
     }
-    for (rel, bytes) in FILES {
+    let completions = COMPLETIONS.map(|(sh, rel)| (rel, completion(sh)));
+    for (rel, bytes) in FILES.into_iter().chain(completions.iter().map(|(rel, b)| (*rel, b.as_slice()))) {
         let p = share.join(rel);
         mkdirs(root, parent(&p)?)?;
         fs::write(&p, bytes).wrap_err_with(|| format!("cannot write {}", p.display()))?;
@@ -99,11 +92,6 @@ pub fn install_root(root: &Path) -> eyre::Result<()> {
     for (rel, target) in LINKS {
         let p = share.join(rel);
         mkdirs(root, parent(&p)?)?;
-        // a second run replaces the link
-        match fs::remove_file(&p) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e).wrap_err_with(|| format!("cannot replace {}", p.display())),
-            _ => {}
-        }
         symlink(target, &p).wrap_err_with(|| format!("cannot link {}", p.display()))?;
     }
     Ok(())
@@ -125,16 +113,17 @@ fn parent(p: &Path) -> eyre::Result<&Path> {
     p.parent().ok_or_else(|| eyre::eyre!("{} has no parent", p.display()))
 }
 
-/// The man pages (tridi.1, one per subcommand), and tridi.bash, _tridi and
-/// tridi.fish, all in `dir`.
-fn write_docs(dir: &Path) -> eyre::Result<()> {
-    let mut cmd = crate::Cli::command();
+/// The man pages, tridi.1 and one per subcommand, in `dir`.
+fn write_man(dir: &Path) -> eyre::Result<()> {
     fs::create_dir_all(dir).wrap_err_with(|| format!("cannot create {}", dir.display()))?;
-    clap_mangen::generate_to(cmd.clone(), dir).wrap_err("cannot write the man pages")?;
-    for sh in [Shell::Bash, Shell::Zsh, Shell::Fish] {
-        clap_complete::generate_to(sh, &mut cmd, "tridi", dir).wrap_err_with(|| format!("cannot write the {sh} completions"))?;
-    }
-    Ok(())
+    clap_mangen::generate_to(crate::Cli::command(), dir).wrap_err("cannot write the man pages")
+}
+
+/// `sh`'s completions for tridi.
+fn completion(sh: Shell) -> Vec<u8> {
+    let mut out = Vec::new();
+    clap_complete::generate(sh, &mut crate::Cli::command(), "tridi", &mut out);
+    out
 }
 
 // }}}
@@ -182,9 +171,7 @@ mod tests {
         }
         fs::create_dir_all(&root).unwrap();
         install_root(&root).unwrap();
-        // twice: a package build may run it again over the same tree
-        install_root(&root).unwrap();
-        write_docs(&docs).unwrap();
+        write_man(&docs).unwrap();
 
         let mut want = BTreeMap::new();
         let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share");
@@ -196,12 +183,10 @@ mod tests {
         let (mut generated, mut ignore) = (BTreeMap::new(), BTreeMap::new());
         walk(&docs, &docs, &mut generated, &mut ignore);
         for (name, node) in generated {
-            let name = name.to_str().unwrap();
-            let at = COMPLETIONS
-                .iter()
-                .find(|(from, _)| *from == name)
-                .map_or_else(|| Path::new(MAN).join(name), |(_, to)| PathBuf::from(to));
-            want.insert(at, node);
+            want.insert(Path::new(MAN).join(name), node);
+        }
+        for (sh, rel) in COMPLETIONS {
+            want.insert(PathBuf::from(rel), Node::File(completion(sh)));
         }
         assert!(want.keys().any(|p| p.ends_with("man1/tridi-thumb.1")), "{want:?}");
 

@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(says(&Install::First), WELCOME);
     }
 
-    // Review Focus 5: versions as pacman and dpkg pass them
+    // versions as pacman and dpkg pass them
     #[test]
     fn old_upgrades_say_renamed() {
         for v in ["2.5.0-1", "2.5.9.r3.gabc1234-1", "2.0.0"] {
