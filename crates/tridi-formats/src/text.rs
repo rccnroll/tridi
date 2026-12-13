@@ -23,7 +23,7 @@ pub(crate) fn read(r: &mut dyn BufRead, ext: &str, budget: Option<usize>) -> Res
     let mut points = vec![];
     let mut colors = vec![];
     let mut all_colored = true;
-    let mut lines = Lines::new(r);
+    let mut lines = Lines::new(r, 0);
     let mut i = 0;
     while let Some(line) = lines.next_line()? {
         i += 1;

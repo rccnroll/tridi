@@ -5,7 +5,9 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    env, fs, process,
+    env, fs,
+    io::Write,
+    process,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -114,6 +116,21 @@ mod tests {
                 assert!(c.points.len() < 1200, "{name}: {} points", c.points.len());
             });
             assert!(held < 1 << 20, "{name}: {held} bytes held at once");
+        }
+        // 256 MiB with no newline, read a line at a time: an error that names
+        // the line, holding a line's cap, not the file
+        let ascii_pcd = "FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS 1\nDATA ascii\n";
+        let ascii_ply = "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n";
+        for (name, head, line) in [("long.xyz", "", 1), ("long.pcd", ascii_pcd, 6), ("long.ply", ascii_ply, 8)] {
+            let path = dir.join(name);
+            let mut f = fs::File::create(&path).unwrap();
+            f.write_all(head.as_bytes()).unwrap();
+            f.set_len(256 << 20).unwrap();
+            drop(f);
+            let mut error = String::new();
+            let held = peak(|| error = load_cloud_with_fields(&path, THUMBNAIL).unwrap_err().to_string());
+            assert!(error.contains(&format!("line {line} ")), "{name}: {error}");
+            assert!(held < 4 << 20, "{name}: {held} bytes held at once");
         }
         fs::remove_dir_all(dir).unwrap();
     }

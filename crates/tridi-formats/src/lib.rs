@@ -46,6 +46,17 @@ use std::{
 
 // }}}
 
+// ========================================= Constants ========================================= {{{
+
+/// The longest line a text reader takes, its newline aside. The longest
+/// real ones are ascii records: a PCD of PCL's largest descriptor (shape
+/// context, 1980 floats, about 24 KB) or a PLY face of a thousand-sided
+/// polygon (about 8 KB); a header line is shorter still. 1 MiB is forty
+/// times the longest, and what a reader holds at most for a line.
+const MAX_LINE: usize = 1 << 20;
+
+// }}}
+
 // ========================================== Errors =========================================== {{{
 
 /// Why a file isn't a cloud we can read.
@@ -389,12 +400,12 @@ pub(crate) fn key(line: &[String]) -> &str {
 }
 
 /// The header lines of `r` up to the one that starts with `last`, comments
-/// dropped; `r` is left at the body.
-pub(crate) fn read_header(r: &mut dyn BufRead, last: &str) -> Result<Vec<Vec<String>>, ReadError> {
+/// dropped, and how many lines that took; `r` is left at the body.
+pub(crate) fn read_header(r: &mut dyn BufRead, last: &str) -> Result<(Vec<Vec<String>>, usize), ReadError> {
     const MAX_HEADER: u64 = 64 * 1024;
     let mut lines = vec![];
     let mut line = vec![];
-    let mut off = 0;
+    let (mut off, mut read) = (0, 0);
     while off <= MAX_HEADER {
         line.clear();
         let got = (&mut *r).take(MAX_HEADER + 1 - off).read_until(b'\n', &mut line)?;
@@ -402,6 +413,7 @@ pub(crate) fn read_header(r: &mut dyn BufRead, last: &str) -> Result<Vec<Vec<Str
             break;
         }
         off += u64::try_from(got).unwrap_or(u64::MAX);
+        read += 1;
         let words: Vec<String> = String::from_utf8_lossy(&line).split_whitespace().map(str::to_owned).collect();
         let k = key(&words);
         if k.is_empty() || k.starts_with('#') || k == "comment" || k == "obj_info" {
@@ -410,7 +422,7 @@ pub(crate) fn read_header(r: &mut dyn BufRead, last: &str) -> Result<Vec<Vec<Str
         let done = k == last;
         lines.push(words);
         if done {
-            return Ok(lines);
+            return Ok((lines, read));
         }
     }
     Err(format!("no {last} line: not a valid header").into())
@@ -420,20 +432,34 @@ pub(crate) fn read_header(r: &mut dyn BufRead, last: &str) -> Result<Vec<Vec<Str
 pub(crate) struct Lines<'a> {
     r: &'a mut dyn BufRead,
     buf: Vec<u8>,
+    /// lines read so far, the header's included: the last one's number
+    line: usize,
 }
 
 impl<'a> Lines<'a> {
-    pub(crate) fn new(r: &'a mut dyn BufRead) -> Self {
-        Self { r, buf: vec![] }
+    /// The lines of `r`, `header` lines into the file.
+    pub(crate) fn new(r: &'a mut dyn BufRead, header: usize) -> Self {
+        Self {
+            r,
+            buf: vec![],
+            line: header,
+        }
     }
 
     /// The next line that isn't blank (as text: invalid UTF-8 replaced, as
-    /// `String::from_utf8_lossy` does), None at the end.
+    /// `String::from_utf8_lossy` does), None at the end. A line longer than
+    /// `MAX_LINE` is an error: a file without newlines would otherwise be
+    /// held whole as one line.
     pub(crate) fn next_line(&mut self) -> Result<Option<Cow<'_, str>>, ReadError> {
+        let max = u64::try_from(MAX_LINE).unwrap_or(u64::MAX);
         loop {
             self.buf.clear();
-            if self.r.read_until(b'\n', &mut self.buf)? == 0 {
+            if (&mut *self.r).take(max + 1).read_until(b'\n', &mut self.buf)? == 0 {
                 return Ok(None);
+            }
+            self.line += 1;
+            if self.buf.len() > MAX_LINE && !self.buf.ends_with(b"\n") {
+                return Err(format!("line {} is longer than {} bytes", self.line, MAX_LINE).into());
             }
             if !String::from_utf8_lossy(&self.buf).trim().is_empty() {
                 break;

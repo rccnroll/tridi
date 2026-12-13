@@ -39,7 +39,7 @@ const LZF_WINDOW: usize = 1 << 16;
 
 /// The cloud in `r`, `len` bytes at most.
 pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result<(Cloud, Vec<ScalarField>), ReadError> {
-    let head = read_header(r, "DATA")?;
+    let (head, header_lines) = read_header(r, "DATA")?;
     let get = |k: &str| head.iter().find(|l| key(l) == k).and_then(|l| l.get(1..));
     let names = get("FIELDS").ok_or("PCD without FIELDS")?;
     let sizes = get("SIZE").ok_or("PCD without SIZE")?;
@@ -69,7 +69,7 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     }
     match get("DATA").and_then(|v| v.first()).map_or("", String::as_str) {
         "ascii" => {
-            let mut lines = Lines::new(r);
+            let mut lines = Lines::new(r, header_lines);
             for i in 0..n {
                 let Some(line) = lines.next_line()? else {
                     break;

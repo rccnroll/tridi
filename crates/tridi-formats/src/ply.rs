@@ -17,7 +17,7 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     if !r.fill_buf()?.starts_with(b"ply") {
         return Err("not a PLY file".into());
     }
-    let head = read_header(r, "end_header")?;
+    let (head, header_lines) = read_header(r, "end_header")?;
     let format = head.iter().find(|l| key(l) == "format").ok_or("PLY without format")?;
     let (ascii, big) = match word(format, 1) {
         "ascii" => (true, false),
@@ -95,7 +95,7 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     };
 
     if ascii {
-        let mut lines = Lines::new(r);
+        let mut lines = Lines::new(r, header_lines);
         ascii_vertices(&mut lines, n, col, sample, &mut push)?;
         if let Some(list) = &list {
             ascii_faces(&mut lines, list, m, &mut add_face)?;
