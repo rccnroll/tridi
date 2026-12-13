@@ -229,9 +229,9 @@ impl Viewer {
     /// Where the lines tridi's binary prints go: each file's size once read,
     /// a file turned off or on, a point picked or removed (`picked #INDEX X Y
     /// Z NAME`, INDEX the point's place in the file or in the cloud as
-    /// given; `#-` for a point of a mesh's surface, NAME left out when the
-    /// meshes there can't be told apart, or of a file over 40M points, shown
-    /// as a sample of them). Nowhere by default.
+    /// given; `#-` for a point of a mesh's surface or of a file over 40M
+    /// points, shown as a sample of them; NAME left out when the meshes
+    /// there can't be told apart). Nowhere by default.
     #[must_use]
     pub fn output(mut self, out: Box<dyn Write>) -> Self {
         self.out = out;
