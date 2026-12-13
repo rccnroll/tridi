@@ -8,10 +8,13 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, Read},
     iter,
-    os::unix::fs::OpenOptionsExt,
+    os::{
+        fd::AsRawFd,
+        unix::{fs::OpenOptionsExt, process::CommandExt},
+    },
     path::Path,
     process::{Child, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
@@ -184,7 +187,7 @@ pub fn load<F: FnMut(StepMesh)>(path: &Path, grey: [f32; 3], purpose: Purpose, s
         if missing.as_ref().is_some_and(Vec::is_empty) {
             break;
         }
-        match run(path, quality, missing.as_deref().unwrap_or_default(), until, grey, stop, &mut part) {
+        match run(&f, quality, missing.as_deref().unwrap_or_default(), until, grey, stop, &mut part) {
             // stopped, or not STEP: the next pass would fail the same way
             Err(e @ (StepError::Cancelled | StepError::NotStep)) => return Err(e),
             // no list: the next pass would parse the same file the same way
@@ -212,7 +215,7 @@ pub fn load<F: FnMut(StepMesh)>(path: &Path, grey: [f32; 3], purpose: Purpose, s
 /// it didn't hand back, and why it stopped if it didn't finish; an error if
 /// it never listed them or was cancelled.
 fn run(
-    path: &Path,
+    file: &File,
     quality: Quality,
     only: &[u64],
     until: Option<Instant>,
@@ -222,7 +225,20 @@ fn run(
 ) -> StepResult<(Vec<u64>, Option<StepError>)> {
     let start = Instant::now();
     let mut cmd = helper::command().map_err(StepError::Helper)?;
-    cmd.arg(path);
+    // the file checked, not its path again: the helper inherits the
+    // descriptor and opens it through /proc, whatever the path names now
+    let fd = file.as_raw_fd();
+    cmd.arg(format!("/proc/self/fd/{fd}"));
+    // SAFETY: fcntl is async-signal-safe, and touches only the child's copy
+    // of a descriptor that stays open in the parent until the child is reaped
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     if quality == Quality::Coarse {
         cmd.arg("--coarse");
     }
@@ -637,6 +653,28 @@ mod tests {
         let c = m.colors.unwrap();
         assert_eq!(c, [grey, [1.0, 0.5, 0.25], grey, [0.0, 0.5, 0.25], grey]);
         assert_eq!(c.capacity(), 5, "sized once");
+    }
+
+    // the helper reads the file that was opened and checked, not what its
+    // path names by the time it runs
+    #[test]
+    fn the_helper_reads_the_file_opened() {
+        let dir = env::temp_dir().join(format!("tridi-step-swap-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, other) = (dir.join("part.step"), dir.join("other.step"));
+        fs::copy(data("cube.step"), &path).unwrap();
+        fs::copy(data("assembly.step"), &other).unwrap();
+        let f = File::open(&path).unwrap();
+        fs::rename(&other, &path).unwrap();
+        let mut got = vec![];
+        let (left, failure) = run(&f, Quality::Coarse, &[], None, [0.5; 3], &|| false, &mut |m| got.push(m)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(left.is_empty() && failure.is_none(), "{left:?} {failure:?}");
+        assert_eq!(
+            (triangles(&got), bbox(&got)),
+            (12, ([0.0; 3], [1.0; 3])),
+            "the cube, not the assembly"
+        );
     }
 
     // a closed window: the helper is killed, nothing comes
