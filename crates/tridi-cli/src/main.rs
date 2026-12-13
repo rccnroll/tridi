@@ -40,6 +40,7 @@
 mod desktop;
 mod dolphin;
 mod migrate;
+mod stage;
 mod thumb;
 mod yazi;
 
@@ -51,10 +52,8 @@ mod yazi;
 extern crate tracing;
 
 use clap::{CommandFactory, Parser};
-use clap_complete::Shell;
-use eyre::WrapErr;
 use std::{
-    env, fmt, fs,
+    env, fmt,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -143,9 +142,14 @@ enum Cmd {
         /// Thumbnail cache directories
         dirs: Vec<PathBuf>,
     },
-    /// Packaging: write the man page and the bash, zsh and fish completions to DIR
-    #[command(hide = true)]
-    Generate { dir: PathBuf },
+    /// Packaging: write the man page and the bash, zsh and fish completions to DIR,
+    /// or stage every file the packages install under ROOT/usr/share
+    #[command(hide = true, group = clap::ArgGroup::new("out").required(true).args(["dir", "install_root"]))]
+    Generate {
+        dir: Option<PathBuf>,
+        #[arg(long, conflicts_with = "dir", value_name = "ROOT")]
+        install_root: Option<PathBuf>,
+    },
 }
 
 // }}}
@@ -157,7 +161,11 @@ fn main() -> ExitCode {
     init_logging();
     let mut out = io::stdout();
     let r = match cli.cmd {
-        Some(Cmd::Generate { dir }) => generate(&dir),
+        Some(Cmd::Generate { dir, install_root }) => match (dir, install_root) {
+            (_, Some(root)) => stage::install_root(&root),
+            (Some(dir), None) => stage::write_docs(&dir),
+            (None, None) => Err(eyre::eyre!("generate needs DIR or --install-root ROOT")),
+        },
         // transparent, the same on any theme: an old entry's or yazi rule's
         // `--theme` still parses (it's global) and goes unused
         Some(Cmd::Thumb { input, output, size }) => thumb::thumb(&input, &output, size),
@@ -227,18 +235,6 @@ pub fn tell(out: &mut dyn Write, line: fmt::Arguments) {
     let _ = writeln!(out, "{line}");
 }
 
-/// `tridi generate DIR`: the man pages (tridi.1, one per subcommand), and
-/// tridi.bash, _tridi and tridi.fish, which the packages install.
-fn generate(dir: &Path) -> eyre::Result<()> {
-    let mut cmd = Cli::command();
-    fs::create_dir_all(dir).wrap_err_with(|| format!("cannot create {}", dir.display()))?;
-    clap_mangen::generate_to(cmd.clone(), dir).wrap_err("cannot write the man pages")?;
-    for sh in [Shell::Bash, Shell::Zsh, Shell::Fish] {
-        clap_complete::generate_to(sh, &mut cmd, "tridi", dir).wrap_err_with(|| format!("cannot write the {sh} completions"))?;
-    }
-    Ok(())
-}
-
 // }}}
 
 // =========================================== Tests =========================================== {{{
@@ -246,7 +242,7 @@ fn generate(dir: &Path) -> eyre::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process;
+    use std::{fs, process};
 
     // old Nautilus entries and yazi rules still pass a theme to `thumb`
     #[test]
@@ -291,9 +287,30 @@ mod tests {
     }
 
     #[test]
+    fn generate_takes_dir_or_install_root() {
+        let g = |a: &[&str]| Cli::try_parse_from(["tridi", "generate"].iter().chain(a)).map(|c| c.cmd);
+        assert!(matches!(
+            g(&["d"]),
+            Ok(Some(Cmd::Generate {
+                dir: Some(_),
+                install_root: None
+            }))
+        ));
+        assert!(matches!(
+            g(&["--install-root", "r"]),
+            Ok(Some(Cmd::Generate {
+                dir: None,
+                install_root: Some(_)
+            }))
+        ));
+        assert!(g(&[]).is_err(), "one of the two");
+        assert!(g(&["d", "--install-root", "r"]).is_err(), "not both");
+    }
+
+    #[test]
     fn generate_writes_what_the_packages_install() {
         let dir = env::temp_dir().join(format!("tridi-generate-{}", process::id()));
-        generate(&dir).unwrap();
+        stage::write_docs(&dir).unwrap();
         for f in [
             "tridi.1",
             "tridi-thumb.1",
