@@ -4,16 +4,22 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{Modifiers, MouseButton, PhysicalPoint, Vec3};
+use std::slice;
+
+use three_d::{Event, Modifiers, MouseButton, PhysicalPoint, Vec3};
 
 use super::{
-    camera::{View, ViewSpec},
+    camera::{View, ViewSpec, apply_view, orbit_around, orbit_step, pan_step, set_ortho, step_fov, view_text},
     document::{Document, Entry},
     load::State,
+    navigate::{ZOOM_MAX, ZOOM_MIN, navigate, pans},
+    view::ViewState,
 };
 use crate::{
-    FileId, Style, Theme,
+    FOV, FileId, Style, Theme,
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
+    pick::{self, Pick},
+    render::framing::radius,
 };
 
 // }}}
@@ -139,6 +145,329 @@ pub(crate) struct Panels {
 /// Esc: closes the color picker if it's open (true); else it quits.
 pub(crate) fn close_picker(picker: &mut Option<FileId>) -> bool {
     picker.take().is_some()
+}
+
+// }}}
+
+// =========================================== Apply =========================================== {{{
+
+/// The picks panel's rows at most: the wheel scrolls the rest.
+pub(crate) const PANEL_ROWS: usize = 8;
+
+/// What an action changes: the files, the view and the panels, and the
+/// theme they're drawn in.
+pub(crate) struct Model {
+    pub(crate) doc: Document,
+    pub(crate) view: ViewState,
+    pub(crate) panels: Panels,
+    pub(crate) theme: &'static Theme,
+}
+
+/// What an action leaves to the frame and the event loop, which own the
+/// GL, the window and the OS.
+#[derive(Debug, Default, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent requests to the event loop, any of them at once"
+)]
+pub(crate) struct Effects {
+    /// stdout, in order
+    pub(crate) lines: Vec<String>,
+    /// read the depth there after the next frame, physical px from the top left
+    pub(crate) orbit_at: Option<(f32, f32)>,
+    /// a Shift click on no cloud point: the next frame reads the depth
+    /// there for a mesh's surface, physical px from the top left
+    pub(crate) pick_at: Option<(f32, f32)>,
+    /// F12: the next frame saves the scene to a PNG
+    pub(crate) screenshot: bool,
+    /// the text, the note once it's copied
+    pub(crate) clipboard: Option<(String, String)>,
+    /// read the clipboard, then `SetCamera` or the note "not a view"
+    pub(crate) paste: bool,
+    /// a note for a while
+    pub(crate) note: Option<String>,
+    pub(crate) fullscreen: bool,
+    pub(crate) quit: bool,
+}
+
+/// Does what `a` says on the document, the view and the panels; what's
+/// left for the GL, the window and the OS comes back as effects.
+pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
+    let mut fx = Effects::default();
+    match a {
+        Action::SetView(v) => set_view(m, v),
+        Action::Reset => reset_view(m),
+        Action::Ortho => {
+            let v = &mut m.view;
+            v.ortho = !v.ortho;
+            set_ortho(&mut v.cam, v.ortho, v.fov);
+        }
+        Action::Orbit { dx, dy } => {
+            orbit_step(&mut m.view.cam, m.view.up, dx, dy);
+            m.view.moved = true;
+        }
+        Action::Pan { dx, dy } => {
+            pan_step(&mut m.view.cam, dx, dy);
+            // the target leaves the double-clicked point
+            m.view.orbit_point = false;
+            m.view.moved = true;
+        }
+        Action::Fov(steps) => {
+            let v = &mut m.view;
+            v.fov = step_fov(v.fov, steps);
+            set_ortho(&mut v.cam, v.ortho, v.fov);
+        }
+        Action::Drag { button, delta, at, mods } => {
+            // a pan takes the target off the double-clicked point
+            m.view.orbit_point &= !pans(button, mods.shift);
+            let e = Event::MouseMotion {
+                button: Some(button),
+                delta,
+                position: at,
+                modifiers: mods,
+                handled: false,
+            };
+            move_view(m, e);
+        }
+        Action::Zoom { y, mods } => move_view(m, wheel_event(y, mods)),
+        Action::OrbitAt(px) => fx.orbit_at = Some(px),
+        Action::OrbitAround(at) => double_clicked(m, at),
+        Action::CopyView => {
+            let text = view_text(&m.view.cam, m.view.fov, m.view.ortho);
+            fx.clipboard = Some((text, "copied the view".to_owned()));
+        }
+        Action::Paste => fx.paste = true,
+        Action::SetCamera(v) => set_camera(m, v),
+        Action::Axes => m.view.axes = !m.view.axes,
+        Action::Grid => m.view.grid = !m.view.grid,
+        Action::Resize { target, by } => resize(&mut m.view.display, &mut m.doc, target, by),
+        Action::Cycle(target) => cycle(&mut m.view.display, &mut m.doc, target),
+        Action::Flip { switch, target } => flip_switch(&mut m.view.display, &mut m.doc, switch, target),
+        Action::Toggle(id) => toggle(&mut m.doc, id, &mut fx.lines),
+        Action::ToggleAll => {
+            for id in flip_all(m.doc.entries()) {
+                toggle(&mut m.doc, id, &mut fx.lines);
+            }
+        }
+        Action::ResetFile(id) => reset(&mut m.doc, id),
+        Action::OpenPicker(id) => m.panels.picker = Some(id),
+        Action::ClosePicker => m.panels.picker = None,
+        Action::PickColor(id, tint) => picked(&mut m.doc, id, tint),
+        Action::Legend => m.panels.legend = !m.panels.legend,
+        Action::Help => m.panels.help = !m.panels.help,
+        Action::Pick(at) => pick_at(m, at, &mut fx),
+        Action::PickSurface(at) => pick_surface(m, at, &mut fx.lines),
+        Action::Unpick(n) => unpick(&mut m.doc, n, &mut fx.lines),
+        Action::ClearPicks => {
+            while !m.doc.picks.is_empty() {
+                unpick(&mut m.doc, None, &mut fx.lines);
+            }
+        }
+        Action::CopyPicks(n) => fx.clipboard = copy_picks(&m.doc, n),
+        Action::ScrollPicks { up } => {
+            m.panels.top = pick::scroll(m.doc.picks.len(), m.panels.top, PANEL_ROWS, up);
+        }
+        Action::PicksPanel => m.panels.picks = !m.panels.picks,
+        Action::SetTheme(theme) => set_theme(m, theme),
+        Action::Screenshot => fx.screenshot = true,
+        Action::Fullscreen => fx.fullscreen = true,
+        Action::Escape if close_picker(&mut m.panels.picker) => {}
+        Action::Escape | Action::Quit => fx.quit = true,
+    }
+    fx
+}
+
+/// Whether the scene has anything in: the window opens with the first
+/// piece, so before it there's nothing to frame, move or pick.
+fn in_scene(doc: &Document) -> bool {
+    doc.entries().iter().any(|f| f.layer.is_some())
+}
+
+/// Frames the scene from the view `v`, ortho and field of view as they
+/// are; files read later are framed the same way.
+fn set_view(m: &mut Model, v: View) {
+    m.view.view = v;
+    m.view.moved = false;
+    m.view.orbit_point = false;
+    // nothing to frame before the first piece
+    if in_scene(&m.doc) {
+        m.view.frame(&m.doc.bounds());
+    }
+}
+
+/// R: the start's view and field of view; orthographic stays as O left it.
+fn reset_view(m: &mut Model) {
+    m.view.fov = FOV;
+    set_view(m, View::Iso);
+}
+
+/// A double click on `at`, the scene's point under it: around it from
+/// now on, or on the background (None) the start's view, as R.
+fn double_clicked(m: &mut Model, at: Option<Vec3>) {
+    match at {
+        Some(p) => {
+            orbit_around(&mut m.view.cam, p);
+            m.view.moved = true;
+            m.view.orbit_point = true;
+        }
+        None => reset_view(m),
+    }
+}
+
+/// A pasted view, once there's a scene to look at.
+fn set_camera(m: &mut Model, v: ViewSpec) {
+    if in_scene(&m.doc) {
+        let r = radius(&m.doc.bounds());
+        let view = &mut m.view;
+        view.fov = apply_view(&mut view.cam, v, r);
+        view.ortho = v.4;
+        view.moved = true;
+        view.orbit_point = false;
+    }
+}
+
+/// A wheel turn of `y` units on the view, as three-d's controls take it.
+fn wheel_event(y: f32, mods: Modifiers) -> Event {
+    Event::MouseWheel {
+        delta: (0.0, y),
+        position: PhysicalPoint { x: 0.0, y: 0.0 },
+        modifiers: mods,
+        handled: false,
+    }
+}
+
+/// A mouse drag or wheel turn on the view: orbit, pan or zoom.
+fn move_view(m: &mut Model, mut e: Event) {
+    if !in_scene(&m.doc) {
+        return;
+    }
+    let v = &mut m.view;
+    v.moved = true;
+    let r = radius(&m.doc.bounds());
+    navigate(&mut v.cam, slice::from_mut(&mut e), v.dpr, r * ZOOM_MIN, r * ZOOM_MAX, v.up);
+}
+
+/// Turns the file `id` off or on, if it's shown; `lines` says so.
+fn toggle(doc: &mut Document, id: FileId, lines: &mut Vec<String>) {
+    if let Some(f) = doc.get_mut(id)
+        && matches!(f.state, State::Shown { .. })
+    {
+        f.visible = !f.visible;
+        lines.push(format!("{}: {}", f.name, if f.visible { "on" } else { "off" }));
+    }
+}
+
+/// Shift + click at `at` (logical pixels): the point of a shown cloud
+/// under it, kept and told on stdout; none there, the next frame looks
+/// for a shown mesh's surface.
+fn pick_at(m: &mut Model, at: (f32, f32), fx: &mut Effects) {
+    if !in_scene(&m.doc) {
+        return;
+    }
+    let mvp = m.view.cam.projection() * m.view.cam.view();
+    // sizes in logical pixels, as the cursor is
+    let styles = file_styles(&m.view.display, m.doc.entries(), m.theme, 1.0);
+    let clouds = m.doc.entries().iter().zip(&styles).filter_map(|(f, style)| {
+        let c = f.cloud.as_ref().filter(|_| on(f))?;
+        // a big point is picked anywhere it's drawn
+        let size = style.map_or(0.0, |s| s.size);
+        let radius = pick::PICK_RADIUS.max(size / 2.0);
+        Some((f.id, c.points.as_slice(), radius))
+    });
+    let Some((file, i)) = pick::under(clouds, mvp, m.view.logical, at) else {
+        let dpr = m.view.dpr;
+        fx.pick_at = Some((at.0 * dpr, at.1 * dpr));
+        return;
+    };
+    let Some(c) = m.doc.get(file).and_then(|f| f.cloud.as_ref()) else {
+        return;
+    };
+    let Some(&at) = c.points.get(i) else { return };
+    let p = Pick {
+        file: Some(file),
+        index: Some(c.file_index(i)),
+        at: at.into(),
+    };
+    keep(m, p, &mut fx.lines);
+}
+
+/// The surface point a Shift click found at `at`: a pick if it's on a
+/// shown mesh, its file the one whose box holds it, if only one does.
+fn pick_surface(m: &mut Model, at: Vec3, lines: &mut Vec<String>) {
+    if !in_scene(&m.doc) {
+        return;
+    }
+    let meshes = m.doc.entries().iter().filter_map(|f| match &f.state {
+        State::Shown { caps, bb, .. } if caps.mesh && f.visible => Some((f.id, bb.min(), bb.max())),
+        State::Shown { .. } | State::Loading | State::Failed => None,
+    });
+    if let Some(p) = pick::surface(at, meshes) {
+        keep(m, p, lines);
+    }
+}
+
+/// A pick kept, told on stdout.
+fn keep(m: &mut Model, p: Pick, lines: &mut Vec<String>) {
+    lines.push(pick::line("picked", &p, pick::path_of(&p, |id| given(&m.doc, id))));
+    // the panel shows up with the first pick: no terminal, no stdout
+    m.panels.picks |= m.doc.picks.is_empty();
+    m.panels.top = None;
+    m.doc.picks.push(p);
+}
+
+/// Pick `n` (0-based) taken off, or the last one, told on stdout.
+fn unpick(doc: &mut Document, n: Option<usize>, lines: &mut Vec<String>) {
+    let n = n.unwrap_or(doc.picks.len().saturating_sub(1));
+    if n < doc.picks.len() {
+        let p = doc.picks.remove(n);
+        lines.push(pick::line("removed", &p, pick::path_of(&p, |id| given(doc, id))));
+    }
+}
+
+/// Pick `n` (0-based), or all of them, as their stdout lines, and the note
+/// once they're copied; None without any.
+fn copy_picks(doc: &Document, n: Option<usize>) -> Option<(String, String)> {
+    let picks = match n {
+        Some(n) => doc.picks.get(n..=n).unwrap_or_default(),
+        None => &doc.picks,
+    };
+    if picks.is_empty() {
+        return None;
+    }
+    let text = pick::copy(picks, |id| given(doc, id));
+    let what = if picks.len() == 1 {
+        "1 point".to_owned()
+    } else {
+        format!("{} points", picks.len())
+    };
+    Some((text, format!("copied {what}")))
+}
+
+/// A color picked for the file `id`: its tint, and its points (or mesh) in tint mode.
+fn picked(doc: &mut Document, id: FileId, tint: [f32; 3]) {
+    if let Some(f) = doc.get_mut(id) {
+        f.overrides.tint = Some(tint);
+        f.overrides.color = Some(ColorMode::Tint);
+    }
+}
+
+/// Another theme: the files' tints follow; a color the user picked stays.
+fn set_theme(m: &mut Model, theme: &'static Theme) {
+    if theme.name != m.theme.name {
+        debug!(theme = theme.name, "the desktop switched");
+        m.theme = theme;
+        retint(m.doc.entries_mut(), theme);
+    }
+}
+
+/// What a pick's line names of the file `id`: its path as given.
+fn given(doc: &Document, id: FileId) -> Option<&str> {
+    doc.get(id).map(|f| f.given.as_str())
+}
+
+/// Whether a file is shown and turned on: what picks and N look at.
+pub(crate) fn on(f: &Entry) -> bool {
+    matches!(f.state, State::Shown { .. }) && f.visible
 }
 
 // }}}
@@ -342,9 +671,9 @@ pub(crate) fn reset(doc: &mut Document, id: FileId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DARK, LIGHT, Shade, display::POINT_STEP};
+    use crate::{Cloud, DARK, LIGHT, Shade, display::POINT_STEP};
     use std::iter;
-    use three_d::{AxisAlignedBoundingBox, vec3};
+    use three_d::{AxisAlignedBoundingBox, InnerSpace, Viewport, vec3};
 
     #[test]
     fn esc_closes_the_picker_before_it_quits() {
@@ -708,6 +1037,177 @@ mod tests {
         // all on: A turns the shown one off
         doc.get_mut(ids[0]).unwrap().visible = true;
         assert_eq!(flip_all(doc.entries()), [ids[0]]);
+    }
+
+    /// A model of shown files, `clouds[i]` the i-th one's points, if it's
+    /// a cloud, each on its own layer, in a box from the origin to (2, 4,
+    /// 6) (its points or not); the camera framed on them in an 800×600
+    /// logical window at scale 2.
+    fn model(names: &[&str], clouds: Vec<Option<Vec<[f32; 3]>>>) -> (Model, Vec<FileId>) {
+        let (mut doc, ids) = shown(names.iter().map(|_| tinted(&[])).collect());
+        let bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
+        for ((f, name), points) in doc.entries_mut().iter_mut().zip(names).zip(clouds) {
+            (f.name, f.given, f.bounds) = ((*name).to_owned(), (*name).to_owned(), bb);
+            f.cloud = points.map(|points| Cloud {
+                points,
+                colors: None,
+                faces: None,
+                index: None,
+            });
+        }
+        let mut view = ViewState::new(Vec3::unit_z());
+        view.set_window(Viewport::new_at_origo(1600, 1200), 2.0, (800.0, 600.0));
+        view.frame(&doc.bounds());
+        let panels = Panels::default();
+        (
+            Model {
+                doc,
+                view,
+                panels,
+                theme: &LIGHT,
+            },
+            ids,
+        )
+    }
+
+    #[test]
+    fn toggle_says_off_then_on() {
+        let (mut m, ids) = model(&["a.pcd", "b.pcd"], vec![None, None]);
+        assert_eq!(apply(&mut m, Action::Toggle(ids[1])).lines, ["b.pcd: off"]);
+        assert!(!m.doc.entries()[1].visible && m.doc.entries()[0].visible);
+        assert_eq!(apply(&mut m, Action::Toggle(ids[1])).lines, ["b.pcd: on"]);
+        assert!(m.doc.entries()[1].visible);
+    }
+
+    #[test]
+    fn toggle_all_turns_everything_off_then_on() {
+        let (mut m, ids) = model(&["a.pcd", "b.pcd"], vec![None, None]);
+        m.doc.get_mut(ids[1]).unwrap().visible = false;
+        assert_eq!(apply(&mut m, Action::ToggleAll).lines, ["a.pcd: off"]);
+        assert_eq!(apply(&mut m, Action::ToggleAll).lines, ["a.pcd: on", "b.pcd: on"]);
+        assert!(m.doc.entries().iter().all(|f| f.visible));
+    }
+
+    #[test]
+    fn escape_closes_the_picker_then_quits() {
+        let (mut m, ids) = model(&["a.pcd"], vec![None]);
+        m.panels.picker = Some(ids[0]);
+        let fx = apply(&mut m, Action::Escape);
+        assert!(!fx.quit);
+        assert_eq!(m.panels.picker, None);
+        assert!(apply(&mut m, Action::Escape).quit);
+    }
+
+    // the window's center is the camera's target, where the one point is
+    #[test]
+    fn pick_on_a_cloud_prints_its_line() {
+        let (mut m, _) = model(&["a.pcd"], vec![Some(vec![[1.0, 2.0, 3.0]])]);
+        assert_eq!(m.view.cam.target(), vec3(1.0, 2.0, 3.0));
+        let fx = apply(&mut m, Action::Pick((400.0, 300.0)));
+        assert_eq!(fx.lines, [pick::line("picked", &m.doc.picks[0], "a.pcd")]);
+        assert_eq!(fx.lines, ["picked #0 1 2 3 a.pcd"]);
+        assert_eq!(fx.pick_at, None);
+        assert!(m.panels.picks, "the first pick opens the panel");
+        // a miss: the next frame looks for a surface, at the physical pixel
+        let fx = apply(&mut m, Action::Pick((10.0, 20.0)));
+        assert_eq!(fx.lines, Vec::<String>::new());
+        assert_eq!(fx.pick_at, Some((20.0, 40.0)));
+        assert_eq!(m.doc.picks.len(), 1);
+    }
+
+    #[test]
+    fn clear_picks_says_each_removed_last_first() {
+        let (mut m, ids) = model(&["a.pcd"], vec![None]);
+        let at = |i: usize, x: f32| Pick {
+            file: Some(ids[0]),
+            index: Some(i),
+            at: vec3(x, 0.0, 0.0),
+        };
+        m.doc.picks = vec![at(4, 1.0), at(7, 2.0)];
+        assert_eq!(
+            apply(&mut m, Action::ClearPicks).lines,
+            ["removed #7 2 0 0 a.pcd", "removed #4 1 0 0 a.pcd"]
+        );
+        assert_eq!(m.doc.picks, []);
+    }
+
+    #[test]
+    fn copy_view_puts_the_view_text_on_the_clipboard() {
+        let (mut m, _) = model(&["a.pcd"], vec![None]);
+        let text = view_text(&m.view.cam, m.view.fov, m.view.ortho);
+        assert_eq!(
+            apply(&mut m, Action::CopyView),
+            Effects {
+                clipboard: Some((text, "copied the view".to_owned())),
+                ..Effects::default()
+            }
+        );
+    }
+
+    #[test]
+    fn set_view_frames_the_document() {
+        let (mut m, _) = model(&["a.pcd"], vec![None]);
+        (m.view.moved, m.view.orbit_point) = (true, true);
+        apply(&mut m, Action::Orbit { dx: 30.0, dy: 10.0 });
+        apply(&mut m, Action::Pan { dx: 1.0, dy: 1.0 });
+        assert_eq!(apply(&mut m, Action::SetView(View::Top)), Effects::default());
+        assert_eq!(m.view.view, View::Top);
+        assert!(
+            (m.view.cam.target() - vec3(1.0, 2.0, 3.0)).magnitude() < 1e-5,
+            "{:?}",
+            m.view.cam.target()
+        );
+        assert!(!m.view.moved && !m.view.orbit_point);
+    }
+
+    #[test]
+    fn a_pan_drag_leaves_the_double_clicked_point() {
+        let (mut m, _) = model(&["a.pcd"], vec![None]);
+        apply(&mut m, Action::OrbitAround(Some(vec3(1.0, 1.0, 1.0))));
+        assert!(m.view.orbit_point && m.view.moved);
+        m.view.moved = false;
+        let drag = Action::Drag {
+            button: MouseButton::Right,
+            delta: (5.0, 0.0),
+            at: PhysicalPoint { x: 10.0, y: 10.0 },
+            mods: Modifiers::default(),
+        };
+        assert_eq!(apply(&mut m, drag), Effects::default());
+        assert!(!m.view.orbit_point && m.view.moved);
+    }
+
+    #[test]
+    fn screenshot_fullscreen_paste_are_effects() {
+        let (mut m, _) = model(&["a.pcd"], vec![None]);
+        assert_eq!(
+            apply(&mut m, Action::Screenshot),
+            Effects {
+                screenshot: true,
+                ..Effects::default()
+            }
+        );
+        assert_eq!(
+            apply(&mut m, Action::Fullscreen),
+            Effects {
+                fullscreen: true,
+                ..Effects::default()
+            }
+        );
+        assert_eq!(
+            apply(&mut m, Action::Paste),
+            Effects {
+                paste: true,
+                ..Effects::default()
+            }
+        );
+        assert_eq!(
+            apply(&mut m, Action::OrbitAt((3.0, 4.0))),
+            Effects {
+                orbit_at: Some((3.0, 4.0)),
+                ..Effects::default()
+            }
+        );
+        assert!(apply(&mut m, Action::Quit).quit);
     }
 
     #[test]
