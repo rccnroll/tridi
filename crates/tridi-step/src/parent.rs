@@ -462,12 +462,10 @@ mod tests {
         assert_eq!(bbox(&ms), ([0.0; 3], [1.0; 3]));
     }
 
-    // a part over 4 GB on the wire (a bolt placed 2,000 times) would wrap
-    // its frame's u32 length and garble every frame after it: it comes as
-    // frames of whole triangles under one id. main.cpp built with 2-triangle
-    // frames, against a tessellator that hands over 5 triangles
-    #[test]
-    fn big_part_comes_in_frames() {
+    /// The frames main.cpp sends, built with `defines` against a tessellator
+    /// that hands over part 1 as `triangles` triangles (floats 0, 1, 2...)
+    /// and part 2 empty. `name` keeps each test's build apart.
+    fn frames_of(name: &str, defines: &[&str], triangles: usize) -> Vec<(u64, Vec<u8>)> {
         const STUB: &str = r#"
             #include <cstddef>
             #include <cstdint>
@@ -476,17 +474,19 @@ mod tests {
             using PartFn = int (*)(void *, uint64_t, const float *, size_t);
             extern "C" int tridi_step_tessellate(const char *, int, const uint64_t *, size_t, void *ctx, IdsFn ids, PartFn part) {
                 uint64_t list[] = {1, 2};
-                std::vector<float> v(5 * 3 * 9);
+                std::vector<float> v(size_t{TRIANGLES} * 3 * 9);
                 for (size_t i = 0; i < v.size(); i++) v[i] = float(i);
                 return ids(ctx, list, 2) || part(ctx, 1, v.data(), v.size()) || part(ctx, 2, nullptr, 0);
             }"#;
-        let dir = env::temp_dir().join(format!("tridi-step-frames-{}", process::id()));
+        let dir = env::temp_dir().join(format!("tridi-step-frames-{}-{name}", process::id()));
         fs::create_dir_all(&dir).unwrap();
         let (stub, exe) = (dir.join("stub.cpp"), dir.join("helper"));
         fs::write(&stub, STUB).unwrap();
         let cxx = env::var_os("CXX").unwrap_or_else(|| "c++".into());
         let built = Command::new(cxx)
-            .args(["-std=c++17", "-DFRAME_TRIANGLES=2", "-pthread", "-o"])
+            .args(["-std=c++17", "-pthread", &format!("-DTRIANGLES={triangles}")])
+            .args(defines)
+            .arg("-o")
             .arg(&exe)
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("helper/main.cpp"))
             .arg(&stub)
@@ -498,13 +498,21 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         read_frames(out.stdout.as_slice(), &tx);
         drop(tx);
-        let frames: Vec<(u64, Vec<u8>)> = rx
-            .iter()
+        rx.iter()
             .filter_map(|f| match f {
                 Frame::Solid(id, bytes) => Some((id, bytes)),
                 Frame::Ids(_) => None,
             })
-            .collect();
+            .collect()
+    }
+
+    // a part over 4 GB on the wire (a bolt placed 2,000 times) would wrap
+    // its frame's u32 length and garble every frame after it: it comes as
+    // frames of whole triangles under one id. main.cpp built with 2-triangle
+    // frames, against a tessellator that hands over 5 triangles
+    #[test]
+    fn big_part_comes_in_frames() {
+        let frames = frames_of("small", &["-DFRAME_TRIANGLES=2"], 5);
         let t = 3 * FLOATS * 4;
         let sizes: Vec<(u64, usize)> = frames.iter().map(|(id, b)| (*id, b.len())).collect();
         assert_eq!(
@@ -518,6 +526,17 @@ mod tests {
             want,
             "the part, in order"
         );
+    }
+
+    // the parent holds a frame about three times while it decodes it (the
+    // bytes, their floats, the mesh) and one more can wait in the channel:
+    // a frame is at most 2^20 triangles, 113 MB, as main.cpp is built
+    #[test]
+    fn frames_stay_small() {
+        let frames = frames_of("default", &[], (1 << 20) + 1);
+        let t = 3 * FLOATS * 4;
+        let sizes: Vec<(u64, usize)> = frames.iter().map(|(id, b)| (*id, b.len())).collect();
+        assert_eq!(sizes, [(1, (1 << 20) * t), (1, t), (2, 0)], "2^20 triangles, then the one left");
     }
 
     #[test]

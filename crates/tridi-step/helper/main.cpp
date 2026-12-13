@@ -24,16 +24,19 @@ extern "C" int tridi_step_tessellate(const char *path, int coarse, const uint64_
 
 namespace {
 
-// A frame's length is a u32: a part bigger than that (a bolt placed 2,000
-// times is 4.3 GB) goes as several frames under its id, of whole triangles,
-// at most FRAME_TRIANGLES each. A test builds this file with smaller frames.
+// A part goes as frames under its id, of whole triangles, at most
+// FRAME_TRIANGLES each (2^20, 113 MB). A frame's length is a u32, so a part
+// over 4 GB (a bolt placed 2,000 times) must be split anyway; small frames
+// also keep the parent small, which holds a frame about three times while
+// it decodes it and can have one more waiting. A test builds this file with
+// smaller frames.
 #ifndef FRAME_TRIANGLES
-#define FRAME_TRIANGLES (8u << 20)
+#define FRAME_TRIANGLES (1u << 20)
 #endif
 // f32 per triangle: three vertices of position, normal, color (occt.cpp's FLOATS)
 constexpr size_t TRIANGLE = 3 * 9;
 constexpr size_t FRAME = size_t{FRAME_TRIANGLES} * TRIANGLE;
-static_assert(FRAME * 4 <= UINT32_MAX, "a frame's byte length is a u32");
+static_assert(FRAME * 4 <= size_t{128} << 20, "a frame stays under 128 MiB, and so its u32 byte length can't wrap");
 
 // bad arguments (sysexits.h's EX_USAGE)
 constexpr int USAGE = 64;
