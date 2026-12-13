@@ -3,6 +3,7 @@
 
 // ========================================== Imports ========================================== {{{
 
+use std::borrow::Cow;
 use three_d::CpuModel;
 
 // }}}
@@ -17,17 +18,19 @@ pub const FOV: f32 = 45.0;
 // =========================================== Input =========================================== {{{
 
 /// One opened file, ready for the GPU: a cloud or a mesh.
-pub enum Input {
-    Points(PointsIn),
+pub enum Input<'a> {
+    Points(PointsIn<'a>),
     Mesh(CpuModel),
 }
 
 /// A cloud as the scene takes it: what each color mode needs, uploaded once.
-/// Colors, normals and every field run along `points`.
-pub struct PointsIn {
-    pub points: Vec<[f32; 3]>,
+/// Colors, normals and every field run along `points`. The points and the
+/// normals may be borrowed: the viewer keeps them, for picking and for N's
+/// lines, and the upload reads them where they are.
+pub struct PointsIn<'a> {
+    pub points: Cow<'a, [[f32; 3]]>,
     pub colors: Option<Vec<[f32; 3]>>,
-    pub normals: Option<Vec<[f32; 3]>>,
+    pub normals: Option<Cow<'a, [[f32; 3]]>>,
     pub fields: Vec<Vec<f32>>,
 }
 

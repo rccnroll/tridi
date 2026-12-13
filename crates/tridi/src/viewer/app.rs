@@ -30,7 +30,7 @@ use super::{
     document::{Document, Finished},
     frame::{self, Mirror, Reads, fit_window},
     input::{self, mouse_button, wheel, wheel_either},
-    load::{Generation, Ready, Source, UserEvent, load_all},
+    load::{Generation, Ready, Source, Upload, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
     view::ViewState,
@@ -162,8 +162,8 @@ struct App {
 impl App {
     /// A piece read: into the scene, the window opened if it's the first.
     fn part(&mut self, event_loop: &ActiveEventLoop, id: FileId, r: Ready) {
-        let input = self.model.doc.piece(id, r, self.model.theme);
-        if let Err(e) = self.show(event_loop, id, input) {
+        let upload = self.model.doc.piece(id, r, self.model.theme);
+        if let Err(e) = self.show(event_loop, id, upload) {
             self.err = Some(e);
             return event_loop.exit();
         }
@@ -192,8 +192,9 @@ impl App {
     /// Puts a piece of the file `id` in the scene, in its layer if it has
     /// one already (a STEP file's next solid), the window opened, empty,
     /// for the first; the scene's bounds and, unless the user moved it, the
-    /// view follow the document's, the piece's already in.
-    fn show(&mut self, event_loop: &ActiveEventLoop, id: FileId, input: Input) -> ViewResult<()> {
+    /// view follow the document's, the piece's already in. A cloud goes up
+    /// from the points the document keeps.
+    fn show(&mut self, event_loop: &ActiveEventLoop, id: FileId, upload: Upload) -> ViewResult<()> {
         if self.gl.is_none() {
             let names: Vec<&str> = self.model.doc.entries().iter().map(|f| f.name.as_str()).collect();
             let gl = Gl::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up)?;
@@ -203,7 +204,16 @@ impl App {
         }
         let bounds = self.model.doc.bounds();
         if let Some(gl) = self.gl.as_mut() {
-            gl.scene.add(id, input)?;
+            let input = match upload {
+                Upload::Mesh(m) => Some(Input::Mesh(m)),
+                Upload::Cloud { colors, fields } => {
+                    let e = self.model.doc.get(id);
+                    e.and_then(|e| e.points_in(colors, fields)).map(Input::Points)
+                }
+            };
+            if let Some(input) = input {
+                gl.scene.add(id, input)?;
+            }
             gl.scene.set_bounds(bounds);
         }
         if !self.model.view.moved {

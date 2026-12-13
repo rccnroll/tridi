@@ -110,7 +110,7 @@ mod tests {
             .filter(|[x, y, _]| x * x + y * y < 0.25)
             .collect();
         let input = Input::Points(PointsIn {
-            points,
+            points: points.into(),
             colors: None,
             normals: None,
             fields: vec![],
@@ -235,7 +235,7 @@ mod tests {
         pts.extend((0..20_u16).map(|i| [0.0, 0.0, f32::from(i) / 20.0]));
         let cols = vec![[0.0; 3]; pts.len()];
         let input = Input::Points(PointsIn {
-            points: pts,
+            points: pts.into(),
             colors: Some(cols),
             normals: None,
             fields: vec![],
@@ -261,9 +261,9 @@ mod tests {
         let n = points.len();
         let field = points.iter().map(|p| p[0] + 0.5).collect();
         let input = Input::Points(PointsIn {
-            points,
+            points: points.into(),
             colors: Some(vec![[0.0, 1.0, 0.0]; n]),
-            normals: Some(vec![[0.0, 0.0, 1.0]; n]),
+            normals: Some(vec![[0.0, 0.0, 1.0]; n].into()),
             fields: vec![field],
         });
         // the scale red, yellow, green, cyan, blue: not the ramp's red to blue
@@ -333,7 +333,7 @@ mod tests {
             })
             .collect();
         let input = Input::Points(PointsIn {
-            points,
+            points: points.into(),
             colors: None,
             normals: None,
             fields: vec![],
@@ -364,7 +364,7 @@ mod tests {
             .flat_map(|row| (0..40_u16).map(move |col| [f32::from(col) / 40.0 - 0.5, f32::from(row) / 40.0 - 0.5, 0.0]))
             .collect();
         let input = Input::Points(PointsIn {
-            points,
+            points: points.into(),
             colors: None,
             normals: None,
             fields: vec![],
@@ -404,7 +404,7 @@ mod tests {
         // the range is 0..1 from the two finite values, far from the center
         (field[0], field[points.len() - 1]) = (0.0, 1.0);
         let input = Input::Points(PointsIn {
-            points,
+            points: points.into(),
             colors: None,
             normals: None,
             fields: vec![field],
@@ -435,9 +435,9 @@ mod tests {
         let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
         let draw = |normals: Vec<[f32; 3]>| {
             let input = Input::Points(PointsIn {
-                points: points.clone(),
+                points: points.as_slice().into(),
                 colors: None,
-                normals: Some(normals),
+                normals: Some(normals.into()),
                 fields: vec![],
             });
             let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();

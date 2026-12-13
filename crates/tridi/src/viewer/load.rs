@@ -17,10 +17,10 @@ use three_d_asset::Geometry;
 use winit::event_loop::EventLoopProxy;
 
 use crate::{
-    Cloud, FileId, Input, Item, LoadResult, PointsIn, Purpose, auto_mode,
+    Cloud, FileId, Item, LoadResult, Purpose, auto_mode,
     display::{Caps, ColorMode},
     load, own_colors,
-    render::framing::bounds,
+    render::framing::mesh_bounds,
     split_normals, triangles,
 };
 
@@ -69,10 +69,21 @@ pub(crate) enum State {
     },
 }
 
+/// What only the GPU takes of a piece. A cloud's points and normals aren't
+/// here: the document keeps them (picking, N's lines) and the upload
+/// borrows them from it.
+pub(crate) enum Upload {
+    Mesh(CpuModel),
+    Cloud {
+        colors: Option<Vec<[f32; 3]>>,
+        fields: Vec<Vec<f32>>,
+    },
+}
+
 /// A file read on a loader thread, or one of a STEP file's solids, made
 /// ready for the scene.
 pub(crate) struct Ready {
-    pub(crate) input: Input,
+    pub(crate) upload: Upload,
     /// what its file can show, the same for each of a STEP file's solids
     pub(crate) caps: Caps,
     pub(crate) count: usize,
@@ -82,7 +93,8 @@ pub(crate) struct Ready {
     pub(crate) bb: AxisAlignedBoundingBox,
     /// its box as the scene places it: what the view frames
     pub(crate) bounds: AxisAlignedBoundingBox,
-    /// a cloud's points kept for picking, with their records in the file
+    /// a cloud's points, kept for picking, with their records in the file
+    /// (no colors: the GPU has them)
     pub(crate) cloud: Option<Cloud>,
     /// N's lines: a mesh's vertices, placed, and their normals; a cloud's
     /// normals, one per point of `cloud` (none if it has none)
@@ -208,13 +220,15 @@ pub(crate) fn load_all(
 /// Makes what was read ready for the scene, with what its file can show;
 /// `tint` is its file's base tint, `several` whether other files are open.
 fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
-    let mut ready = match item {
-        Item::Cloud(c, fields) => {
+    match item {
+        Item::Cloud(mut c, fields) => {
             let own = own_colors(&c, several.then_some(tint)).is_some();
             let (normals, fields) = split_normals(fields);
+            // a cloud's box in the scene is its tight box
+            let bb = bbox(c.points.iter().copied().map(Vec3::from));
             Ready {
-                bb: bbox(c.points.iter().copied().map(Vec3::from)),
-                bounds: AxisAlignedBoundingBox::EMPTY,
+                bb,
+                bounds: bb,
                 caps: Caps {
                     mesh: false,
                     rgb: c.colors.is_some(),
@@ -224,21 +238,13 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                 },
                 count: c.points.len(),
                 unit: "points",
-                // before `input` takes the points and the normals
-                cloud: Some(Cloud {
-                    points: c.points.clone(),
-                    colors: None,
-                    faces: None,
-                    index: c.index.clone(),
-                }),
-                vertices: vec![],
-                normals: normals.clone().unwrap_or_default(),
-                input: Input::Points(PointsIn {
-                    points: c.points,
-                    colors: c.colors,
-                    normals,
+                upload: Upload::Cloud {
+                    colors: c.colors.take(),
                     fields: fields.into_iter().map(|f| f.values).collect(),
-                }),
+                },
+                cloud: Some(c),
+                vertices: vec![],
+                normals: normals.unwrap_or_default(),
             }
         }
         Item::Mesh(m) => {
@@ -257,7 +263,8 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                         Geometry::Points(_) => vec![],
                     }
                 })),
-                bounds: AxisAlignedBoundingBox::EMPTY,
+                // its parts boxed apart, as the scene places them
+                bounds: mesh_bounds(&m),
                 // its own colors or material; its vertex normals shade it
                 caps: Caps {
                     mesh: true,
@@ -269,18 +276,10 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                 cloud: None,
                 count: triangles(&m),
                 unit: "triangles",
-                input: Input::Mesh(m),
+                upload: Upload::Mesh(m),
             }
         }
-    };
-    // the box the scene places it in: a cloud's is its tight box, already
-    // taken; a mesh's parts are boxed apart
-    ready.bounds = if matches!(ready.input, Input::Points(_)) {
-        ready.bb
-    } else {
-        bounds(&ready.input)
-    };
-    ready
+    }
 }
 
 /// A mesh's vertices where it places them and their normals, the ones
@@ -336,6 +335,7 @@ pub(crate) fn label(p: &Path) -> String {
 mod tests {
     use super::*;
     use crate::LIGHT;
+    use std::ptr;
 
     // a window's late pieces never reach the next one
     #[test]
@@ -416,6 +416,18 @@ mod tests {
         for got in normals {
             assert!((Vec3::from(got) - want).magnitude() < 1e-5, "{got:?}");
         }
+    }
+
+    // the points picking uses are the reader's, not a copy of them
+    #[test]
+    fn a_cloud_is_kept_not_copied() {
+        let item = cloud(None, &["nx", "ny", "nz"]);
+        let at = match &item {
+            Item::Cloud(c, _) => c.points.as_ptr(),
+            Item::Mesh(_) => ptr::null(),
+        };
+        let r = ready(item, LIGHT.tint(0), false);
+        assert_eq!(r.cloud.unwrap().points.as_ptr(), at);
     }
 
     // what a file can show, and today's rule as its auto

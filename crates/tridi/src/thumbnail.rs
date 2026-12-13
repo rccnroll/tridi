@@ -51,7 +51,7 @@ pub fn thumbnail(path: &Path, size: u32) -> ThumbnailResult<Thumbnail> {
             Item::Cloud(c, _) => {
                 let shade = auto_shade(own_colors(&c, None).is_some(), false);
                 let points = PointsIn {
-                    points: c.points,
+                    points: c.points.into(),
                     colors: c.colors,
                     normals: None,
                     fields: vec![],

@@ -4,11 +4,12 @@
 
 // ========================================== Imports ========================================== {{{
 
+use std::borrow::Cow;
 use three_d::AxisAlignedBoundingBox;
 
-use super::load::{Ready, State};
+use super::load::{Ready, State, Upload};
 use crate::{
-    Cloud, FileId, Input, LoadError, LoadResult, Theme,
+    Cloud, FileId, LoadError, LoadResult, PointsIn, Theme,
     display::{ColorMode, Overrides},
     pick::Pick,
 };
@@ -100,14 +101,15 @@ impl Document {
     /// A piece of the file `id` read: its cloud, normal lines and box in,
     /// the file in the scene and shown, its count and box grown; the first
     /// takes its tint from `theme`, the one now, which may not be the one
-    /// it was read under. What goes to the scene.
-    pub(crate) fn piece(&mut self, id: FileId, r: Ready, theme: &Theme) -> Input {
-        let Some(e) = self.get_mut(id) else { return r.input };
+    /// it was read under. What only the GPU takes ([`Entry::points_in`]
+    /// adds what the document keeps).
+    pub(crate) fn piece(&mut self, id: FileId, r: Ready, theme: &Theme) -> Upload {
+        let Some(e) = self.get_mut(id) else { return r.upload };
         if let Some(c) = r.cloud {
             e.cloud = Some(c);
         }
-        e.normals.0.extend(r.vertices);
-        e.normals.1.extend(r.normals);
+        append(&mut e.normals.0, r.vertices);
+        append(&mut e.normals.1, r.normals);
         e.bounds.expand_with_aabb(r.bounds);
         e.in_scene = true;
         if let State::Shown { count, bb, .. } = &mut e.state {
@@ -124,7 +126,7 @@ impl Document {
                 skipped: 0,
             };
         }
-        r.input
+        r.upload
     }
 
     /// The file `id` all in, `result` the STEP solids given up on or why it
@@ -180,6 +182,31 @@ impl Document {
     }
 }
 
+impl Entry {
+    /// Its cloud as the scene takes it: the points and normals it keeps,
+    /// lent, with `colors` and `fields`, which only the GPU takes; None if
+    /// it has no cloud.
+    pub(crate) fn points_in(&self, colors: Option<Vec<[f32; 3]>>, fields: Vec<Vec<f32>>) -> Option<PointsIn<'_>> {
+        let c = self.cloud.as_ref()?;
+        Some(PointsIn {
+            points: Cow::Borrowed(&c.points),
+            colors,
+            normals: Some(Cow::Borrowed(self.normals.1.as_slice())).filter(|n| !n.is_empty()),
+            fields,
+        })
+    }
+}
+
+/// `src` at the end of `dst`: moved, not copied, when `dst` is empty (a
+/// cloud's normals, a file's first piece).
+fn append<T>(dst: &mut Vec<T>, mut src: Vec<T>) {
+    if dst.is_empty() {
+        *dst = src;
+    } else {
+        dst.append(&mut src);
+    }
+}
+
 /// What stdout says of a file all in, `skipped` the STEP solids given up
 /// on: its size, its extent, its tint when that's what it shows at the
 /// start; None if it isn't shown.
@@ -221,7 +248,7 @@ fn done_line(e: &Entry, skipped: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DARK, LIGHT, display::Caps, render::PointsIn};
+    use crate::{DARK, LIGHT, display::Caps};
     use three_d::{AxisAlignedBoundingBox, Vec3, vec3};
 
     /// A document of files named as given, in that order.
@@ -273,12 +300,10 @@ mod tests {
     fn ready(count: usize, max: [f32; 3]) -> Ready {
         let bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), max.into()]);
         Ready {
-            input: Input::Points(PointsIn {
-                points: vec![[0.0; 3], max],
+            upload: Upload::Cloud {
                 colors: None,
-                normals: None,
                 fields: vec![],
-            }),
+            },
             caps: Caps {
                 mesh: false,
                 rgb: true,
@@ -290,7 +315,12 @@ mod tests {
             unit: "points",
             bb,
             bounds: bb,
-            cloud: None,
+            cloud: Some(Cloud {
+                points: vec![[0.0; 3], max],
+                colors: None,
+                faces: None,
+                index: None,
+            }),
             vertices: vec![max],
             normals: vec![[0.0, 0.0, 1.0]],
         }
@@ -312,9 +342,11 @@ mod tests {
     #[test]
     fn pieces_grow_the_file() {
         let (mut d, [a, b]) = doc(["a.step", "b.pcd"]);
-        let input = d.piece(a, ready(2, [1.0; 3]), &LIGHT);
-        assert!(matches!(input, Input::Points(p) if p.points.len() == 2), "the scene gets the piece");
+        let upload = d.piece(a, ready(2, [1.0; 3]), &LIGHT);
+        assert!(matches!(upload, Upload::Cloud { .. }));
         let e = d.get(a).unwrap();
+        let points = e.points_in(None, vec![]).map(|p| p.points.len());
+        assert_eq!(points, Some(2), "the scene gets the piece, from the document");
         assert!(e.in_scene);
         assert_eq!(counted(e), Some((2, vec3(1.0, 1.0, 1.0), LIGHT.tint(0), true)));
         d.piece(a, ready(3, [2.0, 1.0, 1.0]), &DARK);

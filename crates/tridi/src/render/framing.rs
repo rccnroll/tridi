@@ -4,7 +4,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{AxisAlignedBoundingBox, Camera, InnerSpace, Mat4, SquareMatrix, Vec3, Viewport, degrees, vec3};
+use three_d::{AxisAlignedBoundingBox, Camera, CpuModel, InnerSpace, Mat4, SquareMatrix, Vec3, Viewport, degrees, vec3};
 use three_d_asset::{Geometry, ProjectionType};
 
 use super::{FOV, Input, px_f32};
@@ -17,22 +17,27 @@ use super::{FOV, Input, px_f32};
 /// each as three-d's `Model` boxes it, its local box with the corners
 /// placed by the part's transformation. Not the tight box of the placed
 /// vertices, which is what a file's extent says.
-pub(crate) fn bounds(input: &Input) -> AxisAlignedBoundingBox {
-    let mut bb = AxisAlignedBoundingBox::EMPTY;
+pub(crate) fn bounds(input: &Input<'_>) -> AxisAlignedBoundingBox {
     match input {
         Input::Points(p) => {
-            for &pt in &p.points {
+            let mut bb = AxisAlignedBoundingBox::EMPTY;
+            for &pt in p.points.iter() {
                 bb.expand(&[Vec3::from(pt)]);
             }
+            bb
         }
-        Input::Mesh(m) => {
-            for g in &m.geometries {
-                if let Geometry::Triangles(t) = &g.geometry {
-                    // three-d's part: the primitive's transformation, times
-                    // the animation's, the identity until one plays
-                    bb.expand_with_aabb(t.compute_aabb().transformed(g.transformation * Mat4::identity()));
-                }
-            }
+        Input::Mesh(m) => mesh_bounds(m),
+    }
+}
+
+/// A mesh's box, as `bounds` gives it.
+pub(crate) fn mesh_bounds(m: &CpuModel) -> AxisAlignedBoundingBox {
+    let mut bb = AxisAlignedBoundingBox::EMPTY;
+    for g in &m.geometries {
+        if let Geometry::Triangles(t) = &g.geometry {
+            // three-d's part: the primitive's transformation, times
+            // the animation's, the identity until one plays
+            bb.expand_with_aabb(t.compute_aabb().transformed(g.transformation * Mat4::identity()));
         }
     }
     bb
@@ -175,7 +180,7 @@ mod tests {
     #[test]
     fn a_cloud_is_its_points() {
         let input = Input::Points(PointsIn {
-            points: vec![[1.0, -2.0, 0.5], [-1.0, 3.0, 0.0]],
+            points: vec![[1.0, -2.0, 0.5], [-1.0, 3.0, 0.0]].into(),
             colors: None,
             normals: None,
             fields: vec![],
@@ -198,13 +203,13 @@ mod tests {
         }
 
         /// What `name` loads into: its clouds and meshes, as the scene takes them.
-        fn inputs(name: &str) -> Vec<Input> {
+        fn inputs(name: &str) -> Vec<Input<'static>> {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name);
             let mut inputs = vec![];
             load(&path, [0.5; 3], Purpose::Thumbnail { size: 256 }, &|| false, &mut |item| {
                 inputs.push(match item {
                     Item::Cloud(c, _) => Input::Points(PointsIn {
-                        points: c.points,
+                        points: c.points.into(),
                         colors: None,
                         normals: None,
                         fields: vec![],
