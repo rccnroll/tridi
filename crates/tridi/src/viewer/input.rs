@@ -22,50 +22,6 @@ use crate::{FileId, pick};
 
 // }}}
 
-// =========================================== Keys ============================================ {{{
-
-/// Every key the window answers, by `key_name`, and its label in `KEYS`:
-/// a key without a line in the help does nothing.
-const BINDINGS: &[(&str, &str)] = &[
-    ("1", "1 3 7 9"),
-    ("3", "1 3 7 9"),
-    ("7", "1 3 7 9"),
-    ("9", "1 3 7 9"),
-    ("h", "H J K L"),
-    ("j", "H J K L"),
-    ("k", "H J K L"),
-    ("l", "H J K L"),
-    ("o", "O"),
-    ("r", "R"),
-    ("c", "Ctrl+C, Ctrl+V"),
-    ("v", "Ctrl+C, Ctrl+V"),
-    ("x", "X, G"),
-    ("g", "X, G"),
-    ("[", "shift + wheel, [ ]"),
-    ("]", "shift + wheel, [ ]"),
-    ("+", "+ - or alt + wheel"),
-    ("=", "+ - or alt + wheel"),
-    ("-", "+ - or alt + wheel"),
-    ("c", "C"),
-    ("w", "W S B"),
-    ("s", "W S B"),
-    ("b", "W S B"),
-    ("n", "N"),
-    ("a", "A"),
-    ("i", "I"),
-    ("p", "P"),
-    ("delete", "Delete"),
-    ("f12", "F12"),
-    ("f11", "F11 or alt + Enter"),
-    ("enter", "F11 or alt + Enter"),
-    ("?", "? or F1"),
-    ("f1", "? or F1"),
-    ("q", "Q or Esc"),
-    ("escape", "Q or Esc"),
-];
-
-// }}}
-
 // =========================================== Input =========================================== {{{
 
 /// The keyboard's and the mouse's state, and where the last frame drew
@@ -110,9 +66,6 @@ impl Input {
     pub(crate) fn key(&mut self, key: &Key, p: &Panels) -> Option<Action> {
         let name = key_name(key)?;
         let name = name.as_str();
-        if !BINDINGS.iter().any(|&(k, _)| k == name) {
-            return None;
-        }
         let Modifiers { alt, ctrl, shift, .. } = self.mods;
         // vim's left, down, up, right: as a drag that way, with Shift a pan
         let step = |dx, dy| if shift { Action::Pan { dx, dy } } else { Action::Orbit { dx, dy } };
@@ -491,6 +444,46 @@ mod tests {
     use std::iter;
     use winit::{event::DeviceId, keyboard::SmolStr};
 
+    /// Every key the window answers, by `key_name`, and its label in `KEYS`;
+    /// a test checks that `Input::key` answers no other.
+    const BINDINGS: &[(&str, &str)] = &[
+        ("1", "1 3 7 9"),
+        ("3", "1 3 7 9"),
+        ("7", "1 3 7 9"),
+        ("9", "1 3 7 9"),
+        ("h", "H J K L"),
+        ("j", "H J K L"),
+        ("k", "H J K L"),
+        ("l", "H J K L"),
+        ("o", "O"),
+        ("r", "R"),
+        ("c", "Ctrl+C, Ctrl+V"),
+        ("v", "Ctrl+C, Ctrl+V"),
+        ("x", "X, G"),
+        ("g", "X, G"),
+        ("[", "shift + wheel, [ ]"),
+        ("]", "shift + wheel, [ ]"),
+        ("+", "+ - or alt + wheel"),
+        ("=", "+ - or alt + wheel"),
+        ("-", "+ - or alt + wheel"),
+        ("c", "C"),
+        ("w", "W S B"),
+        ("s", "W S B"),
+        ("b", "W S B"),
+        ("n", "N"),
+        ("a", "A"),
+        ("i", "I"),
+        ("p", "P"),
+        ("delete", "Delete"),
+        ("f12", "F12"),
+        ("f11", "F11 or alt + Enter"),
+        ("enter", "F11 or alt + Enter"),
+        ("?", "? or F1"),
+        ("f1", "? or F1"),
+        ("q", "Q or Esc"),
+        ("escape", "Q or Esc"),
+    ];
+
     fn ch(c: &str) -> Key {
         Key::Character(SmolStr::new(c))
     }
@@ -641,6 +634,41 @@ mod tests {
         for (key, label) in BINDINGS {
             // a key's own line: indented under its group, its help after it
             assert!(KEYS.contains(&format!("\n    {label}  ")), "{key}: {label}");
+        }
+    }
+
+    #[test]
+    fn every_key_that_acts_is_a_binding() {
+        let named = [
+            NamedKey::Escape,
+            NamedKey::Delete,
+            NamedKey::Enter,
+            NamedKey::F1,
+            NamedKey::F11,
+            NamedKey::F12,
+        ];
+        let keys = (' '..='~').map(|c| ch(&c.to_string())).chain(named.map(Key::Named));
+        for k in keys {
+            for (alt, ctrl, shift) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (false, false, true),
+            ] {
+                let mut i = Input {
+                    mods: Modifiers {
+                        alt,
+                        ctrl,
+                        shift,
+                        ..Modifiers::default()
+                    },
+                    ..Input::default()
+                };
+                if i.key(&k, &legend()).is_some() {
+                    let name = key_name(&k).unwrap();
+                    assert!(BINDINGS.iter().any(|&(b, _)| b == name), "{name} acts but is not in BINDINGS");
+                }
+            }
         }
     }
 
