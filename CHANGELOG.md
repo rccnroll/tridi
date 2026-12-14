@@ -28,6 +28,7 @@ from the commit messages. The why is in [docs/history.md](docs/history.md).
 ### Documentation
 
 - Nautilus's checkerboard in the README, and the roadmap after the refactor (#22)
+- *(readme)* Nautilus, Dolphin and yazi screenshots with the transparent thumbnails
 
 ### Build and CI
 
