@@ -6,6 +6,7 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Cursor, SeekFrom},
     path::Path,
 };
@@ -21,6 +22,11 @@ const BUFFER: usize = 1 << 16;
 /// A binary STL: an 80-byte header, a u32 count, then 50 bytes a facet.
 const STL_HEAD: u64 = 84;
 const STL_FACET: u64 = 50;
+
+/// The most material names an OBJ's triangles are told apart by: a model
+/// has tens, a few thousand at most. Past it a triangle has none (drawn in
+/// the default color), and the names held stop growing with the file.
+const MATERIALS: usize = 4096;
 
 // }}}
 
@@ -172,7 +178,7 @@ pub struct Obj {
     /// each triangle's material, an index into `materials`; None before
     /// the first `usemtl`
     pub material: Vec<Option<u32>>,
-    /// the names `usemtl` gave, in order of first use
+    /// the names `usemtl` gave, in order of first use; the first 4096
     pub materials: Vec<String>,
     /// the `mtllib` files, as written
     pub libraries: Vec<String>,
@@ -199,6 +205,8 @@ pub(crate) fn read_obj(r: &mut dyn BufRead, triangles: Option<usize>) -> Result<
     let mut weld: Weld<Option<[f32; 3]>, Option<u32>> = Weld::new(triangles);
     let mut lines = Lines::new(r, 0);
     let (mut vertices, mut colored, mut material, mut idx) = (0_u32, true, None, vec![]);
+    // each name's number in `obj.materials`
+    let mut named: HashMap<String, u32> = HashMap::new();
     while let Some(line) = lines.next_line()? {
         let mut words = line.split_whitespace();
         match words.next() {
@@ -220,12 +228,16 @@ pub(crate) fn read_obj(r: &mut dyn BufRead, triangles: Option<usize>) -> Result<
                 weld.polygon(&idx, material)?;
             }
             Some("usemtl") => {
-                let name = words.next().unwrap_or("").to_owned();
-                let at = obj.materials.iter().position(|m| *m == name).unwrap_or(obj.materials.len());
-                if at == obj.materials.len() {
-                    obj.materials.push(name);
+                let name = words.next().unwrap_or("");
+                material = named.get(name).copied();
+                if material.is_none() && obj.materials.len() < MATERIALS {
+                    let at = u32::try_from(obj.materials.len()).ok();
+                    if let Some(at) = at {
+                        named.insert(name.to_owned(), at);
+                    }
+                    obj.materials.push(name.to_owned());
+                    material = at;
                 }
-                material = u32::try_from(at).ok();
             }
             Some("mtllib") => obj.libraries.extend(words.map(str::to_owned)),
             _ => {}
@@ -386,6 +398,22 @@ mod tests {
         let covered = area(&tris(&welded));
         assert!(covered > 100.0 * 100.0 * 0.85 && covered <= 100.0 * 100.0, "{covered}");
         assert!(read_obj(&mut Cursor::new(b"v 0 0 0\nf 1 2 3\n"), Some(1)).is_err(), "out of range");
+    }
+
+    // each material name is looked up, not searched for; past `MATERIALS`
+    // names a triangle has none, and the names held stop growing
+    #[test]
+    fn materials_past_the_cap_are_none() {
+        let mut obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\n".to_owned();
+        for m in 0..MATERIALS + 10 {
+            writeln!(obj, "usemtl m{m}\nf 1 2 3").unwrap();
+        }
+        obj += "usemtl m0\nf 1 2 3\n";
+        let o = read_obj(&mut Cursor::new(&obj), None).unwrap();
+        assert_eq!(o.materials.len(), MATERIALS);
+        assert_eq!(o.material[MATERIALS - 1], u32::try_from(MATERIALS - 1).ok());
+        assert_eq!(o.material[MATERIALS], None);
+        assert_eq!(o.material.last(), Some(&Some(0)), "a name seen before is found");
     }
 
     // a big facet among many small ones is kept whole: its corners land in

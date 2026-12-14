@@ -25,6 +25,7 @@ use gltf::{
     scene::Node,
 };
 use std::{
+    collections::HashMap,
     fs::File,
     io::{self, BufRead, BufReader, ErrorKind, Read},
     os::unix::fs::FileExt,
@@ -126,6 +127,7 @@ fn obj(path: &Path, triangles: usize) -> LoadResult<TriMesh> {
 /// OBJ at `path`; None for one no library defines, or that can't be read.
 fn mtl_diffuse(path: &Path, libraries: &[String], materials: &[String]) -> Vec<Option<Srgba>> {
     let mut kd = vec![None; materials.len()];
+    let at: HashMap<&str, usize> = materials.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let Ok(folder) = Folder::open(dir) else {
         return kd;
@@ -143,7 +145,7 @@ fn mtl_diffuse(path: &Path, libraries: &[String], materials: &[String]) -> Vec<O
             continue;
         };
         for m in set.materials {
-            if let Some(at) = materials.iter().position(|n| *n == m.name) {
+            if let Some(&at) = at.get(m.name.as_str()) {
                 let c = m.color_diffuse;
                 #[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "a color 0..1")]
                 let rgb = [c.r as f32, c.g as f32, c.b as f32];
