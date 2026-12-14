@@ -201,7 +201,9 @@ impl<A: Clone + Default, T: Copy> Weld<A, T> {
     }
 
     /// Welds onto a coarser grid while the mesh is over the budget, leaving
-    /// it under half of it: room to grow before the next.
+    /// it under half of it: room to grow before the next. A grid of one
+    /// cell a side is the coarsest: a budget under what it keeps (the box's
+    /// corners, 27 vertices at most) stops there.
     fn check(&mut self) {
         let Some(budget) = self.budget else { return };
         let over = |m: &Welded<A, T>, most: usize| m.faces.len() > most || m.positions.len() > most;
@@ -214,6 +216,9 @@ impl<A: Clone + Default, T: Copy> Weld<A, T> {
             let mut side = self.sides(budget);
             if let Some((_, old)) = self.grid {
                 if side.iter().zip(&old).all(|(new, old)| new <= old) {
+                    if self.cells(budget) <= 1.0 {
+                        break;
+                    }
                     self.level += 1;
                     side = self.sides(budget);
                 }
@@ -225,10 +230,16 @@ impl<A: Clone + Default, T: Copy> Weld<A, T> {
         }
     }
 
+    /// How many cells along an axis: `budget`'s square root, halved at each
+    /// level.
+    fn cells(&self, budget: usize) -> f32 {
+        wide_f32(budget.isqrt()) / 2_f32.powi(i32::try_from(self.level).unwrap_or(i32::MAX))
+    }
+
     /// The cells' sides on the box read so far: `budget`'s square root of
     /// them along each axis, halved at each level.
     fn sides(&self, budget: usize) -> [f32; 3] {
-        let cells = wide_f32(budget.isqrt()) / 2_f32.powi(i32::try_from(self.level).unwrap_or(i32::MAX));
+        let cells = self.cells(budget);
         let extent = [0, 1, 2].map(|k| self.hi.get(k).zip(self.lo.get(k)).map_or(0.0, |(hi, lo)| hi - lo));
         // an axis with next to nothing on it (a flat part's noise) gets
         // cells as wide as 1/THIN of the widest's
@@ -304,6 +315,7 @@ fn wide_f32(n: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
 
     /// A `k` x `k` grid of unit squares, two triangles each, as vertices
     /// and faces offered to `w`.
@@ -383,6 +395,23 @@ mod tests {
         }
         let m = w.finish();
         assert!(!m.faces.is_empty() && m.faces.len() <= 50, "{} faces", m.faces.len());
+    }
+
+    // a budget under what one cell a side keeps (a few vertices: the box's
+    // corners) ends at that grid, it doesn't weld forever (found by the
+    // fuzzer: a budget of 1 hung)
+    #[test]
+    fn a_tiny_budget_ends() {
+        for budget in [0, 1, 2, 5] {
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let mut w = Weld::new(Some(budget));
+                sheet(&mut w, 10);
+                tx.send(w.finish()).unwrap();
+            });
+            let m = rx.recv_timeout(Duration::from_secs(10));
+            assert!(m.is_ok_and(|m| m.positions.len() <= 27), "budget {budget}: no end");
+        }
     }
 
     // a welded read can't take a face before its vertices
