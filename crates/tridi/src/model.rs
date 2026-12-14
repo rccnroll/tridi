@@ -59,18 +59,21 @@ pub(crate) type LoadResult<T> = Result<T, LoadError>;
 
 // ========================================== Purpose ========================================== {{{
 
-/// The most points the window holds of one cloud. Each costs about 15 bytes
-/// in RAM (position, color) and as much on the GPU, plus 4 per field: 40M
-/// is about 1.2 GB with colors, what a laptop with 8 GB can still give one
-/// window. A bigger scan shows an even sample, and says so.
-const VIEW_POINTS: usize = 40_000_000;
+/// The most the window holds of one cloud, in bytes of what it keeps of
+/// each point (`ReadOptions::bytes`): 12 of position, 3 of color, 4 a field
+/// (normals included). The GPU takes about as much again: 12 + 4 (RGBA),
+/// and 4 a field. 40M points with colors fill it: 600 MB here, about 1.2 GB
+/// with the GPU's copy, what a laptop with 8 GB can still give one window.
+/// A cloud over it shows an even sample, and says so: one whose points
+/// carry 64 fields shows 2.2M of them, in the same memory.
+const VIEW_BYTES: usize = 40_000_000 * 15;
 
 /// What a file is read for: it sets how a STEP file is tessellated, and how
 /// much of a cloud is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     /// the window: a fine pass, then a coarse one for what it missed; every
-    /// field, and every point up to `VIEW_POINTS`, past which a sample
+    /// field, and every point up to `VIEW_BYTES`, past which a sample
     View,
     /// a thumbnail `size` pixels square: coarse, and what came in 15 s; a
     /// sample of the points, no fields
@@ -101,18 +104,20 @@ impl Purpose {
     /// sample: rendered against the whole cloud of a 10M-point scan, 1M
     /// points looked the same at 256 pixels and 2M at 512: a million points
     /// per 256 pixels of side, started. A mesh is welded (`triangles`). The
-    /// window holds at most `VIEW_POINTS`, an even sample
-    /// of a bigger scan, and every triangle.
+    /// window holds at most `VIEW_BYTES` of a cloud, an even sample of a
+    /// bigger one, and every triangle.
     fn read_options(self) -> ReadOptions {
         const POINTS_PER_256_PX: usize = 1_000_000;
         match self {
             Self::View => ReadOptions {
-                points: Some(VIEW_POINTS),
+                points: None,
+                bytes: Some(VIEW_BYTES),
                 fields: true,
                 triangles: None,
             },
             Self::Thumbnail { .. } => ReadOptions {
                 points: Some(self.per_256_px(POINTS_PER_256_PX)),
+                bytes: None,
                 fields: false,
                 triangles: self.triangles(),
             },

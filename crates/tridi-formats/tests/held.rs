@@ -71,6 +71,7 @@ mod tests {
 
     const THUMBNAIL: ReadOptions = ReadOptions {
         points: Some(1000),
+        bytes: None,
         fields: false,
         triangles: Some(1000),
     };
@@ -156,6 +157,27 @@ mod tests {
             assert_eq!(c.colors.map(|c| c.len()), Some(n));
         });
         assert!(held < n * 16, "rgb.pcd: {held} bytes held at once for {n} points");
+        // the window's read of an ascii PCD with 64 scalar fields whose rows
+        // are 2 bytes: each is a point of 268 bytes, all NaN, and a budget
+        // of bytes holds that budget, not 134 times the file
+        let path = dir.join("fields.pcd");
+        let names: Vec<String> = (0..64).map(|i| format!("f{i}")).collect();
+        let k = names.len() + 3;
+        let fields_head = format!(
+            "FIELDS x y z {}\nSIZE{}\nTYPE{}\nPOINTS {n}\nDATA ascii\n",
+            names.join(" "),
+            " 4".repeat(k),
+            " F".repeat(k)
+        );
+        fs::write(&path, fields_head + &"0\n".repeat(n)).unwrap();
+        let window = ReadOptions {
+            points: None,
+            bytes: Some(1 << 20),
+            fields: true,
+            triangles: None,
+        };
+        let held = peak(|| drop(load_cloud_with_fields(&path, window)));
+        assert!(held < 2 << 20, "fields.pcd: {held} bytes held at once");
         fs::remove_dir_all(dir).unwrap();
     }
 

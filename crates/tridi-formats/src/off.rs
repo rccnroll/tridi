@@ -14,15 +14,17 @@ use crate::{
 
 /// OFF / COFF: counts, then vertices (COFF adds r g b a, 0..255 or 0..1),
 /// then faces as `k i0 i1 ...`; `#` starts a comment. `len` bytes at most.
-/// Without faces it is a cloud, sampled as `opts.points` says; a mesh past
-/// `opts.triangles` is welded (`weld.rs`). One pass either way.
+/// Without faces it is a cloud, sampled as `opts.points` and `opts.bytes`
+/// say; a mesh past `opts.triangles` is welded (`weld.rs`). One pass
+/// either way.
 pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<Cloud, ReadError> {
     let mut lines = Lines::new(r, 0);
     let head = header(&mut lines)?;
     let mesh = head.m > 0;
-    let reservoir = Reservoir::new(opts.points.filter(|_| !mesh));
+    let points = opts.most_points(head.colored, 0);
+    let reservoir = Reservoir::new(points.filter(|_| !mesh));
     // capped by the file's size, as in pcd.rs, and a sample's by its budget
-    let budget = if mesh { opts.triangles } else { opts.points };
+    let budget = if mesh { opts.triangles } else { points };
     let cap = head.n.min(len).min(budget.unwrap_or(usize::MAX));
     let welded = mesh && opts.triangles.is_some();
     let mut kept = Kept {

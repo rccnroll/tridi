@@ -183,6 +183,12 @@ pub struct ReadOptions {
     /// [`Cloud::index`], and its order may not be the file's. Not for a
     /// mesh (PLY or OFF with faces): its faces need their vertices.
     pub points: Option<usize>,
+    /// At most about this many bytes of points, by what the cloud holds of
+    /// each: 12 for its position, 3 for its color, 4 for each scalar field
+    /// read (normals are three). A cloud whose points carry more keeps
+    /// fewer of them, sampled as with `points`; with both, the fewer.
+    /// None for no such bound. Not for a mesh, as `points`.
+    pub bytes: Option<usize>,
     /// Whether to read the scalar fields ([`ScalarField`]).
     pub fields: bool,
     /// Of a mesh (PLY or OFF with faces), past this many triangles the mesh
@@ -199,9 +205,23 @@ impl ReadOptions {
     /// Every point, every field.
     pub const ALL: Self = Self {
         points: None,
+        bytes: None,
         fields: true,
         triangles: None,
     };
+
+    /// The most points to keep of a cloud whose points have a color or
+    /// not, and `fields` scalar fields read: `points`, or fewer if they'd
+    /// hold more than `bytes`. None for every point.
+    pub(crate) fn most_points(self, colors: bool, fields: usize) -> Option<usize> {
+        let color = if colors { size_of::<[u8; 3]>() } else { 0 };
+        let point = size_of::<[f32; 3]>() + color + fields.saturating_mul(size_of::<f32>());
+        let by_bytes = self.bytes.map(|b| b.div_euclid(point).max(1));
+        match (self.points, by_bytes) {
+            (Some(p), Some(b)) => Some(p.min(b)),
+            (p, b) => p.or(b),
+        }
+    }
 }
 
 /// Reads `path`, picking the reader from its extension (any case).
@@ -258,7 +278,10 @@ fn read_cloud(r: &mut dyn Source, len: u64, ext: &str, opts: ReadOptions) -> For
         "pcd" => pcd::read(r, len, opts).map_err(|e| e.of("PCD"))?,
         "ply" => ply::read(r, len, opts).map_err(|e| e.of("PLY"))?,
         "off" => (off::read(r, len, opts).map_err(|e| e.of("OFF"))?, vec![]),
-        "xyz" | "xyzrgb" | "pts" => (text::read(r, ext, opts.points).map_err(|e| e.of("text"))?, vec![]),
+        "xyz" | "xyzrgb" | "pts" => (
+            text::read(r, ext, opts.most_points(ext != "xyz", 0)).map_err(|e| e.of("text"))?,
+            vec![],
+        ),
         _ => return Err(FormatError::Unsupported { ext: ext.to_owned() }),
     };
     // NaNs: PCL organized clouds mark missing points that way (a mesh keeps
@@ -819,6 +842,7 @@ mod tests {
         let (n, budget) = (50_000, 5_000);
         let opts = ReadOptions {
             points: Some(budget),
+            bytes: None,
             fields: false,
             triangles: None,
         };
@@ -854,6 +878,7 @@ mod tests {
         let budget = 5_000;
         let opts = ReadOptions {
             points: Some(budget),
+            bytes: None,
             fields: false,
             triangles: None,
         };
@@ -879,6 +904,7 @@ mod tests {
     fn under_the_budget_every_point_is_read() {
         let opts = ReadOptions {
             points: Some(1000),
+            bytes: None,
             fields: true,
             triangles: None,
         };
@@ -889,6 +915,41 @@ mod tests {
                 parse_cloud_with_fields(&file, ext, ReadOptions::ALL).unwrap(),
                 "file {i} ({ext})"
             );
+        }
+    }
+
+    // the window's read: a budget of bytes, so each file keeps as many
+    // points as fit at what one costs it (12 bytes of position, 3 of
+    // color, 4 for the intensity field when fields are read)
+    #[test]
+    fn a_byte_budget_keeps_fewer_points_the_more_each_holds() {
+        let n = 10_000;
+        for fields in [true, false] {
+            let whole = ReadOptions {
+                points: None,
+                bytes: Some(n * 19),
+                fields,
+                triangles: None,
+            };
+            let quarter = ReadOptions {
+                bytes: Some((n * 19).div_euclid(4)),
+                ..whole
+            };
+            for (ext, file) in numbered(n) {
+                let c = parse_cloud_with_fields(&file, ext, whole).unwrap().0;
+                assert_eq!(c.sampled_from, None, "{ext}: 19 bytes a point at most, every one fits");
+                let cost = match ext {
+                    "pcd" | "ply" if fields => 19,
+                    "xyz" => 12,
+                    _ => 15,
+                };
+                let kept = parse_cloud_with_fields(&file, ext, quarter).unwrap().0.points.len();
+                let expected = (n * 19).div_euclid(4).div_euclid(cost);
+                assert!(
+                    kept.abs_diff(expected) < expected.div_euclid(20),
+                    "{ext}, fields {fields}: {kept} kept, {expected} fit"
+                );
+            }
         }
     }
 
@@ -932,6 +993,7 @@ mod tests {
         let pcd = format!("{HEAD}WIDTH 4\nHEIGHT 1\nPOINTS 4\nDATA ascii\n0 0 0\nnan nan nan\n1 1 1\n2 2 2\n");
         let opts = ReadOptions {
             points: Some(10),
+            bytes: None,
             fields: true,
             triangles: None,
         };
@@ -989,6 +1051,7 @@ mod tests {
         let (files, tris) = grid_mesh(side);
         let budget = |t| ReadOptions {
             points: Some(1),
+            bytes: None,
             fields: false,
             triangles: Some(t),
         };

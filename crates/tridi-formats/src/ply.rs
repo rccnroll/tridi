@@ -66,14 +66,14 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
         _ => 0,
     };
     let list = face_list(&head, fel, m)?;
-    // a cloud's budget is of points, a mesh's of triangles
-    let budget = opts.points.filter(|_| list.is_none());
     let sampled_mesh = list.is_some() && opts.triangles.is_some();
     let scalar_fields = if opts.fields && !sampled_mesh {
         scalar_columns(&fields)
     } else {
         vec![]
     };
+    // a cloud's budget is of points, a mesh's of triangles
+    let budget = opts.most_points(rgb.is_some(), scalar_fields.len()).filter(|_| list.is_none());
     let sample = Sample::new(n, budget);
     let reservoir = Reservoir::new(budget);
     // uchar colors are 0..255, float ones 0..1

@@ -62,17 +62,18 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
     let (Some(fx), Some(fy), Some(fz)) = (field("x"), field("y"), field("z")) else {
         return Err("PCD without x y z fields".into());
     };
-    let sample = Sample::new(n, opts.points);
+    let rgb = field("rgb").or_else(|| field("rgba"));
+    let scalars = if opts.fields { scalar_columns(&fields) } else { vec![] };
+    let budget = opts.most_points(rgb.is_some(), scalars.len());
+    let sample = Sample::new(n, budget);
     // every point takes at least a byte: a header can't make us reserve
     // more than the file could hold
-    let mut kept = Kept::new([fx, fy, fz], field("rgb").or_else(|| field("rgba")), sample.most(n.min(len)));
-    if opts.fields {
-        kept.scalars = scalar_columns(&fields).into_iter().map(|f| (f, vec![])).collect();
-    }
+    let mut kept = Kept::new([fx, fy, fz], rgb, sample.most(n.min(len)));
+    kept.scalars = scalars.into_iter().map(|f| (f, vec![])).collect();
     let sampled_from = match get("DATA").and_then(|v| v.first()).map_or("", String::as_str) {
         "ascii" => {
             // a body that ends early is read, so POINTS may lie: no `sample`
-            let reservoir = Reservoir::new(opts.points);
+            let reservoir = Reservoir::new(budget);
             let mut lines = Lines::new(r, header_lines);
             let mut rows = 0;
             while rows < n {

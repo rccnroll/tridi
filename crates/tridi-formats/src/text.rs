@@ -119,6 +119,7 @@ mod tests {
     fn a_full_read_is_not_a_sample() {
         let opts = ReadOptions {
             points: Some(3),
+            bytes: None,
             fields: false,
             triangles: None,
         };
