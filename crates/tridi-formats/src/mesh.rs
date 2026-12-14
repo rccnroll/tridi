@@ -1,15 +1,7 @@
-//! STL and OBJ meshes, read as a stream: whole, or about a budget of their
-//! triangles for a thumbnail, in memory set by that budget, not by the file.
-//! For tridi's own use: what three-d-asset reads whole, these read in one
-//! pass (STL) or two (OBJ, whose faces name vertices read before them).
-//!
-//! An OBJ's sample is uniform over its triangles (`sample.rs`), not weighed
-//! by their size: its faces are chosen before their vertices are read. Past
-//! the budget most triangles are specks at a thumbnail's scale, but a big
-//! one (a floor of two triangles under a detailed part) can be left out,
-//! a hole. An STL's facets carry their corners, so the read keeps every big
-//! one (an area over 1/budget of the box's squared diagonal: a CAD part's
-//! flat faces) and samples the rest; that takes a first pass for the box.
+//! STL and OBJ meshes, read as a stream in one pass: whole, or past a
+//! budget of triangles welded onto a grid (`weld.rs`) for a thumbnail, in
+//! memory set by that budget (and 4 bytes per OBJ vertex), not by the file.
+//! For tridi's own use: what three-d-asset reads whole, these stream.
 
 // ========================================== Imports ========================================== {{{
 
@@ -18,10 +10,7 @@ use std::{
     path::Path,
 };
 
-use crate::{
-    FormatError, FormatResult, Lines, ReadError, Source, Triangles, open_file,
-    sample::{Reservoir, Slot, wanted},
-};
+use crate::{FormatError, FormatResult, Lines, ReadError, Source, Weld, open_file};
 
 // }}}
 
@@ -73,49 +62,22 @@ pub(crate) fn read_stl(r: &mut dyn Source, len: u64, triangles: Option<usize>) -
         }
     };
     let mut kept: Vec<[[f32; 3]; 3]> = vec![];
-    let Some(budget) = triangles else {
+    if triangles.is_none() {
         pass(r, &mut |_, f| kept.push(f))?;
         return stl(kept, None);
+    }
+    let mut weld: Weld = Weld::new(triangles);
+    pass(r, &mut |_, f| weld.corners(f, ()))?;
+    let mesh = weld.finish();
+    let corner = |i: u32| {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| mesh.positions.get(i))
+            .copied()
+            .unwrap_or_default()
     };
-    // pass 1: the box, which says what a big facet is
-    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-    pass(r, &mut |_, f| {
-        for p in f {
-            for ((l, h), v) in lo.iter_mut().zip(&mut hi).zip(p) {
-                (*l, *h) = (l.min(v), h.max(v));
-            }
-        }
-    })?;
-    let diagonal2: f32 = lo.iter().zip(&hi).map(|(l, h)| (h - l).powi(2)).sum();
-    let big = diagonal2 / f32::from(u16::try_from(budget.isqrt().min(65535)).unwrap_or(u16::MAX)).powi(2);
-    // pass 2: every big facet (up to a budget of them), an even sample of the rest
-    let (bigs, smalls) = (Reservoir::new(Some(budget)), Reservoir::new(Some(budget)));
-    let (mut kept_big, mut seen_big, mut seen_small) = (vec![], 0, 0);
-    let facets = pass(r, &mut |_, f| {
-        // area >= big: the cross product's length is twice the area
-        let (res, list, seen) = if cross2(f) >= 4.0 * big * big {
-            (bigs, &mut kept_big, &mut seen_big)
-        } else {
-            (smalls, &mut kept, &mut seen_small)
-        };
-        if let Some(slot) = res.slot(*seen, list.len()) {
-            slot.put(list, f);
-        }
-        *seen += 1;
-    })?;
-    let left_out = seen_big > kept_big.len() || seen_small > kept.len();
-    kept.extend(kept_big);
-    stl(kept, left_out.then_some(facets))
-}
-
-/// The squared length of a facet's cross product: twice its area, squared.
-fn cross2([a, b, c]: [[f32; 3]; 3]) -> f32 {
-    let [ux, uy, uz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let [vx, vy, vz] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]
-        .iter()
-        .map(|x| x * x)
-        .sum()
+    kept.extend(mesh.faces.iter().map(|t| t.map(corner)));
+    stl(kept, mesh.sampled_from)
 }
 
 /// The facets kept as an `Stl`, an error if there are none.
@@ -213,8 +175,8 @@ pub struct Obj {
     pub sampled_from: Option<usize>,
 }
 
-/// The OBJ at `path`, about `triangles` of its triangles (None: all), in
-/// two passes: the faces, then the vertices the kept ones use.
+/// The OBJ at `path`, whole, or past `triangles` welded (`weld.rs`), in one
+/// pass.
 pub fn load_obj(path: &Path, triangles: Option<usize>) -> FormatResult<Obj> {
     let f = open_file(path).map_err(FormatError::Io)?;
     let mut r = BufReader::with_capacity(BUFFER, f);
@@ -222,22 +184,30 @@ pub fn load_obj(path: &Path, triangles: Option<usize>) -> FormatResult<Obj> {
 }
 
 /// The reader proper.
-pub(crate) fn read_obj(r: &mut dyn Source, triangles: Option<usize>) -> Result<Obj, ReadError> {
+pub(crate) fn read_obj(r: &mut dyn BufRead, triangles: Option<usize>) -> Result<Obj, ReadError> {
     let mut obj = Obj::default();
-    let mut tris: Triangles<Option<u32>> = Triangles::new(triangles);
-    // pass 1: the faces, and how many vertices came before each
+    let mut weld: Weld<Option<[f32; 3]>, Option<u32>> = Weld::new(triangles);
     let mut lines = Lines::new(r, 0);
-    let (mut vertices, mut material, mut idx) = (0_u32, None, vec![]);
+    let (mut vertices, mut colored, mut material, mut idx) = (0_u32, true, None, vec![]);
     while let Some(line) = lines.next_line()? {
         let mut words = line.split_whitespace();
         match words.next() {
-            Some("v") => vertices = vertices.checked_add(1).ok_or("too many vertices")?,
+            Some("v") => {
+                vertices = vertices.checked_add(1).ok_or("too many vertices")?;
+                let nums: Vec<f32> = words.map_while(|w| w.parse().ok()).collect();
+                let [x, y, z, ref rgb @ ..] = *nums.as_slice() else {
+                    return Err("OBJ vertex with fewer than 3 numbers".into());
+                };
+                let rgb: Option<[f32; 3]> = rgb.get(..3).and_then(|c| c.try_into().ok());
+                colored &= rgb.is_some();
+                weld.vertex([x, y, z], rgb);
+            }
             Some("f") => {
                 idx.clear();
                 for w in words {
                     idx.push(vertex(w, vertices)?);
                 }
-                tris.polygon(&idx, material);
+                weld.polygon(&idx, material)?;
             }
             Some("usemtl") => {
                 let name = words.next().unwrap_or("").to_owned();
@@ -251,55 +221,19 @@ pub(crate) fn read_obj(r: &mut dyn Source, triangles: Option<usize>) -> Result<O
             _ => {}
         }
     }
-    if tris.is_empty() {
+    let mesh = weld.finish();
+    if mesh.faces.is_empty() {
         return Err("no face".into());
     }
-    // pass 2: the vertices the kept faces use, every one if none was left out
-    let needed = tris.needed();
-    if needed.as_ref().and_then(|v| v.last()).is_some_and(|&k| k >= vertices) {
+    if mesh.faces.iter().flatten().any(|&k| k >= vertices) {
         return Err("OBJ face index out of range".into());
     }
-    r.seek(SeekFrom::Start(0))?;
-    obj_vertices(r, needed.as_deref(), &mut obj)?;
-    let total = u32::try_from(obj.positions.len()).unwrap_or(u32::MAX);
-    obj.sampled_from = tris.sampled_from();
-    for (t, m) in tris.into_kept(needed.as_deref()) {
-        if t.iter().any(|&k| k >= total) {
-            return Err("OBJ face index out of range".into());
-        }
-        obj.faces.extend(t);
-        obj.material.push(m);
-    }
+    obj.colors = colored.then(|| mesh.attrs.iter().map(|c| c.unwrap_or_default()).collect());
+    obj.positions = mesh.positions;
+    obj.faces = mesh.faces.into_flattened();
+    obj.material = mesh.tags;
+    obj.sampled_from = mesh.sampled_from;
     Ok(obj)
-}
-
-/// The `v` lines `needed` names (all when None) into `obj`, with their
-/// colors while each has one.
-fn obj_vertices(r: &mut dyn BufRead, needed: Option<&[u32]>, obj: &mut Obj) -> Result<(), ReadError> {
-    let mut wants = wanted(needed);
-    let mut lines = Lines::new(r, 0);
-    let (mut row, mut colors) = (0, Some(vec![]));
-    while let Some(line) = lines.next_line()? {
-        let mut words = line.split_whitespace();
-        if words.next() != Some("v") {
-            continue;
-        }
-        row += 1;
-        if !wants(row - 1) {
-            continue;
-        }
-        let nums: Vec<f32> = words.map_while(|w| w.parse().ok()).collect();
-        let [x, y, z, ref rgb @ ..] = *nums.as_slice() else {
-            return Err("OBJ vertex with fewer than 3 numbers".into());
-        };
-        Slot::Push.put(&mut obj.positions, [x, y, z]);
-        colors = colors.and_then(|mut c: Vec<[f32; 3]>| {
-            c.push(rgb.get(..3)?.try_into().ok()?);
-            Some(c)
-        });
-    }
-    obj.colors = colors.filter(|c| c.len() == obj.positions.len());
-    Ok(())
 }
 
 /// The vertex a face's word names (`v`, `v/t`, `v/t/n`, `v//n`), counted
@@ -349,29 +283,105 @@ mod tests {
         (bin, ascii.into_bytes(), obj.into_bytes())
     }
 
+    /// A `k` x `k` sheet of unit squares, two triangles each facing +z, as
+    /// binary STL, ascii STL and OBJ (quads, so fans; every other one named
+    /// by indices counted back from the last vertex).
+    fn sheet(k: u16) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let (mut bin, mut ascii, mut obj) = (vec![0; 80], "solid s\n".to_owned(), String::new());
+        bin.extend((2 * u32::from(k) * u32::from(k)).to_le_bytes());
+        let p = |x: u16, y: u16| [f32::from(x), f32::from(y), 0.0];
+        for y in 0..k {
+            for x in 0..k {
+                for tri in [[p(x, y), p(x + 1, y), p(x + 1, y + 1)], [p(x, y), p(x + 1, y + 1), p(x, y + 1)]] {
+                    bin.extend([0; 12]);
+                    bin.extend(tri.iter().flatten().flat_map(|v| v.to_le_bytes()));
+                    bin.extend([0; 2]);
+                    ascii += "facet normal 0 0 1\nouter loop\n";
+                    for [x, y, z] in tri {
+                        writeln!(ascii, "vertex {x} {y} {z}").unwrap();
+                    }
+                    ascii += "endloop\nendfacet\n";
+                }
+            }
+        }
+        let row = i64::from(k) + 1;
+        for y in 0..=k {
+            for x in 0..=k {
+                writeln!(obj, "v {x} {y} 0").unwrap();
+            }
+        }
+        let total = row * row;
+        for y in 0..i64::from(k) {
+            for x in 0..i64::from(k) {
+                let at = |x: i64, y: i64| y * row + x + 1;
+                let corners = [at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)];
+                let back = (x + y) % 2 == 1;
+                let words: Vec<String> = corners
+                    .iter()
+                    .map(|&c| if back { (c - total - 1).to_string() } else { format!("{c}//1") })
+                    .collect();
+                writeln!(obj, "f {}", words.join(" ")).unwrap();
+            }
+        }
+        (bin, ascii.into_bytes(), obj.into_bytes())
+    }
+
+    /// The area triangles cover, facing +z; each three corners.
+    fn area(tris: &[[[f32; 3]; 3]]) -> f32 {
+        tris.iter()
+            .map(|[a, b, c]| ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0)
+            .sum()
+    }
+
+    // past the budget a mesh is welded: what it covers stays covered, each
+    // triangle facing as it did, in about the budget
     #[test]
-    #[expect(clippy::float_cmp, reason = "small whole numbers: exact in f32")]
-    fn an_stl_is_read_whole_or_sampled() {
-        let (bin, ascii, _) = strip(1000);
+    fn an_stl_is_read_whole_or_welded() {
+        let (bin, ascii, _) = sheet(100);
         for (name, file) in [("binary", bin), ("ascii", ascii)] {
             let len = u64::try_from(file.len()).unwrap();
             let read = |t| read_stl(&mut Cursor::new(&file), len, t).unwrap();
             let whole = read(None);
-            assert_eq!((whole.positions.len(), whole.sampled_from), (3000, None), "{name}");
-            assert_eq!(whole.positions[3], [1.0, 0.0, 0.0], "{name}");
-            let sample = read(Some(100));
-            assert_eq!((sample.positions.len(), sample.sampled_from), (300, Some(1000)), "{name}");
-            // each kept facet is one of the file's, its corners together
-            for [a, b, c] in sample.positions.as_chunks::<3>().0 {
-                assert!(a[0] + 1.0 == b[0] && b[0] == c[0] && c[1] == 1.0, "{name}: {a:?} {b:?} {c:?}");
-            }
+            assert_eq!((whole.positions.len(), whole.sampled_from), (60_000, None), "{name}");
+            assert_eq!(whole.positions[1], [1.0, 0.0, 0.0], "{name}");
+            let welded = read(Some(1000));
+            assert!(welded.positions.len() <= 3000, "{name}");
+            assert_eq!(welded.sampled_from, Some(20_000), "{name}");
+            let covered = area(welded.positions.as_chunks::<3>().0);
+            assert!(covered > 100.0 * 100.0 * 0.85 && covered <= 100.0 * 100.0, "{name}: {covered}");
         }
     }
 
-    // a big facet among many small ones is kept: a sample of CAD part
-    // keeps its flat faces whole
     #[test]
-    fn an_stl_sample_keeps_its_big_facets() {
+    fn an_obj_is_read_whole_or_welded() {
+        let (_, _, obj) = sheet(100);
+        let read = |t| read_obj(&mut Cursor::new(&obj), t).unwrap();
+        let tris = |o: &Obj| -> Vec<[[f32; 3]; 3]> {
+            o.faces
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| t.map(|i| o.positions[usize::try_from(i).unwrap()]))
+                .collect()
+        };
+        let whole = read(None);
+        assert_eq!(
+            (whole.faces.len(), whole.positions.len(), whole.sampled_from),
+            (60_000, 10_201, None)
+        );
+        assert!((area(&tris(&whole)) - 10_000.0).abs() < 0.5, "negative indices");
+        let welded = read(Some(1000));
+        assert!(welded.faces.len() <= 3000 && welded.positions.len() <= 1000);
+        assert_eq!(welded.sampled_from, Some(20_000));
+        let covered = area(&tris(&welded));
+        assert!(covered > 100.0 * 100.0 * 0.85 && covered <= 100.0 * 100.0, "{covered}");
+        assert!(read_obj(&mut Cursor::new(b"v 0 0 0\nf 1 2 3\n"), Some(1)).is_err(), "out of range");
+    }
+
+    // a big facet among many small ones is kept: a welded CAD part keeps
+    // its flat faces whole
+    #[test]
+    fn a_welded_stl_keeps_its_big_facets() {
         let (_, ascii, _) = strip(1000);
         let mut file = ascii;
         file.extend(b"facet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1000 0 0\nvertex 1000 900 0\nendloop\nendfacet\n");
@@ -379,25 +389,6 @@ mod tests {
         let sample = read_stl(&mut Cursor::new(&file), len, Some(10)).unwrap();
         assert!(sample.positions.len() <= 33 && sample.sampled_from == Some(1001));
         assert!(sample.positions.contains(&[1000.0, 900.0, 0.0]), "the big facet was left out");
-    }
-
-    #[test]
-    #[expect(clippy::float_cmp, reason = "small whole numbers: exact in f32")]
-    fn an_obj_sample_keeps_whole_triangles_and_their_vertices() {
-        let (_, _, obj) = strip(1000);
-        let read = |t| read_obj(&mut Cursor::new(&obj), t).unwrap();
-        let whole = read(None);
-        assert_eq!((whole.faces.len(), whole.positions.len(), whole.sampled_from), (3000, 1002, None));
-        let sample = read(Some(100));
-        assert_eq!((sample.faces.len(), sample.sampled_from), (300, Some(1000)));
-        assert!(sample.positions.len() <= 300, "{} vertices kept", sample.positions.len());
-        // a triangle of a quad: two corners at one x, one at the next
-        for t in sample.faces.as_chunks::<3>().0 {
-            let mut xs = t.map(|i| sample.positions[usize::try_from(i).unwrap()][0]);
-            xs.sort_by(f32::total_cmp);
-            assert!(xs[2] - xs[0] == 1.0 && (xs[1] == xs[0] || xs[1] == xs[2]), "{xs:?}");
-        }
-        assert!(read_obj(&mut Cursor::new(b"v 0 0 0\nf 1 2 3\n"), Some(1)).is_err(), "out of range");
     }
 }
 

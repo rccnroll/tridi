@@ -33,12 +33,13 @@ mod sample;
 #[cfg(test)]
 mod test_support;
 mod text;
+mod weld;
 
 // for tridi's own mesh readers; not part of the semver promise
 #[doc(hidden)]
 pub use mesh::{Obj, Stl, load_obj, load_stl};
 #[doc(hidden)]
-pub use sample::{Triangles, wanted};
+pub use weld::{Weld, Welded};
 
 // }}}
 
@@ -978,10 +979,10 @@ mod tests {
         (vec![("ply", ascii.into_bytes()), ("ply", bin), ("off", off.into_bytes())], tris)
     }
 
-    // a thumbnail's read of a mesh: about the budget of its triangles, each
-    // one of the file's with its own vertices; under the budget, the whole
+    // a thumbnail's read of a mesh past its budget: welded, what it covers
+    // still covered, each triangle facing as it did; under the budget, whole
     #[test]
-    fn a_mesh_over_its_budget_keeps_whole_triangles() {
+    fn a_mesh_over_its_budget_is_welded() {
         let side = 40;
         let (files, tris) = grid_mesh(side);
         let budget = |t| ReadOptions {
@@ -992,23 +993,20 @@ mod tests {
         for (i, (ext, file)) in files.iter().enumerate() {
             let (cloud, _) = parse_cloud_with_fields(file, ext, budget(300)).unwrap();
             let faces = cloud.faces.as_ref().unwrap();
-            assert_eq!(faces.len(), 300 * 3, "file {i}");
             let kept = cloud.points.len();
-            assert!(kept < 900 && cloud.sampled_from == Some(1600), "file {i}: {kept} points");
-            let number = |v: u32| {
-                let [x, y, _] = cloud.points[usize::try_from(v).unwrap()];
-                #[expect(
-                    clippy::as_conversions,
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "small whole numbers"
-                )]
-                let n = (y as u16) * side + x as u16;
-                n
-            };
-            for t in faces.as_chunks::<3>().0 {
-                assert!(tris.contains(&t.map(number)), "file {i}: {t:?} is no triangle of the file");
-            }
+            assert!(faces.len() <= 300 * 3 && kept <= 300, "file {i}: {kept} points");
+            assert_eq!(cloud.sampled_from, Some(1600), "file {i}");
+            let p = |v: u32| cloud.points[usize::try_from(v).unwrap()];
+            let area: f32 = faces
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|&[a, b, c]| {
+                    let (a, b, c) = (p(a), p(b), p(c));
+                    ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+                })
+                .sum();
+            assert!(area > 39.0 * 39.0 * 0.85 && area <= 39.0 * 39.0, "file {i}: covers {area}");
             // under the budget: what a whole read gives
             let whole = parse_cloud_with_fields(file, ext, ReadOptions::ALL).unwrap().0;
             assert_eq!(parse_cloud_with_fields(file, ext, budget(tris.len())).unwrap().0, whole, "file {i}");

@@ -890,22 +890,39 @@ mod tests {
     }
 
     // a thumbnail of a mesh of any size: one over the old 256 MiB budget is
-    // drawn from an even sample of its triangles, not refused
+    // drawn welded to about the budget, not refused
     #[test]
     fn a_thumbnail_reads_a_mesh_of_any_size() {
         let dir = folder("thumb-big");
         let stl = dir.join("big.stl");
-        let facets: u32 = 5_400_000;
-        let mut f = File::create(&stl).unwrap();
-        f.write_all(&[[0; 80].as_slice(), &facets.to_le_bytes()].concat()).unwrap();
-        // sparse: the facets read as zeros, a point, but triangles all the same
-        f.set_len(84 + 50 * u64::from(facets)).unwrap();
-        assert!(f.metadata().unwrap().len() > 256 << 20);
+        // a sheet of 2700 x 1000 squares, two facets each
+        let (wide, high) = (2700_u16, 1000_u16);
+        let facets = 2 * u32::from(wide) * u32::from(high);
+        let mut out = io::BufWriter::new(File::create(&stl).unwrap());
+        out.write_all(&[[0; 80].as_slice(), &facets.to_le_bytes()].concat()).unwrap();
+        let p = |x: u16, y: u16| [f32::from(x), f32::from(y), 0.0];
+        for y in 0..high {
+            for x in 0..wide {
+                for tri in [[p(x, y), p(x + 1, y), p(x + 1, y + 1)], [p(x, y), p(x + 1, y + 1), p(x, y + 1)]] {
+                    let mut rec = [0; 50];
+                    for (at, v) in tri.iter().flatten().enumerate() {
+                        rec[12 + 4 * at..16 + 4 * at].copy_from_slice(&v.to_le_bytes());
+                    }
+                    out.write_all(&rec).unwrap();
+                }
+            }
+        }
+        drop(out);
+        assert!(fs::metadata(&stl).unwrap().len() > 256 << 20);
         let purpose = Purpose::Thumbnail { size: 256 };
         let mut drawn = None;
         let r = super::load(&stl, LIGHT.mesh, purpose, &|| false, &mut |i| drawn = tris(i));
         assert!(r.is_ok(), "{r:?}");
-        assert_eq!(drawn, purpose.triangles());
+        let budget = purpose.triangles().unwrap();
+        assert!(
+            drawn.is_some_and(|n| n > budget.div_euclid(10) && n <= budget),
+            "{drawn:?} of {budget}"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

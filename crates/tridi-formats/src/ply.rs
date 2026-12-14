@@ -3,12 +3,14 @@
 
 // ========================================== Imports ========================================== {{{
 
-use std::io::{self, Read, SeekFrom};
+use std::{
+    cell::RefCell,
+    io::{self, Read},
+};
 
 use crate::{
-    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, Source, Triangles, color_byte, key, named_fields, narrow,
-    read_header,
-    sample::{Reservoir, Sample, Slot, wanted},
+    Cloud, Field, Lines, ReadError, ReadOptions, Scalar, ScalarField, Source, Weld, color_byte, key, named_fields, narrow, read_header,
+    sample::{Reservoir, Sample, Slot},
 };
 
 // }}}
@@ -16,9 +18,8 @@ use crate::{
 // ============================================ PLY ============================================ {{{
 
 /// The cloud in `r`, `len` bytes at most, read a vertex and a face at a
-/// time. A mesh sampled for a thumbnail ([`ReadOptions::triangles`]) is
-/// read twice: the faces, the vertices skipped, then the vertices the kept
-/// faces use.
+/// time, in one pass. A mesh past [`ReadOptions::triangles`] is welded
+/// (`weld.rs`), without its scalar fields.
 #[expect(
     clippy::too_many_lines,
     reason = "one reader, top to bottom: header, layout, then the passes, which share the closures over the kept columns"
@@ -57,7 +58,6 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
         (Some(r), Some(g), Some(b)) => Some([r, g, b]),
         _ => None,
     };
-    let scalar_fields = if opts.fields { scalar_columns(&fields) } else { vec![] };
     // faces: an optional `element face M` right after vertex, with an index
     // list among its properties
     let fel = el + 1 + props.len();
@@ -69,6 +69,11 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
     // a cloud's budget is of points, a mesh's of triangles
     let budget = opts.points.filter(|_| list.is_none());
     let sampled_mesh = list.is_some() && opts.triangles.is_some();
+    let scalar_fields = if opts.fields && !sampled_mesh {
+        scalar_columns(&fields)
+    } else {
+        vec![]
+    };
     let sample = Sample::new(n, budget);
     let reservoir = Reservoir::new(budget);
     // uchar colors are 0..255, float ones 0..1
@@ -84,22 +89,27 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
     // float per row actually read. A row needs every property (ascii line or
     // binary bytes), so the fields grow with the file, not with the header
     let mut scalars: Vec<Vec<f32>> = scalar_fields.iter().map(|_| Vec::new()).collect();
+    let weld = RefCell::new(Weld::new(triangles));
     let mut push = |slot: Slot, v: &dyn Fn(&Field) -> f64| {
-        slot.put(&mut points, [narrow(v(fx)), narrow(v(fy)), narrow(v(fz))]);
-        if let (Some([r, g, b]), Some(cols)) = (rgb, &mut colors) {
-            slot.put(cols, [unit(r, v(r)), unit(g, v(g)), unit(b, v(b))]);
+        let p = [narrow(v(fx)), narrow(v(fy)), narrow(v(fz))];
+        let color = rgb.map(|[r, g, b]| [unit(r, v(r)), unit(g, v(g)), unit(b, v(b))]);
+        if sampled_mesh {
+            weld.borrow_mut().vertex(p, color.unwrap_or_default());
+            return;
+        }
+        slot.put(&mut points, p);
+        if let (Some(color), Some(cols)) = (color, &mut colors) {
+            slot.put(cols, color);
         }
         for (f, vals) in scalar_fields.iter().zip(&mut scalars) {
             slot.put(vals, narrow(v(f)));
         }
     };
-    let mut tris = Triangles::new(triangles);
     let mut add_face = |idx: &[u32]| -> Result<(), ReadError> {
         if idx.iter().any(|&i| usize::try_from(i).map_or(true, |i| i >= n)) {
             return Err("PLY face index out of range".into());
         }
-        tris.polygon(idx, ());
-        Ok(())
+        Ok(weld.borrow_mut().polygon(idx, ())?)
     };
     let body = Body {
         ascii,
@@ -109,12 +119,11 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
         stride,
         header_lines,
     };
-    let start = r.stream_position()?;
-    // pass 1: a cloud's points (or its sample), a whole mesh's vertices, and
-    // the faces; a sampled mesh's vertices wait until its faces are chosen
+    // a cloud's points (or its sample), a whole mesh's vertices, or every
+    // vertex welded; then the faces
     let mut keep = |i: usize, kept: usize| {
         if sampled_mesh {
-            None
+            Some(Slot::Push)
         } else if ascii {
             reservoir.slot(i, kept)
         } else {
@@ -125,15 +134,14 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
     let faces = list.as_ref().map(|list| (list, add));
     let rows = body.read(r, &mut keep, &mut push, faces)?;
     let mut sampled_from = if ascii { reservoir.of(rows) } else { sample.of() };
-    // pass 2: the vertices the kept faces use, every one if none was left out
-    let needed = tris.needed();
+    let mesh = weld.into_inner().finish();
+    let faces = list.map(|_| mesh.faces.into_flattened());
     if sampled_mesh {
-        r.seek(SeekFrom::Start(start))?;
-        let mut wants = wanted(needed.as_deref());
-        body.read(r, &mut |i, _| wants(i).then_some(Slot::Push), &mut push, None)?;
-        sampled_from = needed.as_ref().map(|_| n);
+        points = mesh.positions;
+        colors = colors.map(|_| mesh.attrs);
+        // a cloud's count is of points: the file's vertices
+        sampled_from = mesh.sampled_from.map(|_| n);
     }
-    let faces = list.map(|_| tris.into_faces(needed.as_deref()));
     let cloud = Cloud {
         points,
         colors,

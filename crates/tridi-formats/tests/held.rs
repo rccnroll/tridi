@@ -108,14 +108,17 @@ mod tests {
         let xyz = "1 2 3\n".repeat(n).into_bytes();
         let off_cloud = format!("OFF\n{n} 0 0\n{}", "1 2 3\n".repeat(n)).into_bytes();
         let (mesh_ply, mesh_off) = grid(700);
-        for (name, file) in [
-            ("binary.pcd", binary),
-            ("compressed.pcd", compressed),
-            ("binary.ply", ply),
-            ("text.xyz", xyz),
-            ("cloud.off", off_cloud),
-            ("mesh.ply", mesh_ply),
-            ("mesh.off", mesh_off),
+        // a welded mesh holds 4 bytes per vertex besides the budget's: where
+        // each went, for the faces that name it (`weld.rs`)
+        let per_vertex = 4 * 700 * 700;
+        for (name, file, also) in [
+            ("binary.pcd", binary, 0),
+            ("compressed.pcd", compressed, 0),
+            ("binary.ply", ply, 0),
+            ("text.xyz", xyz, 0),
+            ("cloud.off", off_cloud, 0),
+            ("mesh.ply", mesh_ply, per_vertex),
+            ("mesh.off", mesh_off, per_vertex),
         ] {
             let path = dir.join(name);
             fs::write(&path, file).unwrap();
@@ -125,7 +128,7 @@ mod tests {
                 let triangles = c.faces.map_or(0, |f| f.as_chunks::<3>().0.len());
                 assert!(triangles < 1200, "{name}: {triangles} triangles");
             });
-            assert!(held < 1 << 20, "{name}: {held} bytes held at once");
+            assert!(held < (1 << 20) + also, "{name}: {held} bytes held at once");
         }
         // 256 MiB with no newline, read a line at a time: an error that names
         // the line, holding a line's cap, not the file

@@ -1,12 +1,11 @@
-//! A thumbnail's glTF or OBJ too big to read whole: about a budget of its
-//! triangles, read as a stream in two passes, in memory set by that budget,
-//! not by the file.
+//! A thumbnail's glTF or OBJ too big to read whole: read as a stream in one
+//! pass, welded past a budget of triangles (`tridi_formats::Weld`), in
+//! memory set by that budget (and 4 bytes per vertex), not by the file.
 //!
 //! three-d-asset reads a model whole, and holds it several times over (the
 //! bytes, its vertex vectors, an OBJ's f64 vertices). Past what a thumbnail
-//! may read whole (`Purpose::model_bytes`), the model is read here instead:
-//! pass 1 offers every triangle to an even sample (`Triangles`), pass 2
-//! reads only the vertices the kept ones use. Its colors are kept (vertex
+//! may read whole (`Purpose::model_bytes`), the model is read here instead,
+//! each primitive's vertices then its triangles. Its colors are kept (vertex
 //! colors, glTF's base color, an OBJ material's diffuse), not its textures:
 //! at a thumbnail's size the mesh reads by its shape and shading.
 //!
@@ -33,7 +32,7 @@ use std::{
 };
 use three_d::{Mat4, Srgba, Vec3, Vec4};
 use three_d_asset::{Indices, Positions, TriMesh};
-use tridi_formats::{FormatError, Triangles, load_obj, open_file, wanted};
+use tridi_formats::{FormatError, Weld, load_obj, open_file};
 use wavefront_obj::mtl;
 
 use crate::{Folder, LoadResult, model::model};
@@ -202,28 +201,24 @@ fn gltf(path: &Path, triangles: usize) -> Result<TriMesh, Error> {
         });
     }
     let placed = placed(&doc)?;
-    // pass 1: the triangles, each vertex numbered among all of the model's
-    let mut tris = Triangles::new(Some(triangles));
+    // each primitive's vertices, placed and colored, then its triangles, each
+    // vertex numbered among all of the model's
+    let mut weld = Weld::new(Some(triangles));
     for p in &placed {
-        offer(&buffers, p, &mut tris)?;
+        vertices(&buffers, p, &mut weld)?;
+        offer(&buffers, p, &mut weld)?;
     }
-    if tris.is_empty() {
+    let mesh = weld.finish();
+    if mesh.faces.is_empty() {
         return Err("no triangle".into());
     }
-    // pass 2: the vertices the kept triangles use, each placed and colored
-    let needed = tris.needed();
-    let mut wants = wanted(needed.as_deref());
-    let (mut positions, mut colors) = (vec![], vec![]);
     let colored = placed.iter().any(|p| {
         color(p.prim.material().pbr_metallic_roughness().base_color_factor()).is_some() || p.prim.get(&Semantic::Colors(0)).is_some()
     });
-    for p in &placed {
-        vertices(&buffers, p, &mut wants, &mut positions, colored.then_some(&mut colors))?;
-    }
     Ok(TriMesh {
-        positions: Positions::F32(positions),
-        indices: Indices::U32(tris.into_faces(needed.as_deref())),
-        colors: colored.then_some(colors),
+        positions: Positions::F32(mesh.positions.into_iter().map(Vec3::from).collect()),
+        indices: Indices::U32(mesh.faces.into_flattened()),
+        colors: colored.then(|| mesh.attrs.into_iter().map(Srgba::from).collect()),
         ..Default::default()
     })
 }
@@ -289,9 +284,9 @@ fn placed(doc: &Gltf) -> Result<Vec<Placed<'_>>, Error> {
     Ok(out)
 }
 
-/// Offers `p`'s triangles to `tris`: its indices three at a time, or its
+/// Offers `p`'s triangles to `weld`: its indices three at a time, or its
 /// vertices in threes.
-fn offer(buffers: &[Bytes], p: &Placed, tris: &mut Triangles) -> Result<(), Error> {
+fn offer(buffers: &[Bytes], p: &Placed, weld: &mut Weld<[f32; 4]>) -> Result<(), Error> {
     let mut t = [0; 3];
     let mut k = 0;
     let mut add = |i: u32| -> Result<(), Error> {
@@ -303,7 +298,7 @@ fn offer(buffers: &[Bytes], p: &Placed, tris: &mut Triangles) -> Result<(), Erro
         }
         k += 1;
         if k == 3 {
-            tris.triangle(t, ());
+            weld.triangle(t, ())?;
             k = 0;
         }
         Ok(())
@@ -325,42 +320,30 @@ fn offer(buffers: &[Bytes], p: &Placed, tris: &mut Triangles) -> Result<(), Erro
     Ok(())
 }
 
-/// The vertices of `p` that `wants` (asked in the model's numbering), placed
-/// by its matrix, and their colors when the model has some.
-fn vertices(
-    buffers: &[Bytes],
-    placed: &Placed,
-    wants: &mut dyn FnMut(usize) -> bool,
-    positions: &mut Vec<Vec3>,
-    colors: Option<&mut Vec<Srgba>>,
-) -> Result<(), Error> {
+/// Offers the vertices of `placed` to `weld`, placed by its matrix, each in
+/// its base color times its vertex color.
+fn vertices(buffers: &[Bytes], placed: &Placed, weld: &mut Weld<[f32; 4]>) -> Result<(), Error> {
     let pos = placed.prim.get(&Semantic::Positions).ok_or("no positions")?;
     let mut pos_el = Elements::of(buffers, &pos)?;
     let col = placed.prim.get(&Semantic::Colors(0));
     let mut col_el = col.as_ref().map(|acc| Elements::of(buffers, acc)).transpose()?;
     let factor = placed.prim.material().pbr_metallic_roughness().base_color_factor();
-    let mut colors = colors;
-    for i in 0..placed.vertices {
+    for _ in 0..placed.vertices {
         let xyz = values(&pos, pos_el.next()?.ok_or("truncated positions")?);
         let rgba = match (&mut col_el, &col) {
             (Some(el), Some(acc)) => Some(values(acc, el.next()?.ok_or("truncated colors")?)),
             _ => None,
         };
-        if !wants(usize::try_from(placed.base + i).unwrap_or(usize::MAX)) {
-            continue;
-        }
         let [x, y, z, ..] = xyz[..] else {
             return Err("positions that aren't three numbers".into());
         };
-        positions.push((placed.matrix * Vec4::new(x, y, z, 1.0)).truncate());
-        if let Some(colors) = colors.as_deref_mut() {
-            // the base color times the vertex color (alpha 1 if it has none)
-            let mut px = factor;
-            for (v, own) in px.iter_mut().zip(rgba.into_iter().flatten()) {
-                *v *= own;
-            }
-            colors.push(Srgba::from(px));
+        let p = (placed.matrix * Vec4::new(x, y, z, 1.0)).truncate();
+        // the base color times the vertex color (alpha 1 if it has none)
+        let mut px = factor;
+        for (v, own) in px.iter_mut().zip(rgba.into_iter().flatten()) {
+            *v *= own;
         }
+        weld.vertex(p.into(), px);
     }
     Ok(())
 }
@@ -684,31 +667,56 @@ mod tests {
     /// Each triangle of `m` as its three corners, placed, rounded to 1/1000,
     /// sorted: what two reads of one model must agree on.
     fn corners(m: &CpuModel) -> Vec<[[i64; 3]; 3]> {
-        let mut out = vec![];
-        for g in &m.geometries {
-            let Geometry::Triangles(t) = &g.geometry else { continue };
-            let pos = t.positions.to_f32();
-            let at = |i: u32| {
-                let p = (g.transformation * pos[usize::try_from(i).unwrap()].extend(1.0)).truncate();
-                #[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "rounded")]
-                let r = [p.x, p.y, p.z].map(|v| (v * 1000.0).round() as i64);
-                r
-            };
-            t.for_each_triangle(|a, b, c| {
-                let mut tri = [a, b, c].map(|i| at(u32::try_from(i).unwrap()));
+        #[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "rounded")]
+        let round = |p: [f32; 3]| p.map(|v| (v * 1000.0).round() as i64);
+        let mut out: Vec<[[i64; 3]; 3]> = placed(m)
+            .into_iter()
+            .map(|t| {
+                let mut tri = t.map(round);
                 tri.sort_unstable();
-                out.push(tri);
-            });
-        }
+                tri
+            })
+            .collect();
         out.sort_unstable();
         out
     }
 
-    /// A strip of `n` triangles along x, as positions and u16 indices.
+    /// Each triangle of `m` as its three corners, placed, in its order.
+    fn placed(m: &CpuModel) -> Vec<[[f32; 3]; 3]> {
+        let mut out = vec![];
+        for g in &m.geometries {
+            let Geometry::Triangles(t) = &g.geometry else { continue };
+            let pos = t.positions.to_f32();
+            let at = |i: usize| {
+                let p = (g.transformation * pos[i].extend(1.0)).truncate();
+                [p.x, p.y, p.z]
+            };
+            t.for_each_triangle(|a, b, c| out.push([at(a), at(b), at(c)]));
+        }
+        out
+    }
+
+    /// The vector area of `m`'s triangles: the sum of their cross products,
+    /// halved. Its length is the area of a flat model, its direction where
+    /// the model faces.
+    fn facing(m: &CpuModel) -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        for [a, b, c] in placed(m) {
+            let (u, v) = ([0, 1, 2].map(|k| f64::from(b[k] - a[k])), [0, 1, 2].map(|k| f64::from(c[k] - a[k])));
+            let cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            for (s, x) in sum.iter_mut().zip(cross) {
+                *s += x / 2.0;
+            }
+        }
+        sum
+    }
+
+    /// A strip of `n` triangles along x, 50 high, as positions and u16
+    /// indices.
     fn strip(n: u16) -> (Vec<u8>, Vec<u8>) {
         let mut pos = vec![];
         for x in 0..=n {
-            for y in [0_u16, 1] {
+            for y in [0_u16, 50] {
                 pos.extend([f32::from(x), f32::from(y), 0.0].iter().flat_map(|v| v.to_le_bytes()));
             }
         }
@@ -729,7 +737,7 @@ mod tests {
         format!(
             r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{len}{uri}}}],
             "bufferViews":[{{"buffer":0,"byteOffset":4,"byteLength":{pos_len}}},{{"buffer":0,"byteOffset":{},"byteLength":{}}}],
-            "accessors":[{{"bufferView":0,"componentType":5126,"count":{},"type":"VEC3","min":[0,0,0],"max":[{n},1,0]}},
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":{},"type":"VEC3","min":[0,0,0],"max":[{n},50,0]}},
             {{"bufferView":1,"componentType":5123,"count":{},"type":"SCALAR"}}],
             "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
             "nodes":[{{"mesh":0,"rotation":[0.7071068,0,0,0.7071068]}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
@@ -781,10 +789,11 @@ mod tests {
         s
     }
 
-    // a sampled read of each kind of model gives what the whole read gives
-    // when the budget keeps all, and whole triangles of it when it doesn't
+    // a streamed read of each kind of model gives what the whole read gives
+    // when the budget keeps all, and welded triangles of its own vertices,
+    // facing as they did, when it doesn't
     #[test]
-    fn a_sample_is_the_model_or_whole_triangles_of_it() {
+    fn a_streamed_model_is_the_model_or_welded() {
         let dir = folder("sampled");
         let n = 500;
         let (pos, idx) = strip(n);
@@ -796,7 +805,7 @@ mod tests {
         fs::write(dir.join("o3d.glb"), glb(&json(n, Some(&uri), blob.len()), None)).unwrap();
         let mut obj = "mtllib m.mtl\nusemtl red\n".to_owned();
         for x in 0..=n {
-            writeln!(obj, "v {x} 0 0\nv {x} 1 0").unwrap();
+            writeln!(obj, "v {x} 0 0\nv {x} 50 0").unwrap();
         }
         for x in 1..=u32::from(n) {
             writeln!(obj, "f {} {} {}", 2 * x - 1, 2 * x + 1, 2 * x + 2).unwrap();
@@ -810,15 +819,27 @@ mod tests {
             assert_eq!(corners(&all), corners(&whole(&path)), "{file}");
             let sample = load(&path, ext, 50).unwrap();
             let kept = corners(&sample);
-            assert_eq!(kept.len(), 50, "{file}");
-            let every = corners(&all);
-            assert!(kept.iter().all(|t| every.contains(t)), "{file}: a triangle that isn't the model's");
+            assert!(!kept.is_empty() && kept.len() <= 50, "{file}: {} triangles", kept.len());
+            let every: Vec<[i64; 3]> = corners(&all).into_iter().flatten().collect();
+            assert!(
+                kept.iter().flatten().all(|p| every.contains(p)),
+                "{file}: a corner that isn't the model's"
+            );
+            // the strip lies in x-z, facing -y: so does what is drawn of it
+            let (welded, model) = (facing(&sample), facing(&all));
+            let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+            let ratio = dot(welded, model) / dot(model, model);
+            assert!(ratio > 0.5 && ratio < 1.5, "{file}: {ratio} of the model's area, facing its way");
             if file == "m.obj" {
-                let colors = match &sample.geometries[0].geometry {
-                    Geometry::Triangles(t) => t.colors.clone(),
+                // each corner drawn in the material's color
+                let mut red = true;
+                for t in sample.geometries.iter().filter_map(|g| match &g.geometry {
+                    Geometry::Triangles(t) => Some(t),
                     Geometry::Points(_) => None,
-                };
-                let red = colors.as_ref().is_some_and(|c| c.iter().all(|c| *c == Srgba::new(255, 0, 0, 255)));
+                }) {
+                    let colors = t.colors.clone().unwrap_or_default();
+                    t.for_each_triangle(|a, b, c| red &= [a, b, c].iter().all(|&i| colors.get(i) == Some(&Srgba::new(255, 0, 0, 255))));
+                }
                 assert!(red, "{file}: the material's color");
             }
         }
