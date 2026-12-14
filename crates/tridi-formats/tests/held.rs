@@ -108,7 +108,7 @@ mod tests {
         ply.resize(ply.len() + n * 12, 1);
         let xyz = "1 2 3\n".repeat(n).into_bytes();
         let off_cloud = format!("OFF\n{n} 0 0\n{}", "1 2 3\n".repeat(n)).into_bytes();
-        let (mesh_ply, mesh_off) = grid(700);
+        let (mesh_ply, faces_first, mesh_off) = grid(700);
         // a welded mesh holds 4 bytes per vertex besides the budget's: where
         // each went, for the faces that name it (`weld.rs`)
         let per_vertex = 4 * 700 * 700;
@@ -119,6 +119,7 @@ mod tests {
             ("text.xyz", xyz, 0),
             ("cloud.off", off_cloud, 0),
             ("mesh.ply", mesh_ply, per_vertex),
+            ("faces_first.ply", faces_first, per_vertex),
             ("mesh.off", mesh_off, per_vertex),
         ] {
             let path = dir.join(name);
@@ -181,31 +182,31 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A `k` x `k` grid of vertices, two triangles a cell, as a binary PLY
-    /// and an ascii OFF.
+    /// A `k` x `k` grid of vertices, two triangles a cell, as a binary PLY,
+    /// the same with its faces before its vertices, and an ascii OFF.
     #[expect(clippy::integer_division, reason = "a vertex's row in the grid")]
-    fn grid(k: u32) -> (Vec<u8>, Vec<u8>) {
+    fn grid(k: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let tris: Vec<[u32; 3]> = (0..k - 1)
             .flat_map(|y| (0..k - 1).map(move |x| y * k + x))
             .flat_map(|i| [[i, i + 1, i + k + 1], [i, i + k + 1, i + k]])
             .collect();
         let vertices = || (0..k * k).map(|i| [i % k, i / k, 0].map(|c| f32::from(u16::try_from(c).unwrap())));
-        let mut ply = format!(
-            "ply\nformat binary_little_endian 1.0\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nelement face {}\nproperty list uchar int vertex_indices\nend_header\n",
-            k * k,
-            tris.len()
-        )
-        .into_bytes();
+        let vertex_head = format!("element vertex {}\nproperty float x\nproperty float y\nproperty float z\n", k * k);
+        let face_head = format!("element face {}\nproperty list uchar int vertex_indices\n", tris.len());
+        let head = |a: &str, b: &str| format!("ply\nformat binary_little_endian 1.0\n{a}{b}end_header\n").into_bytes();
+        let (mut vertex_rows, mut face_rows) = (vec![], vec![]);
         let mut off = format!("OFF\n{} {} 0\n", k * k, tris.len());
         for v in vertices() {
-            ply.extend(v.iter().flat_map(|c| c.to_le_bytes()));
+            vertex_rows.extend(v.iter().flat_map(|c| c.to_le_bytes()));
             writeln!(off, "{} {} {}", v[0], v[1], v[2]).unwrap();
         }
         for t in &tris {
-            ply.push(3);
-            ply.extend(t.iter().flat_map(|i| i.to_le_bytes()));
+            face_rows.push(3);
+            face_rows.extend(t.iter().flat_map(|i| i.to_le_bytes()));
             writeln!(off, "3 {} {} {}", t[0], t[1], t[2]).unwrap();
         }
-        (ply, off.into_bytes())
+        let ply = [head(&vertex_head, &face_head), vertex_rows.clone(), face_rows.clone()].concat();
+        let faces_first = [head(&face_head, &vertex_head), face_rows, vertex_rows].concat();
+        (ply, faces_first, off.into_bytes())
     }
 }

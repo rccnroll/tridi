@@ -1,11 +1,13 @@
 //! PLY: ascii and binary, vertices with optional colors, and an optional
-//! face element (polygons fan-triangulated).
+//! face element (polygons fan-triangulated). The elements may come in any
+//! order: faces before their vertices are read on a second pass over the
+//! file, once the vertices are known; any other element is skipped.
 
 // ========================================== Imports ========================================== {{{
 
 use std::{
     cell::RefCell,
-    io::{self, Read},
+    io::{self, Read, SeekFrom},
 };
 
 use crate::{
@@ -36,16 +38,10 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
         "binary_big_endian" => (false, true),
         f => return Err(format!("unsupported PLY format {f}").into()),
     };
-    // only the vertex element is read, so it has to come first
-    let el = head.iter().position(|l| key(l) == "element").ok_or("PLY without elements")?;
-    let vertex = head.get(el).map_or(&[][..], Vec::as_slice);
-    if word(vertex, 1) != "vertex" {
-        return Err("PLY whose first element isn't vertex".into());
-    }
-    let n: usize = word(vertex, 2).parse().map_err(|_err| "bad vertex count")?;
-    let after = head.get(el + 1..).unwrap_or_default();
-    let props: Vec<&Vec<String>> = after.iter().take_while(|l| key(l) == "property").collect();
-    let (fields, stride, col) = vertex_fields(&props)?;
+    let elements = elements(&head);
+    let vertex = elements.iter().find(|e| e.name == "vertex").ok_or("PLY without a vertex element")?;
+    let n: usize = vertex.count.parse().map_err(|_err| "bad vertex count")?;
+    let (fields, stride, col) = vertex_fields(&vertex.props)?;
     let field = |names: &[&str]| fields.iter().find(|f| names.contains(&f.name.as_str()));
     let (Some(fx), Some(fy), Some(fz)) = (field(&["x"]), field(&["y"]), field(&["z"])) else {
         return Err("PLY without x y z".into());
@@ -58,14 +54,13 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
         (Some(r), Some(g), Some(b)) => Some([r, g, b]),
         _ => None,
     };
-    // faces: an optional `element face M` right after vertex, with an index
-    // list among its properties
-    let fel = el + 1 + props.len();
-    let m: usize = match head.get(fel) {
-        Some(l) if key(l) == "element" && word(l, 1) == "face" => word(l, 2).parse().map_err(|_err| "bad face count")?,
-        _ => 0,
+    // faces: an optional `element face M`, with an index list among its
+    // properties
+    let list = match elements.iter().find(|e| e.name == "face") {
+        Some(e) => face_list(&e.props, e.count.parse().map_err(|_err| "bad face count")?)?,
+        None => None,
     };
-    let list = face_list(&head, fel, m)?;
+    let parts = parts(&elements, list.is_some())?;
     let sampled_mesh = list.is_some() && opts.triangles.is_some();
     let scalar_fields = if opts.fields && !sampled_mesh {
         scalar_columns(&fields)
@@ -118,6 +113,7 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
         col,
         stride,
         header_lines,
+        parts,
     };
     // a cloud's points (or its sample), a whole mesh's vertices, or every
     // vertex welded; then the faces
@@ -155,6 +151,65 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
 // }}}
 
 // ========================================== Helpers ========================================== {{{
+
+/// An element of the header: its name, its count as written, and its
+/// property lines.
+struct Element<'h> {
+    name: &'h str,
+    count: &'h str,
+    props: Vec<&'h Vec<String>>,
+}
+
+/// The header's elements, in order.
+fn elements(head: &[Vec<String>]) -> Vec<Element<'_>> {
+    head.iter()
+        .enumerate()
+        .filter(|(_, l)| key(l) == "element")
+        .map(|(i, l)| Element {
+            name: word(l, 1),
+            count: word(l, 2),
+            props: head
+                .get(i + 1..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|l| key(l) == "property")
+                .collect(),
+        })
+        .collect()
+}
+
+/// What the body holds, in the header's order, up to what is read: the
+/// vertices, the faces (`faces`: the file has some to read), or rows to
+/// skip. The elements after those read aren't looked at.
+fn parts(elements: &[Element], faces: bool) -> Result<Vec<Part>, String> {
+    let mut parts = Vec::with_capacity(elements.len());
+    for e in elements {
+        if parts.contains(&Part::Vertices) && (!faces || parts.contains(&Part::Faces)) {
+            break;
+        }
+        parts.push(match e.name {
+            "vertex" if !parts.contains(&Part::Vertices) => Part::Vertices,
+            "face" if faces && !parts.contains(&Part::Faces) => Part::Faces,
+            _ => Part::Skip {
+                rows: e.count.parse().map_err(|_err| format!("bad {} count", e.name))?,
+                props: e.props.iter().map(|l| prop(l)).collect::<Result<_, _>>()?,
+            },
+        });
+    }
+    Ok(parts)
+}
+
+/// A part of the body.
+#[derive(PartialEq)]
+enum Part {
+    Vertices,
+    Faces,
+    /// an element tridi doesn't read: `rows` of `props`
+    Skip {
+        rows: usize,
+        props: Vec<Prop>,
+    },
+}
 
 /// The vertex element's properties as fields, with the bytes per vertex
 /// (binary) and the columns per line (ascii).
@@ -207,37 +262,35 @@ fn scalar_columns(fields: &[Field]) -> Vec<&Field> {
 struct FaceList {
     /// how many faces
     m: usize,
-    props: Vec<FaceProp>,
+    props: Vec<Prop>,
     index: usize,
 }
 
-/// A property of the face element.
-enum FaceProp {
+/// A property of an element.
+#[derive(PartialEq)]
+enum Prop {
     Value(Scalar),
     /// a list: the type of its count, the type of its items
     List(Scalar, Scalar),
 }
 
-/// The face element's layout: None without faces. The index list is the
-/// one named `vertex_indices` (or `vertex_index`), else the first list.
-fn face_list(head: &[Vec<String>], fel: usize, m: usize) -> Result<Option<FaceList>, String> {
+/// The property a header line declares.
+fn prop(l: &[String]) -> Result<Prop, String> {
+    Ok(if word(l, 1) == "list" {
+        Prop::List(ply_type(word(l, 2))?, ply_type(word(l, 3))?)
+    } else {
+        Prop::Value(ply_type(word(l, 1))?)
+    })
+}
+
+/// The face element's layout, from its property lines: None without
+/// faces. The index list is the one named `vertex_indices` (or
+/// `vertex_index`), else the first list.
+fn face_list(lines: &[&Vec<String>], m: usize) -> Result<Option<FaceList>, String> {
     if m == 0 {
         return Ok(None);
     }
-    let lines: Vec<&Vec<String>> = head
-        .get(fel + 1..)
-        .unwrap_or_default()
-        .iter()
-        .take_while(|l| key(l) == "property")
-        .collect();
-    let mut props = Vec::with_capacity(lines.len());
-    for l in &lines {
-        props.push(if word(l, 1) == "list" {
-            FaceProp::List(ply_type(word(l, 2))?, ply_type(word(l, 3))?)
-        } else {
-            FaceProp::Value(ply_type(word(l, 1))?)
-        });
-    }
+    let props = lines.iter().map(|l| prop(l)).collect::<Result<_, _>>()?;
     let is_list = |l: &&&Vec<String>| word(l, 1) == "list";
     let named = |l: &&&Vec<String>| is_list(l) && matches!(word(l, 4), "vertex_indices" | "vertex_index");
     let Some(index) = lines
@@ -262,7 +315,8 @@ type Keep<'a> = dyn FnMut(usize, usize) -> Option<Slot> + 'a;
 type AddFace<'a> = dyn FnMut(&[u32]) -> Result<(), ReadError> + 'a;
 
 /// How the body after the header is laid out: ascii or binary (`big`
-/// endian), `n` vertices of `col` words or `stride` bytes.
+/// endian), `n` vertices of `col` words or `stride` bytes, and its `parts`
+/// in order.
 struct Body {
     ascii: bool,
     big: bool,
@@ -270,33 +324,102 @@ struct Body {
     col: usize,
     stride: usize,
     header_lines: usize,
+    parts: Vec<Part>,
 }
 
 impl Body {
     /// Reads the vertices of `r`, from the body's start, those `keep` keeps
-    /// given to `push`, then the faces if `faces` is given; how many vertex
-    /// rows there were.
+    /// given to `push`, and the faces if `faces` is given, skipping the
+    /// rest; how many vertex rows there were. Faces before the vertices are
+    /// skipped, and read again once the vertices are: their place in the
+    /// file is all that is kept of them meanwhile.
     fn read(
         &self,
         r: &mut dyn Source,
         keep: &mut Keep,
         push: &mut Push,
-        faces: Option<(&FaceList, &mut AddFace)>,
+        mut faces: Option<(&FaceList, &mut AddFace)>,
     ) -> Result<usize, ReadError> {
-        if self.ascii {
-            let mut lines = Lines::new(r, self.header_lines);
-            let rows = ascii_vertices(&mut lines, self.n, self.col, keep, push)?;
-            if let Some((list, add_face)) = faces {
-                ascii_faces(&mut lines, list, add_face)?;
+        // where the next part starts, as a line number (ascii)
+        let mut line = self.header_lines;
+        let mut rows = None;
+        // the faces' place, byte and line, when they came first
+        let mut later = None;
+        for part in &self.parts {
+            match part {
+                Part::Vertices => rows = Some(self.vertices(r, &mut line, keep, push)?),
+                Part::Faces => match (&mut faces, rows) {
+                    (Some((list, add_face)), Some(_)) => self.faces(r, &mut line, list, *add_face)?,
+                    (Some((list, _)), None) => {
+                        later = Some((r.stream_position()?, line));
+                        self.faces(r, &mut line, list, &mut |_| Ok(()))?;
+                    }
+                    (None, _) => {}
+                },
+                Part::Skip { rows: m, props } => self.skip(r, &mut line, *m, props)?,
             }
+            // nothing after the vertices and the faces is read
+            if rows.is_some() && (faces.is_none() || later.is_some() || matches!(part, Part::Faces)) {
+                break;
+            }
+        }
+        if let (Some((at, at_line)), Some((list, add_face))) = (later, faces) {
+            r.seek(SeekFrom::Start(at))?;
+            line = at_line;
+            self.faces(r, &mut line, list, add_face)?;
+        }
+        rows.ok_or_else(|| "PLY without a vertex element".into())
+    }
+
+    /// The vertices, from where `r` is, `line` lines into the file; how
+    /// many rows there were.
+    fn vertices(&self, r: &mut dyn Source, line: &mut usize, keep: &mut Keep, push: &mut Push) -> Result<usize, ReadError> {
+        if self.ascii {
+            let mut lines = Lines::new(r, *line);
+            let rows = ascii_vertices(&mut lines, self.n, self.col, keep, push)?;
+            *line = lines.line();
             Ok(rows)
         } else {
             binary_vertices(r, self.n, self.stride, self.big, keep, push)?;
-            if let Some((list, add_face)) = faces {
-                binary_faces(r, list, self.big, add_face)?;
-            }
             Ok(self.n)
         }
+    }
+
+    /// The faces of `list`, from where `r` is, each given to `add_face`.
+    fn faces(&self, r: &mut dyn Source, line: &mut usize, list: &FaceList, add_face: &mut AddFace) -> Result<(), ReadError> {
+        if self.ascii {
+            let mut lines = Lines::new(r, *line);
+            ascii_faces(&mut lines, list, add_face)?;
+            *line = lines.line();
+            Ok(())
+        } else {
+            binary_faces(r, list, self.big, add_face)
+        }
+    }
+
+    /// Skips `rows` rows of `props`, from where `r` is: a line each (ascii),
+    /// or each property's bytes (binary).
+    fn skip(&self, r: &mut dyn Source, line: &mut usize, rows: usize, props: &[Prop]) -> Result<(), ReadError> {
+        if self.ascii {
+            let mut lines = Lines::new(r, *line);
+            for _ in 0..rows {
+                if lines.next_line()?.is_none() {
+                    break;
+                }
+            }
+            *line = lines.line();
+            return Ok(());
+        }
+        // a row of no property is no byte: nothing to read, however many
+        if props.is_empty() {
+            return Ok(());
+        }
+        for _ in 0..rows {
+            for prop in props {
+                skip_prop(r, prop, self.big)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -357,8 +480,8 @@ fn ascii_faces(lines: &mut Lines, list: &FaceList, add_face: &mut AddFace) -> Re
         for prop in list.props.get(..list.index).unwrap_or_default() {
             // a value is one word; a list, its count and as many words
             let words_of = match prop {
-                FaceProp::Value(_) => 1,
-                FaceProp::List(..) => next()?.parse().map_err(|_err| "bad PLY face line")?,
+                Prop::Value(_) => 1,
+                Prop::List(..) => next()?.parse().map_err(|_err| "bad PLY face line")?,
             };
             for _ in 0..words_of {
                 next()?;
@@ -388,22 +511,34 @@ fn binary_faces(r: &mut dyn Read, list: &FaceList, big: bool, add_face: &mut Add
         idx.clear();
         for (i, prop) in list.props.iter().enumerate() {
             match *prop {
-                FaceProp::Value(kind) => skip(r, u64::try_from(kind.size()).unwrap_or(u64::MAX))?,
-                FaceProp::List(count, item) if i == list.index => {
+                Prop::List(count, item) if i == list.index => {
                     for _ in 0..take(r, count)? {
                         idx.push(u32::try_from(take(r, item)?).map_err(|_err| "PLY face index out of range")?);
                     }
                 }
-                FaceProp::List(count, item) => {
-                    let size = u64::try_from(item.size()).unwrap_or(u64::MAX);
-                    let bytes = take(r, count)?.checked_mul(size).ok_or("truncated file")?;
-                    skip(r, bytes)?;
-                }
+                Prop::Value(_) | Prop::List(..) => skip_prop(r, prop, big)?,
             }
         }
         add_face(&idx)?;
     }
     Ok(())
+}
+
+/// Skips one binary property of `r`: a value's bytes, or a list's count
+/// and as many items.
+fn skip_prop(r: &mut dyn Read, prop: &Prop, big: bool) -> Result<(), ReadError> {
+    let bytes = match *prop {
+        Prop::Value(kind) => u64::try_from(kind.size()).unwrap_or(u64::MAX),
+        Prop::List(count, item) => {
+            let mut b = [0; 8];
+            let b = b.get_mut(..count.size()).unwrap_or_default();
+            r.read_exact(b)?;
+            let k = count.read_int(b, big).ok_or("bad PLY list count")?;
+            k.checked_mul(u64::try_from(item.size()).unwrap_or(u64::MAX))
+                .ok_or("truncated file")?
+        }
+    };
+    skip(r, bytes)
 }
 
 /// Skips `n` bytes of `r`; "truncated file" if it has fewer.
@@ -430,7 +565,7 @@ fn ply_type(t: &str) -> Result<Scalar, String> {
 #[cfg(test)]
 mod tests {
     use crate::{
-        load_cloud,
+        ReadOptions, load_cloud, parse_cloud_with_fields,
         test_support::{close, tmp},
     };
 
@@ -471,6 +606,88 @@ mod tests {
         let ascii = head.replace("{f}", "ascii") + "0 0 0\n1 0 0\n1 1 0\n0 1 0\n7 3 0 1 2 255 0 0\n7 3 0 2 3 255 0 0\n";
         let c = load_cloud(&tmp("face_rgb_ascii.ply", ascii.as_bytes())).unwrap();
         assert_eq!(c.faces, Some(vec![0, 1, 2, 0, 2, 3]), "ascii");
+    }
+
+    // the faces before the vertices, or another element before either: the
+    // same mesh as in the usual order, whole and welded, ascii and binary
+    #[test]
+    fn elements_in_any_order() {
+        let k = 20_u16;
+        let vertices: Vec<[f32; 3]> = (0..k * k).map(|i| [f32::from(i % k), f32::from(i.div_euclid(k)), 0.0]).collect();
+        let k = u32::from(k);
+        let tris: Vec<[u32; 3]> = (0..k - 1)
+            .flat_map(|y| (0..k - 1).map(move |x| y * k + x))
+            .flat_map(|i| [[i, i + 1, i + k + 1], [i, i + k + 1, i + k]])
+            .collect();
+        let vertex_head = format!(
+            "element vertex {}\nproperty float x\nproperty float y\nproperty float z\n",
+            vertices.len()
+        );
+        let face_head = format!("element face {}\nproperty list uchar int vertex_indices\n", tris.len());
+        let other_head = "element material 2\nproperty uchar id\nproperty list uchar float values\n";
+        let file = |format: &str, order: &[&str]| {
+            let ascii = format == "ascii";
+            let mut head = format!("ply\nformat {format} 1.0\n");
+            let mut body = vec![];
+            for part in order {
+                match *part {
+                    "vertex" => {
+                        head += &vertex_head;
+                        for v in &vertices {
+                            if ascii {
+                                body.extend(format!("{} {} {}\n", v[0], v[1], v[2]).bytes());
+                            } else {
+                                body.extend(v.iter().flat_map(|c| c.to_le_bytes()));
+                            }
+                        }
+                    }
+                    "face" => {
+                        head += &face_head;
+                        for t in &tris {
+                            if ascii {
+                                body.extend(format!("3 {} {} {}\n", t[0], t[1], t[2]).bytes());
+                            } else {
+                                body.push(3);
+                                body.extend(t.iter().flat_map(|i| i.to_le_bytes()));
+                            }
+                        }
+                    }
+                    _ => {
+                        head += other_head;
+                        for id in [1_u8, 2] {
+                            if ascii {
+                                body.extend(format!("{id} 2 0.5 0.25\n").bytes());
+                            } else {
+                                body.extend([id, 2]);
+                                body.extend([0.5_f32, 0.25].iter().flat_map(|v| v.to_le_bytes()));
+                            }
+                        }
+                    }
+                }
+            }
+            [(head + "end_header\n").into_bytes(), body].concat()
+        };
+        for format in ["ascii", "binary_little_endian"] {
+            let usual = file(format, &["vertex", "face"]);
+            for order in [
+                &["face", "vertex"][..],
+                &["other", "face", "vertex"],
+                &["vertex", "other", "face"],
+                &["face", "other", "vertex", "other"],
+            ] {
+                let moved = file(format, order);
+                for triangles in [None, Some(50)] {
+                    let opts = ReadOptions {
+                        triangles,
+                        ..ReadOptions::ALL
+                    };
+                    let expected = parse_cloud_with_fields(&usual, "ply", opts).unwrap();
+                    let got = parse_cloud_with_fields(&moved, "ply", opts);
+                    let same = got.as_ref().is_ok_and(|g| *g == expected);
+                    assert!(same, "{format}, {order:?}, {triangles:?} triangles: {:?}", got.err());
+                }
+            }
+        }
     }
 
     // a second list on the faces (MeshLab's per-wedge texcoord, after the

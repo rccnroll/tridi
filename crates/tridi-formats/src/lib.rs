@@ -519,6 +519,11 @@ impl<'a> Lines<'a> {
         }
     }
 
+    /// The number of the last line read, the header's included.
+    pub(crate) fn line(&self) -> usize {
+        self.line
+    }
+
     /// The next line that isn't blank (as text: invalid UTF-8 replaced, as
     /// `String::from_utf8_lossy` does), None at the end. A line longer than
     /// `MAX_LINE` is an error: a file without newlines would otherwise be
