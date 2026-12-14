@@ -16,7 +16,7 @@ use super::{
     view::ViewState,
 };
 use crate::{
-    FOV, FileId, Style, Theme,
+    FOV, FileId, Style, Theme, count,
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     pick::{self, Pick},
     render::framing::radius,
@@ -30,7 +30,8 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Switch {
     Wire,
-    Flat,
+    /// S: each mesh in the other of its two shadings, flat or smooth
+    Shading,
     Cull,
     Normals,
 }
@@ -383,7 +384,7 @@ fn pick_at(m: &mut Model, at: (f32, f32), fx: &mut Effects) {
     let Some(&at) = c.points.get(i) else { return };
     let p = Pick {
         file: Some(file),
-        index: Some(c.file_index(i)),
+        index: c.file_index(i),
         at: at.into(),
     };
     keep(m, p, &mut fx.lines);
@@ -436,7 +437,7 @@ fn copy_picks(doc: &Document, n: Option<usize>) -> Option<(String, String)> {
     let what = if picks.len() == 1 {
         "1 point".to_owned()
     } else {
-        format!("{} points", picks.len())
+        format!("{} points", count::short(picks.len()))
     };
     Some((text, format!("copied {what}")))
 }
@@ -510,7 +511,7 @@ pub(crate) fn file_styles(all: &Display, files: &[Entry], theme: &Theme, dpr: f3
                 shade: shade(&s.color, &c.fields),
                 tint: s.tint,
                 wire: s.wire,
-                flat: s.flat,
+                other_shading: s.other_shading,
                 cull: s.cull,
                 ..Style::default()
             })
@@ -524,7 +525,7 @@ pub(crate) fn base_style(all: &Display, dpr: f32) -> Style {
     Style {
         size: point_size(all.size_step) * dpr,
         wire: all.wire,
-        flat: all.flat,
+        other_shading: all.other_shading,
         cull: all.cull,
         ..Style::default()
     }
@@ -558,7 +559,7 @@ pub(crate) fn flip_switch(all: &mut Display, doc: &mut Document, switch: Switch,
     let own = target.and_then(|id| doc.get_mut(id)).map(|e| &mut e.overrides);
     let (all, own) = match switch {
         Switch::Wire => (&mut all.wire, own.map(|o| &mut o.wire)),
-        Switch::Flat => (&mut all.flat, own.map(|o| &mut o.flat)),
+        Switch::Shading => (&mut all.other_shading, own.map(|o| &mut o.other_shading)),
         Switch::Normals => (&mut all.normals, own.map(|o| &mut o.normals)),
         Switch::Cull => (&mut all.cull, own.map(|o| &mut o.cull)),
     };
@@ -662,7 +663,7 @@ pub(crate) fn reset(doc: &mut Document, id: FileId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cloud, DARK, LIGHT, Shade, display::POINT_STEP};
+    use crate::{DARK, LIGHT, Shade, display::POINT_STEP, test_support::cloud};
     use std::iter;
     use three_d::{AxisAlignedBoundingBox, InnerSpace, Viewport, vec3};
 
@@ -943,18 +944,18 @@ mod tests {
     #[test]
     fn each_switch_flips_its_own_setting() {
         let ((mut doc, ids), mut all) = (shown(vec![tinted(&[])]), Display::default());
-        let start = (all.wire, all.flat, all.cull, all.normals);
+        let start = (all.wire, all.other_shading, all.cull, all.normals);
         flip_switch(&mut all, &mut doc, Switch::Wire, None);
-        flip_switch(&mut all, &mut doc, Switch::Flat, None);
+        flip_switch(&mut all, &mut doc, Switch::Shading, None);
         flip_switch(&mut all, &mut doc, Switch::Cull, None);
         flip_switch(&mut all, &mut doc, Switch::Normals, None);
         assert_eq!(
-            (all.wire, all.flat, all.cull, all.normals),
+            (all.wire, all.other_shading, all.cull, all.normals),
             (!start.0, !start.1, !start.2, !start.3)
         );
         flip_switch(&mut all, &mut doc, Switch::Cull, Some(ids[0]));
         let o = own(&doc, 0);
-        assert_eq!((o.wire, o.flat, o.cull, o.normals), (None, None, Some(start.2), None));
+        assert_eq!((o.wire, o.other_shading, o.cull, o.normals), (None, None, Some(start.2), None));
     }
 
     // a layer whose file failed after some solids: still a style, the all-files one
@@ -1041,12 +1042,7 @@ mod tests {
         let bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
         for ((f, name), points) in doc.entries_mut().iter_mut().zip(names).zip(clouds) {
             (f.name, f.given, f.bounds) = ((*name).to_owned(), (*name).to_owned(), bb);
-            f.cloud = points.map(|points| Cloud {
-                points,
-                colors: None,
-                faces: None,
-                index: None,
-            });
+            f.cloud = points.map(cloud);
         }
         let mut view = ViewState::new(Vec3::unit_z());
         view.set_window(Viewport::new_at_origo(1600, 1200), 2.0, (800.0, 600.0));
@@ -1106,6 +1102,18 @@ mod tests {
         assert_eq!(fx.lines, Vec::<String>::new());
         assert_eq!(fx.pick_at, Some((20.0, 40.0)));
         assert_eq!(m.doc.picks.len(), 1);
+    }
+
+    // a point of a sample has no record number in the file: `#-`, as a
+    // mesh's surface
+    #[test]
+    fn pick_on_a_sample_has_no_index() {
+        let (mut m, ids) = model(&["big.pcd"], vec![Some(vec![[1.0, 2.0, 3.0]])]);
+        if let Some(c) = m.doc.get_mut(ids[0]).unwrap().cloud.as_mut() {
+            c.sampled_from = Some(120_000_000);
+        }
+        let fx = apply(&mut m, Action::Pick((400.0, 300.0)));
+        assert_eq!(fx.lines, ["picked #- 1 2 3 big.pcd"]);
     }
 
     #[test]

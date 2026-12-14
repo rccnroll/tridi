@@ -20,14 +20,18 @@
 // ======================================== Sub-modules ======================================== {{{
 
 mod color;
+mod count;
 mod display;
 mod file_id;
+mod folder;
 mod model;
 mod pick;
 mod render;
 mod scheme;
+mod streamed;
 #[cfg(test)]
 mod test_support;
+mod texture;
 mod theme;
 #[cfg(feature = "thumbnail")]
 mod thumbnail;
@@ -37,6 +41,9 @@ mod viewer;
 
 // ======================================== Re-exports ========================================= {{{
 
+// for tridi-cli's thumbnail cache; not part of the semver promise
+#[doc(hidden)]
+pub use folder::Folder;
 pub use model::LoadError;
 pub use render::RenderError;
 pub use scheme::desktop_theme;

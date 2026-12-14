@@ -11,6 +11,7 @@ mod document;
 mod frame;
 mod input;
 mod load;
+mod merge;
 mod navigate;
 mod normals;
 mod overlay;
@@ -31,7 +32,8 @@ use winit::error::EventLoopError;
 
 use load::Source;
 
-use crate::{Cloud, LoadError, RenderError, Theme};
+use crate::{Cloud, LoadError, RenderError, Theme, count};
+use tridi_formats::color_byte;
 
 // }}}
 
@@ -58,7 +60,7 @@ Window:
   Display
     + - or alt + wheel    point size
     C                     next color mode, back to auto
-    W S B                 meshes: wireframe, flat, back faces
+    W S B                 meshes: wireframe, flat or smooth, back faces
     N                     normals (facing away: orange)
     on a legend row       these keys act on its file alone
   Files
@@ -116,7 +118,7 @@ pub enum ViewError {
     #[error("{name}: no points")]
     EmptyCloud { name: String },
     /// a cloud given with more or fewer colors than points
-    #[error("{name}: {colors} colors for {points} points")]
+    #[error("{name}: {} colors for {} points", count::full(*.colors), count::full(*.points))]
     ColorCount { name: String, points: usize, colors: usize },
     /// Every file failed: each one's name, and why.
     #[error("no file could be opened")]
@@ -189,14 +191,13 @@ impl Viewer {
             // a pick names the point's place in what the caller passed
             c => (keep(points), c.map(keep), (kept.len() != points.len()).then_some(kept)),
         };
+        // as a file's: a byte a channel
+        let colors = colors.map(|c| c.into_iter().map(|c| c.map(color_byte)).collect());
+        let mut cloud = Cloud::default();
+        (cloud.points, cloud.colors, cloud.index) = (points, colors, index);
         self.sources.push(Source::Cloud {
             name: name.to_owned(),
-            cloud: Cloud {
-                points,
-                colors,
-                faces: None,
-                index,
-            },
+            cloud,
         });
         self
     }
@@ -225,8 +226,10 @@ impl Viewer {
     /// Where the lines tridi's binary prints go: each file's size once read,
     /// a file turned off or on, a point picked or removed (`picked #INDEX X Y
     /// Z NAME`, INDEX the point's place in the file or in the cloud as
-    /// given; `#-` for a point of a mesh's surface, NAME left out when the
-    /// meshes there can't be told apart). Nowhere by default.
+    /// given; `#-` for a point of a mesh's surface or of a cloud too big to
+    /// hold (40M points with colors, fewer with fields), shown as a sample
+    /// of them; NAME left out when the meshes there can't be told apart).
+    /// Nowhere by default.
     #[must_use]
     pub fn output(mut self, out: Box<dyn Write>) -> Self {
         self.out = out;
@@ -310,12 +313,12 @@ mod tests {
         let v = Viewer::new().cloud("c", &points, Some(&[[0.1; 3], [0.2; 3], [0.3; 3], [0.4; 3]]));
         assert!(
             matches!(&v.sources[..], [Source::Cloud { cloud, .. }]
-                if cloud.points == [[1.0; 3], [2.0; 3]] && cloud.colors == Some(vec![[0.2; 3], [0.4; 3]])),
+                if cloud.points == [[1.0; 3], [2.0; 3]] && cloud.colors == Some(vec![[51; 3], [102; 3]])),
             "the finite points and their colors"
         );
         // a pick names the point's place in what the caller passed
         assert!(
-            matches!(&v.sources[..], [Source::Cloud { cloud, .. }] if cloud.file_index(1) == 3),
+            matches!(&v.sources[..], [Source::Cloud { cloud, .. }] if cloud.file_index(1) == Some(3)),
             "the caller's index"
         );
         let v = Viewer::new().cloud("all", &[[1.0; 3]], None);

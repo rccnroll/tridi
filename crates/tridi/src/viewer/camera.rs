@@ -560,7 +560,7 @@ mod tests {
             .flat_map(|row| (0..21_u16).map(move |col| [f32::from(col) / 20.0 - 0.5, f32::from(row) / 20.0 - 0.5, 0.0]))
             .collect();
         let input = Input::Points(PointsIn {
-            points,
+            points: points.into(),
             colors: None,
             normals: None,
             fields: vec![],

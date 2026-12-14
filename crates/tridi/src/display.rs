@@ -62,7 +62,8 @@ pub(crate) struct Display {
     pub size_step: i32,
     pub color: ColorMode,
     pub wire: bool,
-    pub flat: bool,
+    /// S: meshes in the other of their shadings (`Style::other_shading`)
+    pub other_shading: bool,
     pub cull: bool,
     pub normals: bool,
 }
@@ -73,7 +74,7 @@ impl Default for Display {
             size_step: 0,
             color: ColorMode::Auto,
             wire: false,
-            flat: false,
+            other_shading: false,
             cull: false,
             normals: false,
         }
@@ -89,7 +90,7 @@ pub(crate) struct Overrides {
     pub color: Option<ColorMode>,
     pub tint: Option<[f32; 3]>,
     pub wire: Option<bool>,
-    pub flat: Option<bool>,
+    pub other_shading: Option<bool>,
     pub cull: Option<bool>,
     pub normals: Option<bool>,
 }
@@ -102,7 +103,7 @@ pub(crate) struct Settings {
     pub color: ColorMode,
     pub tint: [f32; 3],
     pub wire: bool,
-    pub flat: bool,
+    pub other_shading: bool,
     pub cull: bool,
     pub normals: bool,
 }
@@ -182,7 +183,7 @@ pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3]) -
         color,
         tint: o.tint.unwrap_or(tint),
         wire: o.wire.unwrap_or(all.wire),
-        flat: o.flat.unwrap_or(all.flat),
+        other_shading: o.other_shading.unwrap_or(all.other_shading),
         cull: o.cull.unwrap_or(all.cull),
         normals: o.normals.unwrap_or(all.normals) && (c.normals || c.mesh),
     }

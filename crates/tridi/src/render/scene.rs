@@ -41,7 +41,14 @@ impl Scene {
     /// sits at the min corner of the bounds (size 20% of the largest
     /// extent, like 1.0), its inputs' until `set_bounds` says otherwise.
     /// `ramp` and `scale` are the theme's.
-    pub fn new(ctx: &Context, inputs: Vec<Input>, axes: bool, up: Vec3, ramp: [[f32; 3]; 2], scale: [[f32; 3]; 5]) -> RenderResult<Scene> {
+    pub fn new(
+        ctx: &Context,
+        inputs: Vec<Input<'_>>,
+        axes: bool,
+        up: Vec3,
+        ramp: [[f32; 3]; 2],
+        scale: [[f32; 3]; 5],
+    ) -> RenderResult<Scene> {
         // SAFETY: a state flag on the context the caller made current
         unsafe { ctx.enable(context::PROGRAM_POINT_SIZE) };
         let mut scene = Scene {
@@ -72,7 +79,7 @@ impl Scene {
     /// to a mesh layer `id` has, a mesh as another piece of it (a STEP
     /// file's solids, as they come); any other input to a layer `id` has
     /// takes its place.
-    pub fn add(&mut self, id: FileId, input: Input) -> RenderResult<()> {
+    pub fn add(&mut self, id: FileId, input: Input<'_>) -> RenderResult<()> {
         let ctx = &self.ctx;
         match (self.layers.iter_mut().find(|l| l.id == id), input) {
             (
@@ -87,7 +94,7 @@ impl Scene {
 
     /// `input` as the file `id`'s layer: in the place of the one it has,
     /// else a new one at the end.
-    fn put(&mut self, id: FileId, input: Input) -> RenderResult<()> {
+    fn put(&mut self, id: FileId, input: Input<'_>) -> RenderResult<()> {
         let kind = match input {
             Input::Points(input) => Kind::Points(Points::new(&self.ctx, input)?),
             Input::Mesh(m) => Kind::Mesh(RefCell::new(Mesh::new(&self.ctx, m)?)),
@@ -216,13 +223,13 @@ mod tests {
 
         /// A 0.5 × 0.5 square of points in `rgb` on the z = 0 plane, its
         /// low x at `x`.
-        fn square(x: f32, rgb: [f32; 3]) -> Input {
+        fn square(x: f32, rgb: [f32; 3]) -> Input<'static> {
             let points: Vec<[f32; 3]> = (0..40_u16)
                 .flat_map(|r| (0..40_u16).map(move |c| [x + f32::from(c) / 80.0, f32::from(r) / 80.0 - 0.25, 0.0]))
                 .collect();
-            let colors = Some(vec![rgb; points.len()]);
+            let colors = Some(vec![rgb.map(tridi_formats::color_byte); points.len()]);
             Input::Points(PointsIn {
-                points,
+                points: points.into(),
                 colors,
                 normals: None,
                 fields: vec![],
@@ -253,10 +260,10 @@ mod tests {
         }
 
         /// The box glb's meshes, as the thumbnailer reads them.
-        fn the_box() -> Vec<Input> {
+        fn the_box() -> Vec<Input<'static>> {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/open3d_box.glb");
             let mut inputs = vec![];
-            load(&path, [0.5; 3], Purpose::Thumbnail, &|| false, &mut |item| {
+            load(&path, [0.5; 3], Purpose::Thumbnail { size: 256 }, &|| false, &mut |item| {
                 if let Item::Mesh(m) = item {
                     inputs.push(Input::Mesh(m));
                 }

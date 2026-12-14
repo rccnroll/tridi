@@ -10,7 +10,7 @@ uniform vec3 scale[5];
 uniform float lo;
 uniform float span;
 in vec3 pos;
-in vec3 color;
+in uvec4 color;
 in vec3 normal;
 in float scalar;
 out vec3 col;
@@ -18,7 +18,7 @@ void main() {
     gl_Position = mvp * vec4(pos, 1.0);
     gl_PointSize = psize;
     if (mode == 0) {
-        col = color;
+        col = vec3(color.rgb) / 255.0;
     } else if (mode == 1) {
         col = tint;
     } else if (mode == 2) {

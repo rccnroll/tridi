@@ -1,13 +1,14 @@
 // tridi-step-helper PATH [--coarse] [--only ID,ID,...]: tessellates a STEP
 // file through occt.cpp and writes the wire tridi-step's parent.rs reads,
-// on stdout: a u32 count and that many u64 part ids; then per part its u64
-// id, a u32 byte length and that many bytes of f32 (position, normal, color
-// per vertex), all little-endian. Exit 0, or 1 not STEP, 2 no solid, 3 the
-// parent stopped reading, 64 bad arguments.
+// on stdout: a u32 count and that many u64 part ids; then per part one or
+// more frames, each its u64 id, a u32 byte length and that many bytes of f32
+// (position, normal, color per vertex), all little-endian. Exit 0, or 1 not
+// STEP, 2 no solid, 3 the parent stopped reading, 64 bad arguments.
 
 #include <sys/prctl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,21 @@ extern "C" int tridi_step_tessellate(const char *path, int coarse, const uint64_
                                      IdsFn ids, PartFn part);
 
 namespace {
+
+// A part goes as frames under its id, of whole triangles, at most
+// FRAME_TRIANGLES each (2^20, 113 MB). A frame's length is a u32, so a part
+// over 4 GB (a bolt placed 2,000 times) must be split anyway; small frames
+// also keep the parent small, which holds a frame twice while it decodes it
+// (the bytes, then its columns), with one more waiting in its channel
+// (bounded at one: then this write waits on the full pipe). A test builds
+// this file with smaller frames.
+#ifndef FRAME_TRIANGLES
+#define FRAME_TRIANGLES (1u << 20)
+#endif
+// f32 per triangle: three vertices of position, normal, color (occt.cpp's FLOATS)
+constexpr size_t TRIANGLE = 3 * 9;
+constexpr size_t FRAME = size_t{FRAME_TRIANGLES} * TRIANGLE;
+static_assert(FRAME * 4 <= size_t{128} << 20, "a frame stays under 128 MiB, and so its u32 byte length can't wrap");
 
 // bad arguments (sysexits.h's EX_USAGE)
 constexpr int USAGE = 64;
@@ -45,11 +61,19 @@ int on_ids(void *, const uint64_t *ids, size_t n) {
     return ok && std::fflush(wire) == 0 ? 0 : 1;
 }
 
+// one frame at least: an empty one says the part gave nothing
 int on_part(void *, uint64_t id, const float *v, size_t n) {
     std::lock_guard<std::mutex> lock(out);
-    auto bytes = static_cast<uint32_t>(n * 4);
-    bool ok = put(&id, 8) && put(&bytes, 4) && (n == 0 || put(v, n * 4));
-    return ok && std::fflush(wire) == 0 ? 0 : 1;
+    size_t at = 0;
+    do {
+        size_t k = std::min(n - at, FRAME);
+        auto bytes = static_cast<uint32_t>(k * 4);
+        if (!(put(&id, 8) && put(&bytes, 4) && (k == 0 || put(v + at, k * 4)))) {
+            return 1;
+        }
+        at += k;
+    } while (at < n);
+    return std::fflush(wire) == 0 ? 0 : 1;
 }
 
 // "1,2,3" into `ids`; false on anything but decimal ids and commas

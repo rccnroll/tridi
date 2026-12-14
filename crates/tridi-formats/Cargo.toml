@@ -13,6 +13,7 @@ keywords = ["point-cloud", "pcd", "ply", "parser"]
 categories = ["parser-implementations", "graphics"]
 
 [dependencies]
+libc.workspace = true
 thiserror.workspace = true
 
 [lints]

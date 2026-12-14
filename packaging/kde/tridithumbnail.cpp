@@ -16,9 +16,9 @@
 
 namespace {
 
-// tridi stops waiting for a STEP file's solids after 15 s (tridi-step's
+// tridi stops waiting for a STEP file's solids after 60 s (tridi-step's
 // THUMB_BUDGET): room to draw and write the PNG after that
-constexpr int TIMEOUT_MS = 30000;
+constexpr int TIMEOUT_MS = 75000;
 
 } // namespace
 

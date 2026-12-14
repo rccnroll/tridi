@@ -12,6 +12,7 @@ mod mesh;
 mod offscreen;
 mod points;
 mod scene;
+mod smooth;
 mod types;
 
 // }}}
@@ -31,6 +32,8 @@ pub use types::{FOV, Input, PointsIn, Shade, Style};
 
 use glutin::error;
 use std::env;
+
+use crate::count;
 
 // }}}
 
@@ -59,7 +62,7 @@ pub enum RenderError {
     #[error("cannot upload a mesh")]
     Mesh(#[source] three_d::RendererError),
     /// GL counts vertices in an i32.
-    #[error("{count} points are more than GL can draw at once")]
+    #[error("{} points are more than GL can draw at once", count::full(*.count))]
     TooManyPoints { count: usize },
 }
 

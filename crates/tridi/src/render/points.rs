@@ -42,9 +42,11 @@ const EDL_FS: &str = include_str!("shaders/edl_fs.glsl");
 
 /// A cloud on the GPU: everything any color mode needs, uploaded once.
 pub(super) struct Points {
-    pos: VertexBuffer<Vec3>,
-    color: Option<VertexBuffer<Vec3>>,
-    normal: Option<VertexBuffer<Vec3>>,
+    pos: VertexBuffer<[f32; 3]>,
+    /// sRGB bytes and an unused 255: an integer attribute, the shader
+    /// divides it by 255
+    color: Option<VertexBuffer<[u8; 4]>>,
+    normal: Option<VertexBuffer<[f32; 3]>>,
     /// None for a field that didn't run along the points
     fields: Vec<Option<Field>>,
     /// the range of x, y and z, as `field_range` gives it: the axis ramps'
@@ -60,16 +62,12 @@ struct Field {
 
 impl Points {
     /// `input` on the GPU.
-    pub(super) fn new(ctx: &Context, input: PointsIn) -> RenderResult<Self> {
+    pub(super) fn new(ctx: &Context, input: PointsIn<'_>) -> RenderResult<Self> {
         let count = input.points.len();
         let n = i32::try_from(count).map_err(|_err| RenderError::TooManyPoints { count })?;
         let axes = [0, 1, 2].map(|a| range(input.points.iter().filter_map(|p| p.get(a).copied())));
-        let p: Vec<Vec3> = input.points.into_iter().map(Vec3::from).collect();
         // a column shorter than the points would have GL read past its end
-        let vec3s = |v: Option<Vec<[f32; 3]>>| {
-            let v = v.filter(|v| v.len() == count)?;
-            Some(VertexBuffer::new_with_data(ctx, &v.into_iter().map(Vec3::from).collect::<Vec<_>>()))
-        };
+        let column = |v: Option<&[[f32; 3]]>| Some(VertexBuffer::new_with_data(ctx, v.filter(|v| v.len() == count)?));
         // a short field stays in its place, so `Shade::Field` keeps its index;
         // a NaN or infinite value goes up as the ramp's low end, since the
         // shader's clamp of a NaN is undefined
@@ -82,15 +80,23 @@ impl Points {
                 range,
             })
         });
+        // a normal PCL couldn't estimate comes as NaN: up as the zero
+        // normal, mid-grey in the normals mode, not the shader's NaN (a
+        // copy only then: the viewer keeps the normals it lends)
+        let finite = |n: &[f32; 3]| n.iter().all(|c| c.is_finite());
+        let normals = input.normals.map(|v| {
+            if v.iter().all(finite) {
+                v
+            } else {
+                v.iter().map(|n| if finite(n) { *n } else { [0.0; 3] }).collect()
+            }
+        });
         Ok(Self {
-            pos: VertexBuffer::new_with_data(ctx, &p),
-            color: vec3s(input.colors),
-            // a normal PCL couldn't estimate comes as NaN: up as the zero
-            // normal, mid-grey in the normals mode, not the shader's NaN
-            normal: vec3s(input.normals.map(|v| {
-                let finite = |n: &[f32; 3]| n.iter().all(|c| c.is_finite());
-                v.into_iter().map(|n| if finite(&n) { n } else { [0.0; 3] }).collect()
-            })),
+            pos: VertexBuffer::new_with_data(ctx, &input.points),
+            color: (input.colors)
+                .filter(|v| v.len() == count)
+                .map(|v| VertexBuffer::new_with_data(ctx, rgba(v).as_chunks().0)),
+            normal: column(normals.as_deref()),
             fields: fields.collect(),
             axes,
             n,
@@ -234,6 +240,44 @@ impl Edl {
             );
             Ok(())
         });
+    }
+}
+
+// }}}
+
+// ========================================== Helpers ========================================== {{{
+
+/// `colors` as four bytes each, the fourth 255: a vertex format every GL
+/// driver fetches as it is (three bytes is optional in Vulkan, which zink
+/// runs GL on). The colors' own allocation, grown: no second vector is
+/// built beside it (glibc remaps a big one's pages, it doesn't copy them).
+fn rgba(colors: Vec<[u8; 3]>) -> Vec<u8> {
+    let n = colors.len();
+    let mut c = colors.into_flattened();
+    c.resize(4 * n, 255);
+    // from the back: a color moves only over bytes already moved
+    for i in (0..n).rev() {
+        c.copy_within(3 * i..3 * i + 3, 4 * i);
+        if let Some(a) = c.get_mut(4 * i + 3) {
+            *a = 255;
+        }
+    }
+    c
+}
+
+// }}}
+
+// =========================================== Tests =========================================== {{{
+
+#[cfg(test)]
+mod tests {
+    use super::rgba;
+
+    #[test]
+    fn colors_go_up_as_four_bytes() {
+        let c = rgba(vec![[1, 2, 3], [4, 5, 6], [7, 8, 9]]);
+        assert_eq!(c, [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
+        assert_eq!(rgba(vec![]), Vec::<u8>::new());
     }
 }
 

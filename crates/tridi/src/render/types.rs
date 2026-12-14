@@ -3,6 +3,7 @@
 
 // ========================================== Imports ========================================== {{{
 
+use std::borrow::Cow;
 use three_d::CpuModel;
 
 // }}}
@@ -17,17 +18,20 @@ pub const FOV: f32 = 45.0;
 // =========================================== Input =========================================== {{{
 
 /// One opened file, ready for the GPU: a cloud or a mesh.
-pub enum Input {
-    Points(PointsIn),
+pub enum Input<'a> {
+    Points(PointsIn<'a>),
     Mesh(CpuModel),
 }
 
 /// A cloud as the scene takes it: what each color mode needs, uploaded once.
-/// Colors, normals and every field run along `points`.
-pub struct PointsIn {
-    pub points: Vec<[f32; 3]>,
-    pub colors: Option<Vec<[f32; 3]>>,
-    pub normals: Option<Vec<[f32; 3]>>,
+/// Colors, normals and every field run along `points`. The points and the
+/// normals may be borrowed: the viewer keeps them, for picking and for N's
+/// lines, and the upload reads them where they are.
+pub struct PointsIn<'a> {
+    pub points: Cow<'a, [[f32; 3]]>,
+    /// sRGB bytes, as the files hold them
+    pub colors: Option<Vec<[u8; 3]>>,
+    pub normals: Option<Cow<'a, [[f32; 3]]>>,
     pub fields: Vec<Vec<f32>>,
 }
 
@@ -64,7 +68,9 @@ pub struct Style {
     pub shade: Shade,
     pub tint: [f32; 3],
     pub wire: bool,
-    pub flat: bool,
+    /// S: a mesh in the other of its shadings, flat if read smooth, smooth
+    /// if read flat (an STL); as read when false
+    pub other_shading: bool,
     pub cull: bool,
     /// see-through mesh parts drawn opaque, writing depth: what a thumbnail
     /// on no background needs to know they're there
@@ -78,7 +84,7 @@ impl Default for Style {
             shade: Shade::Rgb,
             tint: [0.0; 3],
             wire: false,
-            flat: false,
+            other_shading: false,
             cull: false,
             solid: false,
         }

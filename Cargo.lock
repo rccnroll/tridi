@@ -1146,6 +1146,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2251,12 +2257,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stl_io"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "567641995c51a3b8befddb13e1826187bcf7eb7ca8d13746bfd1cc5a22e89fa8"
-
-[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2379,7 +2379,6 @@ dependencies = [
  "gltf",
  "half",
  "image",
- "stl_io",
  "thiserror 2.0.21",
  "wavefront_obj",
  "web-sys",
@@ -2518,17 +2517,22 @@ name = "tridi"
 version = "3.2.0"
 dependencies = [
  "arboard",
+ "data-url",
  "futures-lite",
+ "gltf",
  "glutin",
  "glutin-winit",
  "image",
+ "jpeg-decoder",
  "libc",
+ "png",
  "thiserror 2.0.21",
  "three-d",
  "three-d-asset",
  "tracing",
  "tridi-formats",
  "tridi-step",
+ "wavefront_obj",
  "winit",
  "zbus",
 ]
@@ -2542,6 +2546,7 @@ dependencies = [
  "clap_mangen",
  "eyre",
  "image",
+ "libc",
  "toml_edit",
  "tracing",
  "tracing-subscriber",
@@ -2552,6 +2557,7 @@ dependencies = [
 name = "tridi-formats"
 version = "3.2.0"
 dependencies = [
+ "libc",
  "thiserror 2.0.21",
 ]
 

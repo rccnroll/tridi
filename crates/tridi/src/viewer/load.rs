@@ -4,6 +4,7 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{
+    fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
@@ -16,13 +17,27 @@ use three_d::{AxisAlignedBoundingBox, CpuModel, InnerSpace, Matrix, SquareMatrix
 use three_d_asset::Geometry;
 use winit::event_loop::EventLoopProxy;
 
+use super::merge::merged;
 use crate::{
-    Cloud, FileId, Input, Item, LoadResult, PointsIn, Purpose, auto_mode,
+    Cloud, FileId, Item, LoadResult, Purpose, auto_mode,
     display::{Caps, ColorMode},
     load, own_colors,
-    render::framing::bounds,
+    render::framing::mesh_bounds,
     split_normals, triangles,
 };
+
+// }}}
+
+// ========================================= Constants ========================================= {{{
+
+/// A file this big is millions of points (a 100 MiB binary PCD, about 6M),
+/// its read peaking at a few hundred MB. Opening several such scans used to
+/// read one per core at once, the peaks adding up.
+const BIG_FILE: u64 = 100 << 20;
+
+/// How many big files are read at once: two keep a second core busy while
+/// the first file goes up to the GPU.
+const BIG_AT_ONCE: usize = 2;
 
 // }}}
 
@@ -69,10 +84,21 @@ pub(crate) enum State {
     },
 }
 
+/// What only the GPU takes of a piece. A cloud's points and normals aren't
+/// here: the document keeps them (picking, N's lines) and the upload
+/// borrows them from it.
+pub(crate) enum Upload {
+    Mesh(CpuModel),
+    Cloud {
+        colors: Option<Vec<[u8; 3]>>,
+        fields: Vec<Vec<f32>>,
+    },
+}
+
 /// A file read on a loader thread, or one of a STEP file's solids, made
 /// ready for the scene.
 pub(crate) struct Ready {
-    pub(crate) input: Input,
+    pub(crate) upload: Upload,
     /// what its file can show, the same for each of a STEP file's solids
     pub(crate) caps: Caps,
     pub(crate) count: usize,
@@ -82,7 +108,8 @@ pub(crate) struct Ready {
     pub(crate) bb: AxisAlignedBoundingBox,
     /// its box as the scene places it: what the view frames
     pub(crate) bounds: AxisAlignedBoundingBox,
-    /// a cloud's points kept for picking, with their records in the file
+    /// a cloud's points, kept for picking, with their records in the file
+    /// (no colors: the GPU has them)
     pub(crate) cloud: Option<Cloud>,
     /// N's lines: a mesh's vertices, placed, and their normals; a cloud's
     /// normals, one per point of `cloud` (none if it has none)
@@ -134,8 +161,27 @@ impl UserEvent {
     }
 }
 
+/// A file to read: its id, its base tint, its path.
+type Job = (FileId, [f32; 3], PathBuf);
+
+/// The files split among the threads that read them, each group with how
+/// many threads it gets, none for an empty one: those over `BIG_FILE`
+/// (`size` says) on `BIG_AT_ONCE`, the others on one per core.
+fn pools(files: Vec<Job>, cores: usize, size: &dyn Fn(&Path) -> u64) -> Vec<(Vec<Job>, usize)> {
+    let (big, small): (Vec<Job>, Vec<Job>) = files.into_iter().partition(|(.., p)| size(p) > BIG_FILE);
+    [(big, BIG_AT_ONCE), (small, cores)]
+        .into_iter()
+        .filter(|(jobs, _)| !jobs.is_empty())
+        .map(|(jobs, most)| {
+            let n = most.min(jobs.len());
+            (jobs, n)
+        })
+        .collect()
+}
+
 /// Hands the clouds to the event loop at once and reads the files on as many
-/// threads as there are cores, each sent to the event loop as it's ready.
+/// threads as there are cores, the big ones `BIG_AT_ONCE` at a time, each
+/// sent to the event loop as it's ready.
 /// `jobs` are each file's id, its base tint (the caller's, so it doesn't
 /// change with the order they finish in) and where it comes from. Once
 /// `stop` is set (the window closed) each thread ends: before its next
@@ -168,11 +214,27 @@ pub(crate) fn load_all(
             }
         }
     }
-    let files: Arc<[(FileId, [f32; 3], PathBuf)]> = files.into();
+    let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    // a file that can't be measured is read as a small one: it fails at once
+    let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+    for (files, workers) in pools(files, cores, &size) {
+        read_on(&files.into(), workers, generation, several, stop, proxy);
+    }
+}
+
+/// Reads `files` on `workers` threads, each taking the next file not taken,
+/// and sends what it reads to the event loop.
+fn read_on(
+    files: &Arc<[Job]>,
+    workers: usize,
+    generation: Generation,
+    several: bool,
+    stop: &Arc<AtomicBool>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
     let next = Arc::new(AtomicUsize::new(0));
-    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get).min(files.len());
     for _ in 0..workers {
-        let (files, next, stop, proxy) = (Arc::clone(&files), Arc::clone(&next), Arc::clone(stop), proxy.clone());
+        let (files, next, stop, proxy) = (Arc::clone(files), Arc::clone(&next), Arc::clone(stop), proxy.clone());
         thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let Some((id, tint, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
@@ -208,13 +270,15 @@ pub(crate) fn load_all(
 /// Makes what was read ready for the scene, with what its file can show;
 /// `tint` is its file's base tint, `several` whether other files are open.
 fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
-    let mut ready = match item {
-        Item::Cloud(c, fields) => {
+    match item {
+        Item::Cloud(mut c, fields) => {
             let own = own_colors(&c, several.then_some(tint)).is_some();
             let (normals, fields) = split_normals(fields);
+            // a cloud's box in the scene is its tight box
+            let bb = bbox(c.points.iter().copied().map(Vec3::from));
             Ready {
-                bb: bbox(c.points.iter().copied().map(Vec3::from)),
-                bounds: AxisAlignedBoundingBox::EMPTY,
+                bb,
+                bounds: bb,
                 caps: Caps {
                     mesh: false,
                     rgb: c.colors.is_some(),
@@ -224,24 +288,18 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                 },
                 count: c.points.len(),
                 unit: "points",
-                // before `input` takes the points and the normals
-                cloud: Some(Cloud {
-                    points: c.points.clone(),
-                    colors: None,
-                    faces: None,
-                    index: c.index.clone(),
-                }),
-                vertices: vec![],
-                normals: normals.clone().unwrap_or_default(),
-                input: Input::Points(PointsIn {
-                    points: c.points,
-                    colors: c.colors,
-                    normals,
+                upload: Upload::Cloud {
+                    colors: c.colors.take(),
                     fields: fields.into_iter().map(|f| f.values).collect(),
-                }),
+                },
+                cloud: Some(c),
+                vertices: vec![],
+                normals: normals.unwrap_or_default(),
             }
         }
         Item::Mesh(m) => {
+            // as few parts as draw it: one draw call each, every frame
+            let m = merged(m);
             let (vertices, normals) = vertex_normals(&m);
             Ready {
                 vertices,
@@ -257,7 +315,8 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                         Geometry::Points(_) => vec![],
                     }
                 })),
-                bounds: AxisAlignedBoundingBox::EMPTY,
+                // its parts boxed apart, as the scene places them
+                bounds: mesh_bounds(&m),
                 // its own colors or material; its vertex normals shade it
                 caps: Caps {
                     mesh: true,
@@ -269,18 +328,10 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
                 cloud: None,
                 count: triangles(&m),
                 unit: "triangles",
-                input: Input::Mesh(m),
+                upload: Upload::Mesh(m),
             }
         }
-    };
-    // the box the scene places it in: a cloud's is its tight box, already
-    // taken; a mesh's parts are boxed apart
-    ready.bounds = if matches!(ready.input, Input::Points(_)) {
-        ready.bb
-    } else {
-        bounds(&ready.input)
-    };
-    ready
+    }
 }
 
 /// A mesh's vertices where it places them and their normals, the ones
@@ -336,6 +387,7 @@ pub(crate) fn label(p: &Path) -> String {
 mod tests {
     use super::*;
     use crate::LIGHT;
+    use std::ptr;
 
     // a window's late pieces never reach the next one
     #[test]
@@ -362,7 +414,7 @@ mod tests {
     }
 
     /// Two points with these colors and these fields, all 0 and 1.
-    fn cloud(colors: Option<Vec<[f32; 3]>>, fields: &[&str]) -> Item {
+    fn cloud(colors: Option<Vec<[u8; 3]>>, fields: &[&str]) -> Item {
         let n = fields.len();
         let pcd = format!(
             "VERSION 0.7\nFIELDS x y z {}\nSIZE 4 4 4{}\nTYPE F F F{}\nCOUNT 1 1 1{}\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA ascii\n0 0 0{}\n1 1 1{}\n",
@@ -373,17 +425,11 @@ mod tests {
             " 0".repeat(n),
             " 1".repeat(n),
         );
-        let (_, fields) = tridi_formats::parse_cloud_with_fields(pcd.as_bytes(), "pcd").unwrap();
+        let (_, fields) = tridi_formats::parse_cloud_with_fields(pcd.as_bytes(), "pcd", tridi_formats::ReadOptions::ALL).unwrap();
         let points = vec![[0.0; 3], [1.0; 3]];
-        Item::Cloud(
-            Cloud {
-                points,
-                colors,
-                faces: None,
-                index: None,
-            },
-            fields,
-        )
+        let mut cloud = Cloud::default();
+        (cloud.points, cloud.colors) = (points, colors);
+        Item::Cloud(cloud, fields)
     }
 
     // a stretched mesh's normals stay across its faces: a slope 1 in x
@@ -418,6 +464,65 @@ mod tests {
         }
     }
 
+    // an OBJ whose every triangle has a material of its own (a CAD export
+    // colored face by face) is drawn as one part, not one draw call a
+    // material: the reviewer's 100k-material OBJ took seconds a frame
+    #[test]
+    fn a_model_of_many_materials_is_one_part() {
+        use crate::test_support::tmp;
+        use std::fmt::Write as _;
+        let (mut obj, mut mtl) = ("mtllib many.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\n".to_owned(), String::new());
+        for k in 0..1000_u16 {
+            writeln!(
+                mtl,
+                "newmtl m{k}\nNs 10\nKa 0 0 0\nKd {} 0.5 0.25\nKs 0 0 0\nd 1\nillum 2",
+                f32::from(k) / 1000.0
+            )
+            .unwrap();
+            writeln!(obj, "usemtl m{k}\nf 1 2 3").unwrap();
+        }
+        tmp("many.mtl", mtl.as_bytes());
+        let path = tmp("many.obj", obj.as_bytes());
+        let mut parts = vec![];
+        load(&path, LIGHT.mesh, Purpose::View, &|| false, &mut |item| {
+            if let Upload::Mesh(m) = ready(item, LIGHT.tint(0), false).upload {
+                parts.push(m.geometries.len());
+            }
+        })
+        .unwrap();
+        assert_eq!(parts, [1]);
+    }
+
+    // the points picking uses are the reader's, not a copy of them
+    #[test]
+    fn a_cloud_is_kept_not_copied() {
+        let item = cloud(None, &["nx", "ny", "nz"]);
+        let at = match &item {
+            Item::Cloud(c, _) => c.points.as_ptr(),
+            Item::Mesh(_) => ptr::null(),
+        };
+        let r = ready(item, LIGHT.tint(0), false);
+        assert_eq!(r.cloud.unwrap().points.as_ptr(), at);
+    }
+
+    // big files read two at a time, so their peaks don't add up; the
+    // others on every core
+    #[test]
+    fn at_most_two_big_files_at_once() {
+        let job = |i: u32, mb: u64| (FileId(i), [0.0; 3], PathBuf::from(format!("{mb}")));
+        let files: Vec<Job> = [5, 500, 2000, 50, 300, 1].iter().zip(0..).map(|(&mb, i)| job(i, mb)).collect();
+        let size = |p: &Path| p.to_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) << 20;
+        let ids = |jobs: &[Job]| jobs.iter().map(|j| j.0.0).collect::<Vec<_>>();
+        let got: Vec<_> = pools(files, 16, &size).into_iter().map(|(jobs, n)| (ids(&jobs), n)).collect();
+        assert_eq!(got, [(vec![1, 2, 4], 2), (vec![0, 3, 5], 3)]);
+        // one big file: one thread for it; no small ones: no pool for them
+        let got: Vec<_> = pools(vec![job(0, 500)], 16, &size)
+            .into_iter()
+            .map(|(jobs, n)| (ids(&jobs), n))
+            .collect();
+        assert_eq!(got, [(vec![0], 1)]);
+    }
+
     // what a file can show, and today's rule as its auto
     #[test]
     fn caps_of_a_cloud() {
@@ -431,12 +536,12 @@ mod tests {
         assert_eq!(c.auto, ColorMode::Height);
         // several files: a tint, unless its own colors say something
         assert_eq!(ready(cloud(None, &[]), tint, true).caps.auto, ColorMode::Tint);
-        let grey = Some(vec![[0.5; 3]; 2]);
+        let grey = Some(vec![[128; 3]; 2]);
         let r = ready(cloud(grey.clone(), &[]), tint, true);
         assert!(r.caps.rgb);
         assert_eq!(r.caps.auto, ColorMode::Tint);
         assert_eq!(ready(cloud(grey, &[]), tint, false).caps.auto, ColorMode::Rgb);
-        let two = Some(vec![[0.5; 3], [0.1; 3]]);
+        let two = Some(vec![[128; 3], [26; 3]]);
         assert_eq!(ready(cloud(two, &[]), tint, true).caps.auto, ColorMode::Rgb);
     }
 }

@@ -258,7 +258,7 @@ Mouse:
 | Shift + wheel | field of view |
 | Alt + wheel | point size |
 | double click on a point or a surface / on the background | orbit around it from now on / reset the view |
-| Shift + click / Shift + right click | pick a point (on a mesh, of its surface: index `#-`) / take the last pick off |
+| Shift + click / Shift + right click | pick a point (on a mesh, of its surface, or on a scan shown as a sample: index `#-`) / take the last pick off |
 | a click on a legend row / on its swatch | turn that file off and on / pick its color |
 | the wheel on a legend row | that file's point size |
 | a right click on a legend row | that file back to the all-files settings |
@@ -287,6 +287,10 @@ Keys (the number row: no keypad needed):
 | `F11` or `Alt+Enter` | full screen |
 | `?` or `F1` | show the keys |
 | `Q` or `Esc` | quit (`Esc` closes the color picker first) |
+
+`S` draws a mesh in its other shading: flat if it opened smooth; smooth if it
+opened flat (an STL), across the faces that meet at under 30°, so a box keeps
+its edges.
 
 `+` `-`, Alt + wheel, `C`, `W`, `S`, `B` and `N` act on the file whose
 legend row is under the mouse, or on all files anywhere else. A click on a

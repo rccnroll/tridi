@@ -14,12 +14,14 @@
 
 use eyre::{OptionExt, WrapErr};
 use std::{
-    env, fs,
-    io::Write,
+    env,
+    ffi::OsStr,
+    fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
-use tridi::Theme;
+use tridi::{Folder, Theme};
 
 use crate::{dolphin, tell, yazi};
 
@@ -40,6 +42,10 @@ pub const EXTS: [&str; 12] = [
     "pcd", "ply", "xyz", "xyzrgb", "pts", "glb", "gltf", "obj", "stl", "off", "step", "stp",
 ];
 
+/// How much of a cached thumbnail is read for its `Thumb::URI`: the text
+/// chunks come before the image data, within the first few hundred bytes.
+const THUMB_HEAD: u64 = 64 * 1024;
+
 // }}}
 
 // =========================================== Theme =========================================== {{{
@@ -59,7 +65,7 @@ pub fn command(name: Option<&str>, out: &mut dyn Write) -> eyre::Result<()> {
     }
     let cfg = config_file().ok_or_eyre("no $HOME")?;
     write(&cfg, &format!("{name}\n"))?;
-    install()?;
+    install(&program())?;
     tell(
         out,
         format_args!(
@@ -96,15 +102,20 @@ pub fn refresh() {
         debug!("not the tridi on PATH ({}): the thumbnailer entry stays", program.display());
         return;
     }
+    refresh_for(&program);
+}
+
+/// `refresh` once `program` is known to be the tridi on PATH, running.
+fn refresh_for(program: &Path) {
     // no copy of the entry: the user never ran `tridi theme`
     let Some(old) = override_file().and_then(|ovr| fs::read_to_string(ovr).ok()) else {
         return;
     };
-    if old == entry(&program) {
+    if old == entry(program) {
         file_managers();
         return;
     }
-    if let Err(e) = install() {
+    if let Err(e) = install(program) {
         warn!("cannot update the thumbnailer entry: {e:#}");
     }
     if let Some(cache) = xdg("XDG_CACHE_HOME", ".cache") {
@@ -113,11 +124,11 @@ pub fn refresh() {
 }
 
 /// The per-user half of the install, which the package can't do: our copy of
-/// the thumbnailer entry, tridi as the default app for our types, and the
-/// other file managers' previews.
-fn install() -> eyre::Result<()> {
+/// the thumbnailer entry, running `program`, tridi as the default app for our
+/// types, and the other file managers' previews.
+fn install(program: &Path) -> eyre::Result<()> {
     let ovr = override_file().ok_or_eyre("no $HOME")?;
-    write(&ovr, &entry(&program()))?;
+    write(&ovr, &entry(program))?;
     file_managers();
     let types = DESKTOP.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap_or("");
     let ok = Command::new("xdg-mime")
@@ -188,26 +199,50 @@ fn entry(program: &Path) -> String {
 
 // ====================================== Thumbnail cache ====================================== {{{
 
-/// Deletes the cached thumbnails of our formats under `dir` (a
-/// `~/.cache/thumbnails`), failed attempts included; returns how many.
+/// Deletes the cached thumbnails of our formats under `dir`, the
+/// `~/.cache/thumbnails` of the user running this (its path is trusted,
+/// links included); returns how many.
 pub fn clear_thumbnails(dir: &Path) -> usize {
+    Folder::open(dir).map_or(0, clear_cache)
+}
+
+/// The same in the cache `top`, held open. Each subfolder is opened through
+/// its parent, never through a link: root, clearing a user's cache, can't
+/// be led into a folder the user swapped for a link to someone else's.
+pub fn clear_cache(top: Folder) -> usize {
     let mut n = 0;
-    let mut dirs = vec![dir.to_path_buf()];
-    while let Some(d) = dirs.pop() {
-        let Ok(rd) = fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
+    let mut folders = vec![top];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = folder.entries() else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name();
             if e.file_type().is_ok_and(|t| t.is_dir()) {
-                dirs.push(p);
-            } else if p.extension().is_some_and(|x| x == "png")
-                && fs::read(&p).ok().and_then(|b| thumb_uri(&b)).is_some_and(|u| ours(&u))
-                && fs::remove_file(&p).is_ok()
-            {
+                folders.extend(folder.open_folder(Path::new(&name)).ok());
+            } else if Path::new(&name).extension().is_some_and(|x| x == "png") && clear(&folder, &name) {
                 n += 1;
             }
         }
     }
     n
+}
+
+/// Deletes `name` in `folder` if it's our thumbnail. Checked and deleted
+/// through the folder held, never by path: a user who swaps the folder for a
+/// link in between can't point root's delete at someone else's files.
+fn clear(folder: &Folder, name: &OsStr) -> bool {
+    head(folder, name).and_then(|b| thumb_uri(&b)).is_some_and(|u| ours(&u)) && folder.remove(name).is_ok()
+}
+
+/// The first `THUMB_HEAD` bytes of `name` in `folder`, if it's a regular
+/// file: not a link (root follows none of a user's), a device or a pipe
+/// (`Folder::open_file`).
+fn head(folder: &Folder, name: &OsStr) -> Option<Vec<u8>> {
+    let f = folder.open_file(Path::new(name)).ok()?;
+    let mut b = Vec::new();
+    f.take(THUMB_HEAD).read_to_end(&mut b).ok()?;
+    Some(b)
 }
 
 fn ours(uri: &str) -> bool {
@@ -281,7 +316,9 @@ pub mod tests {
         iter::once,
         os::unix::fs::{PermissionsExt, symlink},
         process,
-        sync::{Mutex, PoisonError},
+        sync::{Mutex, PoisonError, mpsc},
+        thread,
+        time::{Duration, SystemTime},
     };
     use tridi::DARK;
 
@@ -315,6 +352,52 @@ pub mod tests {
         }
         assert_eq!(clear_thumbnails(&dir), 3);
         assert!(dir.join("normal/d.png").exists(), "a photo's thumbnail must stay");
+    }
+
+    // `post-install` runs this as root on every user's cache: a pipe there
+    // must not block it (and the package manager's lock with it), nor may it
+    // follow a link (to /dev/zero, or another user's files)
+    #[test]
+    fn clearing_skips_pipes_and_links() {
+        let dir = env::temp_dir().join(format!("tridi-thumbs-fifo-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(dir.join("normal")).unwrap();
+        fs::write(dir.join("normal/ours.png"), png("file:///home/x/scan.pcd")).unwrap();
+        let ok = Command::new("mkfifo").arg(dir.join("normal/pipe.png")).status().unwrap();
+        assert!(ok.success(), "mkfifo");
+        symlink(dir.join("normal/ours.png"), dir.join("normal/link.png")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let d = dir.clone();
+        thread::spawn(move || tx.send(clear_thumbnails(&d)));
+        let n = rx.recv_timeout(Duration::from_secs(5));
+        assert_eq!(n, Ok(1), "only the regular file is cleared, without blocking");
+        assert!(dir.join("normal/link.png").is_symlink(), "the link stays");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // the file checked is the file deleted: once root has read a thumbnail
+    // through the held folder, the user swapping that folder for a link
+    // (to another user's files) can't redirect the delete
+    #[test]
+    fn clearing_deletes_in_the_folder_it_checked() {
+        let dir = env::temp_dir().join(format!("tridi-thumbs-swap-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        let (normal, moved, other) = (dir.join("normal"), dir.join("moved"), dir.join("other"));
+        fs::create_dir_all(&normal).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(normal.join("secret.png"), png("file:///home/x/scan.stl")).unwrap();
+        fs::write(other.join("secret.png"), "someone else's").unwrap();
+        let folder = Folder::open(&normal).unwrap();
+        fs::rename(&normal, &moved).unwrap();
+        symlink(&other, &normal).unwrap();
+        assert!(clear(&folder, OsStr::new("secret.png")), "ours, cleared");
+        assert!(other.join("secret.png").exists(), "the delete followed the link");
+        assert!(!moved.join("secret.png").exists(), "the file checked is deleted");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     // pip's tridi in a venv (a script that execs the bundled binary) or a
@@ -411,6 +494,64 @@ pub mod tests {
         let r = f(&dir);
         fs::remove_dir_all(&dir).unwrap();
         r
+    }
+
+    /// Every file under `dir`: its path, bytes and modification time.
+    fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+        let mut all = vec![];
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                all.extend(files(&p));
+            } else {
+                all.push((p.clone(), fs::read(&p).unwrap(), fs::metadata(&p).unwrap().modified().unwrap()));
+            }
+        }
+        all.sort();
+        all
+    }
+
+    /// Back-dates every file under `dir`: a rewrite, same bytes or not, shows.
+    fn backdate(dir: &Path) {
+        for (p, ..) in files(dir) {
+            let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+            fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+        }
+    }
+
+    // at every start of the viewer: a stale entry is rewritten and the old
+    // thumbnails go; a current one, or none, leaves every file as it was
+    #[test]
+    fn refresh_rewrites_only_a_stale_entry() {
+        with_config(|dir| {
+            let program = Path::new("/usr/bin/tridi");
+            let (ovr, thumb) = (override_file().unwrap(), dir.join("cache/thumbnails/normal/a.png"));
+            write(&ovr, "stale\n").unwrap();
+            write(&dir.join("dolphinrc"), "[PreviewSettings]\nPlugins=imagethumbnail\n").unwrap();
+            fs::create_dir_all(dir.join("yazi")).unwrap();
+            fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+            fs::write(&thumb, png("file:///home/x/scan.pcd")).unwrap();
+            refresh_for(program);
+            assert_eq!(fs::read_to_string(&ovr).unwrap(), entry(program), "the stale entry is rewritten");
+            assert!(!thumb.exists(), "the old thumbnails go");
+            assert!(
+                fs::read_to_string(dir.join("dolphinrc")).unwrap().contains("tridi"),
+                "Dolphin's list"
+            );
+            assert!(dir.join("yazi/yazi.toml").exists(), "yazi's rules");
+
+            fs::write(&thumb, png("file:///home/x/scan.pcd")).unwrap();
+            fs::remove_file(dir.join("xdg-mime.log")).unwrap();
+            backdate(dir);
+            let before = files(dir);
+            refresh_for(program);
+            assert_eq!(files(dir), before, "a current entry changes no file");
+
+            fs::remove_file(&ovr).unwrap();
+            let before = files(dir);
+            refresh_for(program);
+            assert_eq!(files(dir), before, "without an entry (no `tridi theme`) nothing is written");
+        });
     }
 
     #[test]
