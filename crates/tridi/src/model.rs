@@ -301,11 +301,11 @@ fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<Option<Cpu
         source,
     };
     let failed = |p: &Path, e| asset(three_d_asset::Error::FailedLoading(p.display().to_string(), e));
-    let sampled = |e: &io::Error| purpose.triangles().is_some() && e.kind() == ErrorKind::FileTooLarge;
+    let streamed = |e: &io::Error| purpose.triangles().is_some() && e.kind() == ErrorKind::FileTooLarge;
     let mut budget = Budget::new(purpose.model_bytes());
     let bytes = match open_file(path).and_then(|f| read_charged(f, &mut budget)) {
         Ok(b) => b,
-        Err(e) if sampled(&e) => return Ok(None),
+        Err(e) if streamed(&e) => return Ok(None),
         Err(e) => return Err(failed(path, e)),
     };
     // the model under a name of its own: three-d-asset panics on a path that
@@ -327,7 +327,7 @@ fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<Option<Cpu
                 // an image costs its pixels, not its bytes
                 Ok(b) if is_image(&r) => todo.push((r, texture::reduced(b, purpose.texture_side(), &mut budget.left))),
                 Ok(b) => todo.push((r, b)),
-                Err(e) if sampled(&e) => return Ok(None),
+                Err(e) if streamed(&e) => return Ok(None),
                 Err(e) => warn!("{}: not reading {}: {e}", path.display(), r.display()),
             }
         }

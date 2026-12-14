@@ -10,8 +10,10 @@ use std::{env, io, path::Path, time::Instant};
 // ========================================= Constants ========================================= {{{
 
 /// The most a thumbnail may take: its heap and private maps (`RLIMIT_DATA`),
-/// the STEP helper's and Mesa's included. Past it an allocation fails and
-/// the thumbnailer dies, a failed thumbnail; the desktop is unaffected.
+/// Mesa's included. The STEP helper inherits the same limit as its own (a
+/// limit counts one process), so the two may take twice this together, and
+/// can't raise it. Past it an allocation fails and that process dies, a
+/// failed thumbnail; the desktop is unaffected.
 ///
 /// Measured on a 16-core laptop at 512 pixels, Mesa iris and llvmpipe: a
 /// thumbnail reads a budget of any model (a cloud's sample, a mesh welded,

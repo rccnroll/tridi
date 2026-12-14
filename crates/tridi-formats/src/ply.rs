@@ -61,12 +61,8 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
         None => None,
     };
     let parts = parts(&elements, list.is_some())?;
-    let sampled_mesh = list.is_some() && opts.triangles.is_some();
-    let scalar_fields = if opts.fields && !sampled_mesh {
-        scalar_columns(&fields)
-    } else {
-        vec![]
-    };
+    let welded = list.is_some() && opts.triangles.is_some();
+    let scalar_fields = if opts.fields && !welded { scalar_columns(&fields) } else { vec![] };
     // a cloud's budget is of points, a mesh's of triangles
     let budget = opts.most_points(rgb.is_some(), scalar_fields.len()).filter(|_| list.is_none());
     let sample = Sample::new(n, budget);
@@ -74,9 +70,9 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
     // uchar colors are 0..255, float ones 0..1
     let unit = |f: &Field, v: f64| color_byte(if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 });
 
-    // capped by the file's size, as in pcd.rs, and a sampled mesh's by its
+    // capped by the file's size, as in pcd.rs, and a welded mesh's by its
     // triangles: three vertices each at most
-    let triangles = opts.triangles.filter(|_| sampled_mesh);
+    let triangles = opts.triangles.filter(|_| welded);
     let cap = sample.most(n.min(len)).min(triangles.map_or(usize::MAX, |t| t.saturating_mul(3)));
     let mut points = Vec::with_capacity(cap);
     let mut colors = rgb.map(|_| Vec::with_capacity(cap));
@@ -88,7 +84,7 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
     let mut push = |slot: Slot, v: &dyn Fn(&Field) -> f64| {
         let p = [narrow(v(fx)), narrow(v(fy)), narrow(v(fz))];
         let color = rgb.map(|[r, g, b]| [unit(r, v(r)), unit(g, v(g)), unit(b, v(b))]);
-        if sampled_mesh {
+        if welded {
             weld.borrow_mut().vertex(p, color.unwrap_or_default());
             return;
         }
@@ -118,7 +114,7 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
     // a cloud's points (or its sample), a whole mesh's vertices, or every
     // vertex welded; then the faces
     let mut keep = |i: usize, kept: usize| {
-        if sampled_mesh {
+        if welded {
             Some(Slot::Push)
         } else if ascii {
             reservoir.slot(i, kept)
@@ -132,7 +128,7 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
     let mut sampled_from = if ascii { reservoir.of(rows) } else { sample.of() };
     let mesh = weld.into_inner().finish();
     let faces = list.map(|_| mesh.faces.into_flattened());
-    if sampled_mesh {
+    if welded {
         points = mesh.positions;
         colors = colors.map(|_| mesh.attrs);
         // a cloud's count is of points: the file's vertices

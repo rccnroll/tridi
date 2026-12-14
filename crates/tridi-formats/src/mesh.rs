@@ -33,7 +33,7 @@ const STL_FACET: u64 = 50;
 pub struct Stl {
     /// three corners a facet
     pub positions: Vec<[f32; 3]>,
-    /// how many facets the file has when `positions` is a sample of them
+    /// how many facets the file has when `positions` were welded from them
     pub sampled_from: Option<usize>,
 }
 
@@ -177,7 +177,7 @@ pub struct Obj {
     pub materials: Vec<String>,
     /// the `mtllib` files, as written
     pub libraries: Vec<String>,
-    /// how many triangles the file has when `faces` is a sample of them
+    /// how many triangles the file has when `faces` were welded from them
     pub sampled_from: Option<usize>,
 }
 
@@ -397,9 +397,9 @@ mod tests {
         let mut file = ascii;
         file.extend(b"facet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1000 0 0\nvertex 1000 900 0\nendloop\nendfacet\n");
         let len = u64::try_from(file.len()).unwrap();
-        let sample = read_stl(&mut Cursor::new(&file), len, Some(10)).unwrap();
-        assert!(sample.positions.len() <= 33 && sample.sampled_from == Some(1001));
-        assert!(sample.positions.contains(&[1000.0, 900.0, 0.0]), "the big facet was left out");
+        let welded = read_stl(&mut Cursor::new(&file), len, Some(10)).unwrap();
+        assert!(welded.positions.len() <= 33 && welded.sampled_from == Some(1001));
+        assert!(welded.positions.contains(&[1000.0, 900.0, 0.0]), "the big facet was left out");
     }
 }
 

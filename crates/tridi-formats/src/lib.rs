@@ -7,7 +7,8 @@
 //! stays in memory is the cloud kept, not the file. That cloud is bounded by
 //! the file's size, a byte per point at least, with one exception: LZF
 //! (`binary_compressed` PCD) unpacks up to 88 bytes per byte. A budgeted
-//! read ([`ReadOptions::points`]) bounds it in every case.
+//! read ([`ReadOptions::points`], [`ReadOptions::bytes`]) bounds it in
+//! every case.
 
 // ======================================= Lint Settings ======================================= {{{
 
@@ -252,14 +253,15 @@ pub fn open_file(path: &Path) -> io::Result<File> {
     Ok(f)
 }
 
-/// A cloud from a file's bytes, `ext` lowercase. What the fuzz targets call.
+/// A cloud from a file's bytes, `ext` lowercase.
 pub fn parse_cloud(raw: &[u8], ext: &str) -> FormatResult<Cloud> {
     parse_cloud_with_fields(raw, ext, ReadOptions::ALL).map(|(c, _)| c)
 }
 
 /// Like [`parse_cloud`], with the scalar fields of the file (PCD and PLY
 /// only: the other formats have none), and what `opts` keeps. Each field
-/// has one value per point kept, in the same order.
+/// has one value per point kept, in the same order. What the fuzz targets
+/// call.
 pub fn parse_cloud_with_fields(raw: &[u8], ext: &str, opts: ReadOptions) -> FormatResult<(Cloud, Vec<ScalarField>)> {
     let len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
     read_cloud(&mut Cursor::new(raw), len, ext, opts)
