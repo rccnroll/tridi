@@ -937,15 +937,22 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    // one file named many times, through a link loop, is read once: the
-    // names are many, the memory one file's
+    // one file named many times, by its hard links, is read once: the names
+    // are many, the memory one file's. The glTF's second buffer is then
+    // missing, and three-d-asset refuses the model; read under each name,
+    // it opens. (`./big.bin` would be no test: three-d-asset fails to find
+    // such a name whether it was read or not)
     #[test]
     fn model_reads_a_file_once() {
-        let dir = folder("loop");
+        let dir = folder("aliases");
         write_bin_and_png(&dir);
         File::create(dir.join("big.bin")).unwrap().set_len(64 << 20).unwrap();
-        symlink(".", dir.join("l")).unwrap();
-        let aliases: Vec<String> = (0..8).map(|n| format!("{}big.bin", "l/".repeat(n))).collect();
+        let mut aliases = vec!["big.bin".to_owned()];
+        for n in 0..7 {
+            let name = format!("hard{n}.bin");
+            fs::hard_link(dir.join("big.bin"), dir.join(&name)).unwrap();
+            aliases.push(name);
+        }
         fs::write(dir.join("m.gltf"), gltf_naming(&aliases)).unwrap();
         let r = load_within(dir.join("m.gltf"), 20);
         assert!(matches!(r, Some(Err(_))), "the aliases were read: {r:?}");
