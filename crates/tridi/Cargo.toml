@@ -20,6 +20,7 @@ zbus.workspace = true
 futures-lite.workspace = true
 image.workspace = true
 png.workspace = true
+jpeg-decoder.workspace = true
 libc.workspace = true
 three-d.workspace = true
 three-d-asset.workspace = true

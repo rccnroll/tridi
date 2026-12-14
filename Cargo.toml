@@ -19,6 +19,9 @@ glutin-winit = { version = "0.5", default-features = false, features = ["egl", "
 image = { version = "0.25", default-features = false, features = ["png"] }
 # a big texture read a row at a time (tridi's texture.rs); image's own PNG decoder
 png = "0.18"
+# a big JPEG texture decoded at 1/8 to 1/2 of its size by its own DCT (texture.rs):
+# image's decoder (zune-jpeg) decodes it whole; no rayon, one image at a time
+jpeg-decoder = { version = "0.3", default-features = false }
 libc = "0.2"
 # no "window": it pins winit 0.28, whose title bar GNOME at scale 2 rejects
 three-d = { version = "0.19", default-features = false, features = ["egui-gui"] }
