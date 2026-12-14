@@ -6,7 +6,7 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{
-    io::{BufRead, BufReader, SeekFrom},
+    io::{BufRead, BufReader, Cursor, SeekFrom},
     path::Path,
 };
 
@@ -45,6 +45,12 @@ pub fn load_stl(path: &Path, triangles: Option<usize>) -> FormatResult<Stl> {
     let len = f.metadata().map_err(FormatError::Io)?.len();
     let mut r = BufReader::with_capacity(BUFFER, f);
     read_stl(&mut r, len, triangles).map_err(|e| e.of("STL"))
+}
+
+/// Like [`load_stl`], from a file's bytes: what the fuzz target calls.
+pub fn parse_stl(raw: &[u8], triangles: Option<usize>) -> FormatResult<Stl> {
+    let len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+    read_stl(&mut Cursor::new(raw), len, triangles).map_err(|e| e.of("STL"))
 }
 
 /// The reader proper, on a stream of `len` bytes.
@@ -181,6 +187,11 @@ pub fn load_obj(path: &Path, triangles: Option<usize>) -> FormatResult<Obj> {
     let f = open_file(path).map_err(FormatError::Io)?;
     let mut r = BufReader::with_capacity(BUFFER, f);
     read_obj(&mut r, triangles).map_err(|e| e.of("OBJ"))
+}
+
+/// Like [`load_obj`], from a file's bytes: what the fuzz target calls.
+pub fn parse_obj(raw: &[u8], triangles: Option<usize>) -> FormatResult<Obj> {
+    read_obj(&mut Cursor::new(raw), triangles).map_err(|e| e.of("OBJ"))
 }
 
 /// The reader proper.

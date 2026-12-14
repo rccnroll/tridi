@@ -1,6 +1,10 @@
 #![no_main]
 // the readers alone: the viewer's stack does not build with the sanitizers
 
+mod options;
+
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    let _ = tridi_formats::parse_cloud(data, "pcd");
+    if let Some((file, opts)) = options::split(data) {
+        let _ = tridi_formats::parse_cloud_with_fields(file, "pcd", opts);
+    }
 });

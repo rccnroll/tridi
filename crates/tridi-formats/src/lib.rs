@@ -37,7 +37,7 @@ mod weld;
 
 // for tridi's own mesh readers; not part of the semver promise
 #[doc(hidden)]
-pub use mesh::{Obj, Stl, load_obj, load_stl};
+pub use mesh::{Obj, Stl, load_obj, load_stl, parse_obj, parse_stl};
 #[doc(hidden)]
 pub use weld::{Weld, Welded};
 
