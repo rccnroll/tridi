@@ -715,6 +715,10 @@ mod tests {
                     element face 999999999999999999\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n";
         assert!(parse_cloud(ply, "ply").is_ok_and(|c| c.points.len() == 1));
         parse_cloud(b"OFF\n999999999999999999 999999999999999999 0\n0 0 0\n", "off").unwrap_err();
+        // a COUNT that makes a binary row petabytes long: an error, not a
+        // buffer the size of the row (found by the fuzzer)
+        let pcd = b"FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F U\nCOUNT 1 1 1 1999999999999999\nPOINTS 1\nDATA binary\n0000";
+        parse_cloud(pcd, "pcd").unwrap_err();
     }
 
     // a header line cut by the header's cap is not a shorter line: `DATA

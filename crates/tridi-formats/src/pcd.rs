@@ -89,6 +89,11 @@ pub(crate) fn read(r: &mut dyn BufRead, len: usize, opts: ReadOptions) -> Result
         }
         "binary" => {
             n.checked_mul(stride).ok_or("POINTS too large")?;
+            // a row the file can't hold isn't given a buffer: COUNT can make
+            // it any size
+            if stride > len {
+                return Err("PCD row longer than its file".into());
+            }
             let mut row = vec![0; stride];
             for i in 0..n {
                 r.read_exact(&mut row)?;
