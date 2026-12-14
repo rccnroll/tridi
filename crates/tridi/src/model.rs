@@ -86,20 +86,22 @@ impl Purpose {
     /// together, and the window's STL. three-d-asset keeps the bytes, copies
     /// them into vertex vectors, and the renderer copies those to the GPU:
     /// about three times this at the peak (an OBJ, through `wavefront_obj`'s
-    /// f64 vertices, six). The window: what a laptop still has. A thumbnail,
-    /// in the background, one per file.
+    /// f64 vertices, six: a 189 MB OBJ took 1.2 GB). The window: what a
+    /// laptop still has. A thumbnail reads a model whole, textures and all,
+    /// up to 64 MiB; past it, streamed and welded (`sampled.rs`), without its
+    /// textures, in about 200 MB whatever its size.
     fn model_bytes(self) -> u64 {
         match self {
             Self::View => 2 << 30,
-            Self::Thumbnail { .. } => 256 << 20,
+            Self::Thumbnail { .. } => 64 << 20,
         }
     }
 
     /// What of a cloud or a PLY/OFF mesh is read. A thumbnail draws a
     /// sample: rendered against the whole cloud of a 10M-point scan, 1M
     /// points looked the same at 256 pixels and 2M at 512: a million points
-    /// per 256 pixels of side, started. A mesh's triangles likewise
-    /// (`triangles`). The window holds at most `VIEW_POINTS`, an even sample
+    /// per 256 pixels of side, started. A mesh is welded (`triangles`). The
+    /// window holds at most `VIEW_POINTS`, an even sample
     /// of a bigger scan, and every triangle.
     fn read_options(self) -> ReadOptions {
         const POINTS_PER_256_PX: usize = 1_000_000;
@@ -118,9 +120,13 @@ impl Purpose {
     }
 
     /// Of a mesh, how many triangles: all for the window; for a thumbnail,
-    /// as many as look the same as all of them at its size, as for points.
+    /// past this many a mesh is welded to about this many (`weld.rs`).
+    /// Rendered against the whole of a 5M-triangle mesh (STL, OBJ and GLB,
+    /// iris and llvmpipe), a mesh welded to 250k triangles differed in no
+    /// pixel's coverage and by under 0.1 in mean color at 256 and 512
+    /// pixels; twice that, per 256 pixels of side, for margin.
     pub(crate) fn triangles(self) -> Option<usize> {
-        const TRIANGLES_PER_256_PX: usize = 1_000_000;
+        const TRIANGLES_PER_256_PX: usize = 500_000;
         match self {
             Self::View => None,
             Self::Thumbnail { .. } => Some(self.per_256_px(TRIANGLES_PER_256_PX)),
@@ -283,7 +289,7 @@ pub fn up_for(gltf: bool) -> Vec3 {
 /// otherwise it's left out, and three-d-asset's error names it. The model's
 /// own file and those it names share `purpose`'s budget (`model_bytes`).
 /// None for a thumbnail's model over that budget: too big to read whole,
-/// it is read as a sample (`sampled`).
+/// it is streamed and welded (`sampled`).
 fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<Option<CpuModel>> {
     let asset = |source| LoadError::Asset {
         ext: ext.to_owned(),
@@ -411,8 +417,8 @@ fn read_charged(f: File, budget: &mut Budget) -> io::Result<Vec<u8>> {
 
 /// An STL, by our own reader: each facet its three corners, which gives it
 /// a facet's normal, flat, as the format means (CAD parts, 3D prints: hard
-/// edges). The window reads it whole, up to `model_bytes`; a thumbnail an
-/// even sample of its facets, whatever its size.
+/// edges). The window reads it whole, up to `model_bytes`; a thumbnail welds
+/// it past its budget of triangles, whatever its size.
 fn stl(path: &Path, purpose: Purpose) -> LoadResult<CpuModel> {
     if purpose == Purpose::View {
         let size = open_file(path).and_then(|f| Budget::new(purpose.model_bytes()).charge(&f.metadata()?));
@@ -889,7 +895,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    // a thumbnail of a mesh of any size: one over the old 256 MiB budget is
+    // a thumbnail of a mesh of any size: one over the old 256 MiB cap is
     // drawn welded to about the budget, not refused
     #[test]
     fn a_thumbnail_reads_a_mesh_of_any_size() {

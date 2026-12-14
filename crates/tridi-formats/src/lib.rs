@@ -185,11 +185,13 @@ pub struct ReadOptions {
     pub points: Option<usize>,
     /// Whether to read the scalar fields ([`ScalarField`]).
     pub fields: bool,
-    /// Of a mesh, at most about this many triangles, spread over the whole
-    /// of it, and only the vertices they use; None for all. Read in two
-    /// passes, the faces then those vertices, in memory set by the budget,
-    /// not by the file. A sample says so ([`Cloud::sampled_from`]: the
-    /// file's vertices).
+    /// Of a mesh (PLY or OFF with faces), past this many triangles the mesh
+    /// is welded onto a grid as it is read, to about this many: every vertex
+    /// moved to the first of its cell, the triangles left with three corners
+    /// kept, once. What it covers stays covered, in memory set by the budget
+    /// (and 4 bytes per vertex), not by the file. None reads every triangle.
+    /// A welded mesh says so ([`Cloud::sampled_from`]: the file's vertices),
+    /// and has no scalar fields.
     pub triangles: Option<usize>,
 }
 
@@ -243,7 +245,7 @@ pub fn parse_cloud_with_fields(raw: &[u8], ext: &str, opts: ReadOptions) -> Form
     read_cloud(&mut Cursor::new(raw), len, ext, opts)
 }
 
-/// A stream a reader may go back in: a sampled mesh is read in two passes.
+/// A stream a reader may go back in: an STL's head is read twice.
 pub(crate) trait Source: BufRead + Seek {}
 
 impl<T: BufRead + Seek> Source for T {}

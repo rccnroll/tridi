@@ -56,7 +56,8 @@ const BIN: u32 = 0x004E_4942;
 
 // ======================================== Entry point ======================================== {{{
 
-/// About `triangles` of the glb, gltf or obj at `path` (`ext`), as one mesh.
+/// The glb, gltf or obj at `path` (`ext`) as one mesh, welded past
+/// `triangles`.
 pub fn load(path: &Path, ext: &str, triangles: usize) -> LoadResult<three_d::CpuModel> {
     let mesh = if ext == "obj" {
         obj(path, triangles)?
@@ -92,7 +93,7 @@ impl From<&str> for Error {
 
 // ============================================ OBJ ============================================ {{{
 
-/// An OBJ's sample, each vertex in its vertex color, else in the diffuse
+/// An OBJ, streamed and welded, each vertex in its vertex color, else in the diffuse
 /// color of the material of a kept triangle that uses it.
 fn obj(path: &Path, triangles: usize) -> LoadResult<TriMesh> {
     let o = load_obj(path, Some(triangles))?;
@@ -168,7 +169,7 @@ struct Placed<'a> {
     vertices: u32,
 }
 
-/// A glTF's (or GLB's) sample: every triangle primitive of its scene, each
+/// A glTF (or GLB), streamed and welded: every triangle primitive of its scene, each
 /// where its nodes place it, in its base color times its vertex colors.
 fn gltf(path: &Path, triangles: usize) -> Result<TriMesh, Error> {
     let file = open_file(path)?;
