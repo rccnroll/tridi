@@ -2517,6 +2517,7 @@ name = "tridi"
 version = "3.2.0"
 dependencies = [
  "arboard",
+ "data-url",
  "futures-lite",
  "gltf",
  "glutin",

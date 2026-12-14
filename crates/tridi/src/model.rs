@@ -4,7 +4,8 @@
 
 // ========================================== Imports ========================================== {{{
 
-use gltf::{Glb, Gltf, buffer::Source as Buffer, image::Source as Image};
+use data_url::DataUrl;
+use gltf::{Glb, Gltf, buffer::Source as Buffer, image::Source as Image, json::serialize};
 use std::{
     borrow::Cow,
     collections::HashSet,
@@ -289,7 +290,8 @@ pub fn up_for(gltf: bool) -> Vec3 {
 /// a downloaded `"uri": "/dev/zero"` filled the memory, a pipe blocked the
 /// thumbnailer for good. A named file is read only if `beside` allows it;
 /// otherwise it's left out, and three-d-asset's error names it. The model's
-/// own file and those it names share `purpose`'s budget (`model_bytes`).
+/// own file and those it names share `purpose`'s budget (`model_bytes`),
+/// and its textures, beside it or inside it (`embedded`), its pixels.
 /// None for a thumbnail's model over that budget: too big to read whole,
 /// it is streamed and welded (`streamed`).
 fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<Option<CpuModel>> {
@@ -322,12 +324,20 @@ fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<Option<Cpu
             }
             match beside(&folder, &r, &mut budget) {
                 // an image costs its pixels, not its bytes
-                Ok(b) if is_image(&r) => todo.push((r, texture::reduced(b, purpose.texture_side(), &mut budget.left))),
+                Ok(b) if is_image(&r) => {
+                    let small = texture::reduced(&b, purpose.texture_side(), &mut budget.left);
+                    todo.push((r, small.unwrap_or(b)));
+                }
                 Ok(b) => todo.push((r, b)),
                 Err(e) if streamed(&e) => return Ok(None),
                 Err(e) => warn!("{}: not reading {}: {e}", path.display(), r.display()),
             }
         }
+        let bytes = if name == key && (ext == "glb" || ext == "gltf") {
+            embedded(bytes, &mut raw, purpose.texture_side(), &mut budget.left)
+        } else {
+            bytes
+        };
         raw.insert(&name, bytes);
     }
     // three-d-asset panics on some files (unwrap on a .obj that isn't UTF-8):
@@ -391,6 +401,86 @@ fn references(name: &Path, bytes: &[u8]) -> Vec<PathBuf> {
     };
     let base = name.parent().unwrap_or(Path::new(""));
     uris.into_iter().filter(|u| !u.starts_with("data:")).map(|u| base.join(u)).collect()
+}
+
+/// The glTF or GLB `model` as three-d-asset will be given it, its own
+/// images (in a buffer, or a data URI) counted and reduced as those beside
+/// it are (`texture::reduced`): three-d-asset would decode them whole. A
+/// reduced one is put in `raw` under a name of its own, which the model
+/// then names instead. A GLB with one is split: its JSON, rewritten, is the
+/// model, and its BIN chunk a buffer by that name. The JSON is rewritten
+/// through `gltf::json`, which keeps what three-d-asset's reader (the same
+/// crate, with the same features) can see. Only after the files the model
+/// names were read into `raw`: an image may lie in one of its buffers.
+fn embedded(model: Vec<u8>, raw: &mut RawAssets, side: u32, left: &mut u64) -> Vec<u8> {
+    const BIN: &str = "tridi-bin";
+    // where a GLB's JSON and BIN chunks lie; a .gltf is all JSON
+    let (json, bin) = match Glb::from_slice(&model) {
+        Ok(g) => {
+            let bin_at = 20 + g.json.len() + 8;
+            (20..20 + g.json.len(), g.bin.map(|b| bin_at..bin_at + b.len()))
+        }
+        Err(_) => (0..model.len(), None),
+    };
+    let Some(Ok(Gltf { document, .. })) = model.get(json).map(Gltf::from_slice) else {
+        return model;
+    };
+    let mut root = document.into_json();
+    let mut images: Vec<usize> = root.textures.iter().map(|t| t.source.value()).collect();
+    images.sort_unstable();
+    images.dedup();
+    let mut changed = false;
+    for i in images {
+        let Some(image) = root.images.get(i) else { continue };
+        let bytes = match (&image.uri, image.buffer_view) {
+            (Some(uri), _) if uri.starts_with("data:") => data_uri(uri),
+            (None, Some(view)) => root.buffer_views.get(view.value()).and_then(|v| {
+                let start = usize::try_from(v.byte_offset.map_or(0, |o| o.0)).ok()?;
+                let range = start..start.checked_add(usize::try_from(v.byte_length.0).ok()?)?;
+                let buffer: Cow<'_, [u8]> = match &root.buffers.get(v.buffer.value())?.uri {
+                    None => Cow::Borrowed(model.get(bin.clone()?)?),
+                    Some(uri) if uri.starts_with("data:") => Cow::Owned(data_uri(uri)?),
+                    Some(uri) => Cow::Borrowed(raw.get(Path::new(uri)).ok()?),
+                };
+                Some(buffer.get(range)?.to_vec())
+            }),
+            _ => None,
+        };
+        let Some(small) = bytes.and_then(|b| texture::reduced(&b, side, left)) else {
+            continue;
+        };
+        let name = format!("tridi-image-{i}.png");
+        raw.insert(&name, small);
+        if let Some(image) = root.images.get_mut(i) {
+            (image.uri, image.buffer_view, image.mime_type) = (Some(name), None, None);
+        }
+        changed = true;
+    }
+    if !changed {
+        return model;
+    }
+    // the GLB's own buffer (the one without a URI) by a name
+    if bin.is_some() {
+        for b in root.buffers.iter_mut().filter(|b| b.uri.is_none()) {
+            b.uri = Some(BIN.to_owned());
+        }
+    }
+    let Ok(rewritten) = serialize::to_vec(&root) else {
+        return model;
+    };
+    if let Some(range) = bin {
+        // the BIN chunk's bytes moved out of the model's, not copied
+        let mut bytes = model;
+        bytes.truncate(range.end);
+        bytes.drain(..range.start);
+        raw.insert(BIN, bytes);
+    }
+    rewritten
+}
+
+/// The bytes of a data URI; None if it isn't one.
+fn data_uri(uri: &str) -> Option<Vec<u8>> {
+    DataUrl::process(uri).ok()?.decode_to_vec().ok().map(|(bytes, _)| bytes)
 }
 
 /// Whether `name` is an image three-d-asset decodes (a texture).
@@ -547,6 +637,7 @@ impl Budget {
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::*;
+    use crate::streamed::{BIN, GLB, JSON};
     use std::{env, fs, process};
 
     /// A fresh folder for one test's model and the files it names.
@@ -564,11 +655,55 @@ pub(crate) mod tests_support {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         load_asset(path, ext, Purpose::View).unwrap().unwrap()
     }
+
+    /// A GLB of `json` and, if given, a BIN chunk.
+    pub(crate) fn glb(json: &str, bin: Option<&[u8]>) -> Vec<u8> {
+        let mut js = json.as_bytes().to_vec();
+        js.resize(js.len().next_multiple_of(4), b' ');
+        let mut body = [u32::try_from(js.len()).unwrap().to_le_bytes(), JSON.to_le_bytes()].concat();
+        body.extend(js);
+        if let Some(b) = bin {
+            let mut b = b.to_vec();
+            b.resize(b.len().next_multiple_of(4), 0);
+            body.extend(u32::try_from(b.len()).unwrap().to_le_bytes());
+            body.extend(BIN.to_le_bytes());
+            body.extend(b);
+        }
+        let mut out = [
+            GLB.to_le_bytes(),
+            2_u32.to_le_bytes(),
+            u32::try_from(12 + body.len()).unwrap().to_le_bytes(),
+        ]
+        .concat();
+        out.extend(body);
+        out
+    }
+
+    /// Standard base64, as a data URI writes it.
+    pub(crate) fn base64(b: &[u8]) -> String {
+        const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in b.chunks(3) {
+            let v = c.iter().enumerate().fold(0_u32, |v, (k, &x)| v | u32::from(x) << (16 - 8 * k));
+            for k in 0..4 {
+                let ch = if k <= c.len() {
+                    char::from(ABC[usize::try_from(v >> (18 - 6 * k) & 63).unwrap()])
+                } else {
+                    '='
+                };
+                s.push(ch);
+            }
+        }
+        s
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{tests_support::folder, *};
+    use super::{
+        tests_support::{base64, folder, glb},
+        *,
+    };
     use crate::{test_support::tmp, theme::LIGHT};
     use std::{
         env,
@@ -939,7 +1074,8 @@ mod tests {
 
     // a texture is counted in pixels, not bytes: a few KB of PNG can say
     // 16384 x 8192 (half a GiB decoded); a thumbnail's is reduced to what it
-    // draws, a row at a time, the window's kept as it is up to its side
+    // draws, a row at a time, the window's kept as it is up to its side.
+    // Wherever it is: beside the model, inside a GLB, in a data URI
     #[test]
     fn a_texture_is_reduced_to_what_is_drawn() {
         let dir = folder("big-texture");
@@ -956,18 +1092,42 @@ mod tests {
         rows.finish().unwrap();
         png.finish().unwrap();
         fs::write(dir.join("m.gltf"), gltf("tri.bin", "tex/a.png")).unwrap();
-        for (purpose, side) in [(Purpose::Thumbnail { size: 256 }, (1024, 512)), (Purpose::View, (4096, 2048))] {
-            let mut texture = None;
-            super::load(&dir.join("m.gltf"), LIGHT.mesh, purpose, &|| false, &mut |i| {
-                if let Item::Mesh(m) = i {
-                    texture = m
-                        .materials
-                        .iter()
-                        .find_map(|m| m.albedo_texture.as_ref().map(|t| (t.width, t.height)));
-                }
-            })
-            .unwrap();
-            assert_eq!(texture, Some(side), "{purpose:?}");
+        // the same PNG after the triangle in a GLB's BIN chunk, and as a data URI
+        let png = fs::read(dir.join("tex/a.png")).unwrap();
+        let bin = [fs::read(dir.join("tri.bin")).unwrap(), png.clone()].concat();
+        let inside = gltf("tri.bin", "tex/a.png")
+            .replace(
+                r#"{"uri":"tri.bin","byteLength":36}"#,
+                &format!(r#"{{"byteLength":{}}}"#, bin.len()),
+            )
+            .replace(
+                r#"[{"buffer":0,"byteLength":36}]"#,
+                &format!(
+                    r#"[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":{}}}]"#,
+                    png.len()
+                ),
+            )
+            .replace(r#"{"uri":"tex/a.png"}"#, r#"{"bufferView":1,"mimeType":"image/png"}"#);
+        fs::write(dir.join("m.glb"), glb(&inside, Some(&bin))).unwrap();
+        fs::write(
+            dir.join("d.gltf"),
+            gltf("tri.bin", &format!("data:image/png;base64,{}", base64(&png))),
+        )
+        .unwrap();
+        for model in ["m.gltf", "m.glb", "d.gltf"] {
+            for (purpose, side) in [(Purpose::Thumbnail { size: 256 }, (1024, 512)), (Purpose::View, (4096, 2048))] {
+                let mut texture = None;
+                super::load(&dir.join(model), LIGHT.mesh, purpose, &|| false, &mut |i| {
+                    if let Item::Mesh(m) = i {
+                        texture = m
+                            .materials
+                            .iter()
+                            .find_map(|m| m.albedo_texture.as_ref().map(|t| (t.width, t.height)));
+                    }
+                })
+                .unwrap();
+                assert_eq!(texture, Some(side), "{model}, {purpose:?}");
+            }
         }
         fs::remove_dir_all(dir).unwrap();
     }

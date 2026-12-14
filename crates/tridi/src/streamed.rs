@@ -52,9 +52,9 @@ const BUFFER: usize = 1 << 16;
 const MTL_BYTES: u64 = 16 << 20;
 
 /// A GLB's magic, and its chunks' types.
-const GLB: u32 = 0x4654_6C67;
-const JSON: u32 = 0x4E4F_534A;
-const BIN: u32 = 0x004E_4942;
+pub(crate) const GLB: u32 = 0x4654_6C67;
+pub(crate) const JSON: u32 = 0x4E4F_534A;
+pub(crate) const BIN: u32 = 0x004E_4942;
 
 // }}}
 
@@ -665,7 +665,7 @@ fn string(out: &mut Vec<u8>, c: u8) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::tests_support::{folder, whole};
+    use crate::model::tests_support::{base64, folder, glb, whole};
     use std::{fmt::Write as _, fs};
     use three_d::CpuModel;
     use three_d_asset::Geometry;
@@ -752,47 +752,6 @@ mod tests {
             (usize::from(n) + 1) * 2,
             usize::from(n) * 3
         )
-    }
-
-    /// A GLB of `json` and, if given, a BIN chunk.
-    fn glb(json: &str, bin: Option<&[u8]>) -> Vec<u8> {
-        let mut js = json.as_bytes().to_vec();
-        js.resize(js.len().next_multiple_of(4), b' ');
-        let mut body = [u32::try_from(js.len()).unwrap().to_le_bytes(), JSON.to_le_bytes()].concat();
-        body.extend(js);
-        if let Some(b) = bin {
-            let mut b = b.to_vec();
-            b.resize(b.len().next_multiple_of(4), 0);
-            body.extend(u32::try_from(b.len()).unwrap().to_le_bytes());
-            body.extend(BIN.to_le_bytes());
-            body.extend(b);
-        }
-        let mut out = [
-            GLB.to_le_bytes(),
-            2_u32.to_le_bytes(),
-            u32::try_from(12 + body.len()).unwrap().to_le_bytes(),
-        ]
-        .concat();
-        out.extend(body);
-        out
-    }
-
-    /// Standard base64, as a data URI writes it.
-    fn base64(b: &[u8]) -> String {
-        const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut s = String::new();
-        for c in b.chunks(3) {
-            let v = c.iter().enumerate().fold(0_u32, |v, (k, &x)| v | u32::from(x) << (16 - 8 * k));
-            for k in 0..4 {
-                let ch = if k <= c.len() {
-                    char::from(ABC[usize::try_from(v >> (18 - 6 * k) & 63).unwrap()])
-                } else {
-                    '='
-                };
-                s.push(ch);
-            }
-        }
-        s
     }
 
     // a streamed read of each kind of model gives what the whole read gives

@@ -34,14 +34,13 @@ const TRANSIENT: u64 = 256 << 20;
 
 // ========================================= Texture =========================================== {{{
 
-/// The image `bytes` as three-d-asset will be given it: as it is if it fits
-/// `side` and what `left` holds (decoded, and three-d-asset's copy: 8 bytes
-/// a pixel, taken from `left`), else reduced to fit, as a PNG. Bytes that
-/// aren't an image it knows are left for three-d-asset to refuse.
-pub fn reduced(bytes: Vec<u8>, side: u32, left: &mut u64) -> Vec<u8> {
-    let Ok((w, h)) = reader(&bytes).and_then(|r| r.into_dimensions().map_err(io::Error::other)) else {
-        return bytes;
-    };
+/// The image `bytes` reduced to fit `side` and what `left` holds (decoded,
+/// and three-d-asset's copy: 8 bytes a pixel, taken from `left`), as a PNG;
+/// None if it fits as it is (its pixels taken from `left` all the same).
+/// None too for bytes that aren't an image it knows: three-d-asset refuses
+/// them.
+pub fn reduced(bytes: &[u8], side: u32, left: &mut u64) -> Option<Vec<u8>> {
+    let (w, h) = reader(bytes).ok()?.into_dimensions().ok()?;
     // 1 when it fits, else the factor that brings it under both bounds
     let mut k = w.max(h).div_ceil(side.max(1)).max(1);
     while k < w.max(h) && cost(w.div_ceil(k), h.div_ceil(k)) > *left {
@@ -49,20 +48,20 @@ pub fn reduced(bytes: Vec<u8>, side: u32, left: &mut u64) -> Vec<u8> {
     }
     if k == 1 {
         *left = left.saturating_sub(cost(w, h));
-        return bytes;
+        return None;
     }
-    let small = png_blocks(&bytes, k)
-        .or_else(|| jpeg_blocks(&bytes, w.div_ceil(k), h.div_ceil(k)))
+    let small = png_blocks(bytes, k)
+        .or_else(|| jpeg_blocks(bytes, w.div_ceil(k), h.div_ceil(k)))
         .unwrap_or_else(|| {
             warn!("a {w} x {h} texture that can't be reduced in {TRANSIENT} bytes: left out");
             RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))
         });
     *left = left.saturating_sub(cost(small.width(), small.height()));
     let mut out = Vec::new();
-    match DynamicImage::ImageRgba8(small).write_to(&mut Cursor::new(&mut out), ImageFormat::Png) {
-        Ok(()) => out,
-        Err(_) => bytes,
-    }
+    DynamicImage::ImageRgba8(small)
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .ok()?;
+    Some(out)
 }
 
 /// What three-d-asset takes for a `w` x `h` image: the decoded RGBA and its
@@ -240,7 +239,7 @@ mod tests {
             let (ow, oh) = (w.div_ceil(w.div_ceil(side)), h.div_ceil(w.div_ceil(side)));
             // what the reduced texture costs: not what a whole decode would
             let mut left = cost(ow, oh);
-            let small = reduced(bytes, side, &mut left);
+            let small = reduced(&bytes, side, &mut left).unwrap();
             let img = image::load_from_memory(&small).unwrap().into_rgba8();
             assert_eq!(img.dimensions(), (ow, oh), "{name}");
             let px = img.get_pixel(ow - 1, oh - 1).0;
@@ -259,11 +258,11 @@ mod tests {
             .unwrap();
         let side = |bytes: &[u8]| reader(bytes).unwrap().into_dimensions().unwrap();
         let mut left = 16 * 8 * 8;
-        assert_eq!(side(&reduced(png.clone(), 1024, &mut left)), (16, 8));
+        assert_eq!(side(&reduced(&png, 1024, &mut left).unwrap()), (16, 8));
         assert_eq!(left, 0);
-        assert_eq!(side(&reduced(png.clone(), 1024, &mut 0)), (1, 1));
+        assert_eq!(side(&reduced(&png, 1024, &mut 0).unwrap()), (1, 1));
         let mut plenty = u64::MAX;
-        assert_eq!(reduced(png.clone(), 1024, &mut plenty), png);
+        assert_eq!(reduced(&png, 1024, &mut plenty), None, "kept as it is");
     }
 }
 
