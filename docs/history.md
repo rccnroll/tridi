@@ -5,7 +5,7 @@ chosen, what was turned down, and why, so they don't get argued again. What
 changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
 [ROADMAP.md](../ROADMAP.md). Up to 2.2.0 the project was called pcdview.
 
-## 3.3.0 (unreleased)
+## 3.3.0
 
 - **The theme follows the desktop, and thumbnails are transparent in mid
   tones that read on a light and a dark manager.** The viewer is `auto`
@@ -45,6 +45,41 @@ changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
 - **F12 saves the scene without the panels,** at window size, next to
   where tridi was started (the pictures folder when that is `/`, as from a
   launcher), and prints the path like a pick.
+- **A file tridi didn't write is untrusted, the thumbnail above all:** the
+  file manager runs it on every download. A glTF or OBJ reads only regular
+  files beneath its own folder, through no link (`openat2` with
+  `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, a per-component walk where that
+  is missing); a pipe or device is refused before it is read; root's
+  post-install clears caches through held folders. Turned down: refusing
+  external files in thumbnails (every `.gltf` with a `.bin` would lose its
+  thumbnail), and patching `/dev/zero` alone.
+- **A thumbnail's memory doesn't grow with the file.** Clouds are read as an
+  even sample while streaming (about 1M points per 256 px: 500k already
+  looked identical); meshes past a triangle budget are welded onto a grid
+  (sampling triangles left holes where the background showed through);
+  textures are reduced to what is drawn. `tridi thumb` runs under a 1.5 GiB
+  `RLIMIT_DATA`, set by llvmpipe's threads in Nautilus's sandbox, not by
+  the models; STEP gets 60 s and its own 2 GiB, because OpenCASCADE parses
+  the whole file. Measured: 50M points from 3.5 GB to 233 MB.
+- **Every file gets a thumbnail:** a big model is streamed, never refused
+  for its size (a first version did, and lost the thumbnails of big OBJs).
+- **The window shows an even sample past a 600 MB byte budget,** and says
+  "showing X of Y". A byte budget, not a point count: a cloud with 64 fields
+  per point would otherwise hold gigabytes. A pick on a sample prints `#-`:
+  mapping back to the file's record would cost 4-8 bytes per point for as
+  long as the window is open.
+- **Colors are bytes in memory and on the GPU** (12 bytes per point down to
+  3), an API break in `tridi-formats` taken in a minor release: a new major
+  waits for a change as big as the wgpu renderer. `Cloud` and
+  `ReadOptions` are `#[non_exhaustive]`, so later fields break nobody.
+- **STL is drawn flat:** it stores one normal per facet, and CAD parts have
+  hard edges. S smooths across faces that meet under 30°, so a box stays a
+  box.
+- **The viewer is one document of files with stable ids, and every key,
+  click and command is an `Action` with one `apply`** (#20), the seam live
+  updates will feed. The packages install one staged tree from
+  `tridi generate --install-root` and run one `tridi post-install` (#21),
+  instead of five hand-kept file lists and four scripts.
 
 ## 3.2.0 (2026-12-07)
 
