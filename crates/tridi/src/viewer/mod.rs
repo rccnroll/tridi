@@ -60,7 +60,7 @@ Window:
   Display
     + - or alt + wheel    point size
     C                     next color mode, back to auto
-    W S B                 meshes: wireframe, flat, back faces
+    W S B                 meshes: wireframe, flat or smooth, back faces
     N                     normals (facing away: orange)
     on a legend row       these keys act on its file alone
   Files

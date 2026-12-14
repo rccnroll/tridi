@@ -68,7 +68,9 @@ pub struct Style {
     pub shade: Shade,
     pub tint: [f32; 3],
     pub wire: bool,
-    pub flat: bool,
+    /// S: a mesh in the other of its shadings, flat if read smooth, smooth
+    /// if read flat (an STL); as read when false
+    pub other_shading: bool,
     pub cull: bool,
     /// see-through mesh parts drawn opaque, writing depth: what a thumbnail
     /// on no background needs to know they're there
@@ -82,7 +84,7 @@ impl Default for Style {
             shade: Shade::Rgb,
             tint: [0.0; 3],
             wire: false,
-            flat: false,
+            other_shading: false,
             cull: false,
             solid: false,
         }

@@ -12,6 +12,7 @@ mod mesh;
 mod offscreen;
 mod points;
 mod scene;
+mod smooth;
 mod types;
 
 // }}}

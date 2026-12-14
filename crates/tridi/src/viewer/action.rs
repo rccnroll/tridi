@@ -30,7 +30,8 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Switch {
     Wire,
-    Flat,
+    /// S: each mesh in the other of its two shadings, flat or smooth
+    Shading,
     Cull,
     Normals,
 }
@@ -510,7 +511,7 @@ pub(crate) fn file_styles(all: &Display, files: &[Entry], theme: &Theme, dpr: f3
                 shade: shade(&s.color, &c.fields),
                 tint: s.tint,
                 wire: s.wire,
-                flat: s.flat,
+                other_shading: s.other_shading,
                 cull: s.cull,
                 ..Style::default()
             })
@@ -524,7 +525,7 @@ pub(crate) fn base_style(all: &Display, dpr: f32) -> Style {
     Style {
         size: point_size(all.size_step) * dpr,
         wire: all.wire,
-        flat: all.flat,
+        other_shading: all.other_shading,
         cull: all.cull,
         ..Style::default()
     }
@@ -558,7 +559,7 @@ pub(crate) fn flip_switch(all: &mut Display, doc: &mut Document, switch: Switch,
     let own = target.and_then(|id| doc.get_mut(id)).map(|e| &mut e.overrides);
     let (all, own) = match switch {
         Switch::Wire => (&mut all.wire, own.map(|o| &mut o.wire)),
-        Switch::Flat => (&mut all.flat, own.map(|o| &mut o.flat)),
+        Switch::Shading => (&mut all.other_shading, own.map(|o| &mut o.other_shading)),
         Switch::Normals => (&mut all.normals, own.map(|o| &mut o.normals)),
         Switch::Cull => (&mut all.cull, own.map(|o| &mut o.cull)),
     };
@@ -943,18 +944,18 @@ mod tests {
     #[test]
     fn each_switch_flips_its_own_setting() {
         let ((mut doc, ids), mut all) = (shown(vec![tinted(&[])]), Display::default());
-        let start = (all.wire, all.flat, all.cull, all.normals);
+        let start = (all.wire, all.other_shading, all.cull, all.normals);
         flip_switch(&mut all, &mut doc, Switch::Wire, None);
-        flip_switch(&mut all, &mut doc, Switch::Flat, None);
+        flip_switch(&mut all, &mut doc, Switch::Shading, None);
         flip_switch(&mut all, &mut doc, Switch::Cull, None);
         flip_switch(&mut all, &mut doc, Switch::Normals, None);
         assert_eq!(
-            (all.wire, all.flat, all.cull, all.normals),
+            (all.wire, all.other_shading, all.cull, all.normals),
             (!start.0, !start.1, !start.2, !start.3)
         );
         flip_switch(&mut all, &mut doc, Switch::Cull, Some(ids[0]));
         let o = own(&doc, 0);
-        assert_eq!((o.wire, o.flat, o.cull, o.normals), (None, None, Some(start.2), None));
+        assert_eq!((o.wire, o.other_shading, o.cull, o.normals), (None, None, Some(start.2), None));
     }
 
     // a layer whose file failed after some solids: still a style, the all-files one

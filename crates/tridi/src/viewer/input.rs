@@ -105,9 +105,9 @@ impl Input {
             }
             "v" if ctrl => Action::Paste,
             "c" => Action::Cycle(target),
-            // meshes' wireframe, flat shading, back faces, the normals
+            // meshes' wireframe, flat or smooth, back faces, the normals
             "w" => flip(Switch::Wire),
-            "s" => flip(Switch::Flat),
+            "s" => flip(Switch::Shading),
             "b" => flip(Switch::Cull),
             "n" => flip(Switch::Normals),
             "x" => Action::Axes,
@@ -571,7 +571,7 @@ mod tests {
                 ch("s"),
                 none,
                 Some(Action::Flip {
-                    switch: Switch::Flat,
+                    switch: Switch::Shading,
                     target: None,
                 }),
             ),

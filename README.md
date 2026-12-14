@@ -288,6 +288,10 @@ Keys (the number row: no keypad needed):
 | `?` or `F1` | show the keys |
 | `Q` or `Esc` | quit (`Esc` closes the color picker first) |
 
+`S` draws a mesh in its other shading: flat if it opened smooth; smooth if it
+opened flat (an STL), across the faces that meet at under 30°, so a box keeps
+its edges.
+
 `+` `-`, Alt + wheel, `C`, `W`, `S`, `B` and `N` act on the file whose
 legend row is under the mouse, or on all files anywhere else. A click on a
 pick in the panel copies it, a right click takes it off.
