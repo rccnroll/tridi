@@ -207,10 +207,13 @@ fn pick<T: Copy>(v: &[T], order: &[usize]) -> Vec<T> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use three_d::{CpuMaterial, vec3};
-    use three_d_asset::{Positions, Primitive, TriMesh};
+    use three_d::vec3;
+    use three_d_asset::{Positions, TriMesh};
+    #[cfg(feature = "thumbnail")]
     /// One primitive of `mesh`, in a red material.
     pub(in crate::render) fn red(mesh: TriMesh) -> CpuModel {
+        use three_d::CpuMaterial;
+        use three_d_asset::Primitive;
         CpuModel {
             name: String::new(),
             geometries: vec![Primitive {
