@@ -36,7 +36,10 @@ use three_d_asset::{Indices, Positions, TriMesh};
 use tridi_formats::{FormatError, Weld, load_obj, open_file};
 use wavefront_obj::mtl;
 
-use crate::{Folder, LoadResult, model::model};
+use crate::{
+    Folder, LoadResult,
+    model::{flat, model},
+};
 
 // }}}
 
@@ -58,7 +61,7 @@ const BIN: u32 = 0x004E_4942;
 // ======================================== Entry point ======================================== {{{
 
 /// The glb, gltf or obj at `path` (`ext`) as one mesh, welded past
-/// `triangles`.
+/// `triangles`, drawn flat (`model::flat`): its normals aren't read.
 pub fn load(path: &Path, ext: &str, triangles: usize) -> LoadResult<three_d::CpuModel> {
     let mesh = if ext == "obj" {
         obj(path, triangles)?
@@ -68,7 +71,7 @@ pub fn load(path: &Path, ext: &str, triangles: usize) -> LoadResult<three_d::Cpu
             Error::Invalid(reason) => FormatError::Invalid { format: "glTF", reason },
         })?
     };
-    Ok(model(mesh))
+    Ok(model(flat(mesh)))
 }
 
 /// Why a glTF couldn't be read.

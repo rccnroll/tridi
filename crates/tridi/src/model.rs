@@ -434,14 +434,46 @@ fn stl(path: &Path, purpose: Purpose) -> LoadResult<CpuModel> {
     }))
 }
 
+/// A PLY or OFF mesh; flat if it was welded (`flat`).
 fn from_faces(c: Cloud) -> CpuModel {
     let colors = c.colors.map(|v| v.iter().map(|&[r, g, b]| Srgba::new(r, g, b, 255)).collect());
-    model(TriMesh {
+    let mesh = TriMesh {
         positions: Positions::F32(c.points.into_iter().map(Vec3::from).collect()),
         indices: Indices::U32(c.faces.unwrap_or_default()),
         colors,
         ..Default::default()
-    })
+    };
+    model(if c.sampled_from.is_some() { flat(mesh) } else { mesh })
+}
+
+/// `mesh` as a soup, each triangle its own three corners, so that each is
+/// given its facet's normal (`finish`): drawn flat, as an STL. For a mesh
+/// whose vertices no longer say where its edges are hard. A file splits a
+/// vertex where its faces meet at an edge (an OBJ by its `vn`, a glTF or a
+/// PLY by a second vertex); welding moves both halves to one cell, and a
+/// streamed OBJ or glTF reads no normal: normals averaged over the shared
+/// vertex melt a CAD part's edges. At the weld's density a triangle is
+/// about a pixel, so a smooth surface drawn flat looks the same. Costs three
+/// vertices a triangle, bounded by the weld's budget.
+pub(crate) fn flat(mesh: TriMesh) -> TriMesh {
+    let Indices::U32(idx) = &mesh.indices else {
+        return mesh;
+    };
+    let at = |i: &u32| usize::try_from(*i).unwrap_or(usize::MAX);
+    let pos = mesh.positions.to_f32();
+    TriMesh {
+        positions: Positions::F32(
+            idx.iter()
+                .map(|i| pos.get(at(i)).copied().unwrap_or(Vec3::new(0.0, 0.0, 0.0)))
+                .collect(),
+        ),
+        colors: mesh
+            .colors
+            .as_ref()
+            .map(|c| idx.iter().map(|i| c.get(at(i)).copied().unwrap_or(Srgba::WHITE)).collect()),
+        indices: Indices::None,
+        ..Default::default()
+    }
 }
 
 #[cfg(feature = "step")]
@@ -698,6 +730,49 @@ mod tests {
         assert_eq!((vertices, normals.len()), (36, 36));
         let axis = |n: &Vec3| [n.x, n.y, n.z].iter().filter(|v| v.abs() > 1.0 - 1e-6).count() == 1;
         assert!(normals.iter().all(axis), "{normals:?}");
+    }
+
+    /// Whether every normal of `item`, once finished, lies along an axis: a
+    /// cube's faces drawn flat.
+    fn axis_normals(item: Item) -> bool {
+        let Item::Mesh(m) = item else { return false };
+        m.geometries.iter().all(|g| match &g.geometry {
+            Geometry::Triangles(t) => t.normals.as_ref().is_some_and(|n| {
+                n.len() == t.vertex_count()
+                    && n.iter()
+                        .all(|n| [n.x, n.y, n.z].iter().filter(|v| v.abs() > 1.0 - 1e-6).count() == 1)
+            }),
+            Geometry::Points(_) => false,
+        })
+    }
+
+    // a streamed OBJ or glTF (its normals not read) and a welded mesh (whose
+    // vertices a hard edge no longer splits) are drawn flat, as an STL: a
+    // cube sharing its corners between faces is three flat shades, not a
+    // blob smoothed over its edges
+    #[test]
+    fn a_streamed_or_welded_mesh_is_flat() {
+        let corner = |i: u8| [i & 1, i >> 1 & 1, i >> 2 & 1].map(f32::from);
+        let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let tris: Vec<[u32; 3]> = quads.iter().flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect();
+        let dir = folder("flat");
+        let mut obj = String::new();
+        for i in 0..8 {
+            let [x, y, z] = corner(i);
+            writeln!(obj, "v {x} {y} {z}").unwrap();
+        }
+        for [a, b, c] in &tris {
+            writeln!(obj, "f {} {} {}", a + 1, b + 1, c + 1).unwrap();
+        }
+        fs::write(dir.join("cube.obj"), obj).unwrap();
+        let streamed = streamed::load(&dir.join("cube.obj"), "obj", usize::MAX).unwrap();
+        assert!(axis_normals(finish(streamed, LIGHT.mesh)), "the streamed OBJ is smoothed");
+        let mut welded = Cloud::default();
+        welded.points = (0..8).map(corner).collect();
+        welded.faces = Some(tris.into_flattened());
+        welded.sampled_from = Some(8);
+        assert!(axis_normals(finish(from_faces(welded), LIGHT.mesh)), "the welded PLY is smoothed");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
