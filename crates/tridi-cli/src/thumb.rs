@@ -10,10 +10,9 @@ use std::{env, io, path::Path, time::Instant};
 // ========================================= Constants ========================================= {{{
 
 /// The most a thumbnail may take: its heap and private maps (`RLIMIT_DATA`),
-/// Mesa's included. The STEP helper inherits the same limit as its own (a
-/// limit counts one process), so the two may take twice this together, and
-/// can't raise it. Past it an allocation fails and that process dies, a
-/// failed thumbnail; the desktop is unaffected.
+/// Mesa's included. Past it an allocation fails and the process dies, a
+/// failed thumbnail; the desktop is unaffected. The soft limit: the hard
+/// one is `STEP_MEMORY_MAX`, which only the STEP helper raises its own to.
 ///
 /// Measured on a 16-core laptop at 512 pixels, Mesa iris and llvmpipe: a
 /// thumbnail reads a budget of any model (a cloud's sample, a mesh welded,
@@ -23,6 +22,18 @@ use std::{env, io, path::Path, time::Instant};
 /// MiB; under 768 MiB llvmpipe (its threads and JIT, most of what is
 /// reserved) fails some. 1.5 GiB leaves room for a machine with more cores.
 const MEMORY_MAX: u64 = 3 << 29;
+
+/// The most the STEP helper of a thumbnail may take, alone (a limit counts
+/// one process): OpenCASCADE holds about 8 times a STEP file's size, so a big
+/// assembly needs more than `MEMORY_MAX`. The helper raises its soft limit
+/// to this hard one (`tridi_step`); nothing in `tridi thumb` does, and
+/// neither can raise the hard one.
+///
+/// Measured on synthetic assemblies, 16-core laptop: 79 MB takes 626 MB and
+/// 31 s, 122 MB 922 MB and 57 s; 163 MB doesn't finish in the 60 s a
+/// thumbnail waits. 2 GiB is room for a machine fast enough to tessellate
+/// about 250 MB in that time.
+const STEP_MEMORY_MAX: u64 = 2 << 30;
 
 // }}}
 
@@ -63,26 +74,27 @@ pub fn thumb(inp: &Path, out: &Path, size: u32) -> eyre::Result<()> {
     Ok(())
 }
 
-/// `MEMORY_MAX` on this process and its children, and no core dump: a file
-/// manager runs one thumbnailer per file, and an allocation that fails
-/// aborts the process, which would otherwise dump its memory each time.
+/// `MEMORY_MAX` on this process and its children (`STEP_MEMORY_MAX` the
+/// hard limit), and no core dump: a file manager runs one thumbnailer per
+/// file, and an allocation that fails aborts the process, which would
+/// otherwise dump its memory each time.
 fn limit_memory() -> io::Result<()> {
-    limit(libc::RLIMIT_CORE, 0)?;
-    limit(libc::RLIMIT_DATA, MEMORY_MAX)
+    limit(libc::RLIMIT_CORE, 0, 0)?;
+    limit(libc::RLIMIT_DATA, MEMORY_MAX, STEP_MEMORY_MAX)
 }
 
-/// Lowers `resource` to `max`, for good: soft and hard limit both, never
-/// above a hard limit already lower.
-fn limit(resource: libc::__rlimit_resource_t, max: u64) -> io::Result<()> {
+/// Lowers `resource` to `soft`, and its hard limit to `hard`, for good;
+/// never above a hard limit already lower.
+fn limit(resource: libc::__rlimit_resource_t, soft: u64, hard: u64) -> io::Result<()> {
     let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: a valid rlimit to write
     if unsafe { libc::getrlimit(resource, &raw mut r) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let max = max.min(r.rlim_max);
+    let hard = hard.min(r.rlim_max);
     let r = libc::rlimit {
-        rlim_cur: max,
-        rlim_max: max,
+        rlim_cur: soft.min(hard),
+        rlim_max: hard,
     };
     // SAFETY: a valid rlimit to read
     if unsafe { libc::setrlimit(resource, &raw const r) } != 0 {
@@ -109,11 +121,15 @@ mod tests {
         if pid == 0 {
             let mut big: Vec<u8> = Vec::new();
             let refused = limit_memory().is_ok() && big.try_reserve(usize::try_from(MEMORY_MAX).unwrap()).is_err();
+            let mut data = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: a valid rlimit to write
+            let split = unsafe { libc::getrlimit(libc::RLIMIT_DATA, &raw mut data) } == 0
+                && (data.rlim_cur, data.rlim_max) == (MEMORY_MAX, STEP_MEMORY_MAX);
             let mut core = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
             // SAFETY: a valid rlimit to write
             let no_core = unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut core) } == 0 && core.rlim_cur == 0;
             // SAFETY: leaves the child without running the parent's destructors
-            unsafe { libc::_exit(i32::from(!(refused && no_core))) };
+            unsafe { libc::_exit(i32::from(!(refused && no_core && split))) };
         }
         let mut status = 0;
         // SAFETY: the child just forked, a valid status to write

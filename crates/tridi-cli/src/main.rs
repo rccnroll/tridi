@@ -215,7 +215,7 @@ fn main() -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            // the whole chain on one line: "a.step: gave up tessellating after 15 s"
+            // the whole chain on one line: "a.step: gave up tessellating after 60 s"
             eprintln!("[tridi] {e:#}");
             ExitCode::FAILURE
         }

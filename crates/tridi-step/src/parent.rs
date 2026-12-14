@@ -36,8 +36,10 @@ const PARSE: Duration = Duration::from_secs(60);
 // part takes 15 s, and all 98 come in 22 s
 const IDLE: Duration = Duration::from_secs(60);
 
-/// A thumbnail's wait for the solids: the file manager waits on us.
-const THUMB_BUDGET: Duration = Duration::from_secs(15);
+/// A thumbnail's wait for the solids: the file manager waits on us, as
+/// long as it takes (Nautilus, Dolphin: no timeout of their own). A
+/// synthetic 122 MB assembly takes 57 s on a 16-core laptop.
+const THUMB_BUDGET: Duration = Duration::from_secs(60);
 
 /// How often a wait looks at `stop`.
 const POLL: Duration = Duration::from_millis(200);
@@ -94,7 +96,8 @@ pub type StepResult<T> = Result<T, StepError>;
 pub enum Purpose {
     /// the window: a fine pass, then a coarse one for what it missed
     View,
-    /// a thumbnail: coarse, and what came in 15 s
+    /// a thumbnail: coarse, and what came in 60 s, its helper with the
+    /// memory `tridi thumb` leaves it (`raise_memory_limit`)
     Thumbnail,
 }
 
@@ -229,12 +232,17 @@ fn run(
     // descriptor and opens it through /proc, whatever the path names now
     let fd = file.as_raw_fd();
     cmd.arg(format!("/proc/self/fd/{fd}"));
-    // SAFETY: fcntl is async-signal-safe, and touches only the child's copy
-    // of a descriptor that stays open in the parent until the child is reaped
+    let thumbnail = until.is_some();
+    // SAFETY: fcntl, getrlimit and setrlimit are async-signal-safe, and touch
+    // only the child: its copy of a descriptor that stays open in the parent
+    // until the child is reaped, its own limit
     unsafe {
         cmd.pre_exec(move || {
             if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                 return Err(io::Error::last_os_error());
+            }
+            if thumbnail {
+                raise_memory_limit()?;
             }
             Ok(())
         });
@@ -412,6 +420,24 @@ fn floats(v: &[u8; VERTEX]) -> [f32; FLOATS] {
     f
 }
 
+/// Raises this process's soft memory limit (`RLIMIT_DATA`) to its hard
+/// one: a thumbnail's STEP helper, which `tridi thumb` leaves a hard limit
+/// over its own soft one for (OpenCASCADE holds about 8 times a file's
+/// size). Async-signal-safe: for `pre_exec`.
+fn raise_memory_limit() -> io::Result<()> {
+    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: a valid rlimit to write, then to read
+    if unsafe { libc::getrlimit(libc::RLIMIT_DATA, &raw mut r) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    r.rlim_cur = r.rlim_max;
+    // SAFETY: as above
+    if unsafe { libc::setrlimit(libc::RLIMIT_DATA, &raw const r) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 // }}}
 
 // =========================================== Tests =========================================== {{{
@@ -429,6 +455,33 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
+
+    // a thumbnail's helper raises its soft memory limit to the hard one
+    // `tridi thumb` leaves over it; in a child, whose limits are its own
+    #[test]
+    fn the_helper_raises_its_memory_limit_to_the_hard_one() {
+        // SAFETY: the child only calls getrlimit/setrlimit and leaves with
+        // _exit, on its own copy of the memory
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            let set = libc::rlimit {
+                rlim_cur: 1 << 30,
+                rlim_max: 2 << 30,
+            };
+            let mut now = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: valid rlimits to read and to write
+            let raised = unsafe { libc::setrlimit(libc::RLIMIT_DATA, &raw const set) } == 0
+                && raise_memory_limit().is_ok()
+                && unsafe { libc::getrlimit(libc::RLIMIT_DATA, &raw mut now) } == 0
+                && (now.rlim_cur, now.rlim_max) == (2 << 30, 2 << 30);
+            // SAFETY: leaves the child without running the parent's destructors
+            unsafe { libc::_exit(i32::from(!raised)) };
+        }
+        let mut status = 0;
+        // SAFETY: the child just forked, a valid status to write
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid, "waitpid");
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "not raised: {status}");
+    }
 
     fn data(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name)

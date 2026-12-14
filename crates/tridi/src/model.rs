@@ -76,7 +76,7 @@ pub(crate) enum Purpose {
     /// the window: a fine pass, then a coarse one for what it missed; every
     /// field, and every point up to `VIEW_BYTES`, past which a sample
     View,
-    /// a thumbnail `size` pixels square: coarse, and what came in 15 s; a
+    /// a thumbnail `size` pixels square: coarse, and what came in 60 s; a
     /// sample of the points, no fields
     #[cfg_attr(
         not(any(feature = "thumbnail", test)),
