@@ -12,7 +12,8 @@
 //! Under the budget nothing is welded: the mesh is the file's. Past it the
 //! grid has the budget's square root of cells along each axis of the box
 //! read so far (a million triangles: a thousand), and its cells grow with
-//! the box, or double, each time the welded mesh outgrows the budget again. What a
+//! the box, or by √2, each time the welded mesh outgrows the budget again:
+//! it ends at about a quarter to all of the budget. What a
 //! read holds is the welded mesh, whatever the file, and for an indexed
 //! mesh (whose faces name vertices read earlier) 4 bytes per vertex: where
 //! each went.
@@ -21,6 +22,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    f32::consts::SQRT_2,
     mem,
 };
 
@@ -70,7 +72,7 @@ pub struct Weld<A = (), T = ()> {
     /// Once welding began, where each vertex offered by `vertex` went.
     moved: Vec<u32>,
     kept: HashSet<[u32; 3]>,
-    /// How many times the grid's cells were doubled.
+    /// How many times the grid's cells were made √2 times wider.
     level: u32,
     vertices: usize,
     triangles: usize,
@@ -230,14 +232,17 @@ impl<A: Clone + Default, T: Copy> Weld<A, T> {
         }
     }
 
-    /// How many cells along an axis: `budget`'s square root, halved at each
-    /// level.
+    /// How many cells along an axis: `budget`'s square root, divided by √2
+    /// at each level. A surface's triangles halve from one level to the
+    /// next, so the mesh lands within a factor of two of where `check` aims;
+    /// halving the cells quartered them, and a noisy scan, whose folds go as
+    /// its cells grow past the noise, fell from over the budget to a sixth.
     fn cells(&self, budget: usize) -> f32 {
-        wide_f32(budget.isqrt()) / 2_f32.powi(i32::try_from(self.level).unwrap_or(i32::MAX))
+        wide_f32(budget.isqrt()) / SQRT_2.powi(i32::try_from(self.level).unwrap_or(i32::MAX))
     }
 
-    /// The cells' sides on the box read so far: `budget`'s square root of
-    /// them along each axis, halved at each level.
+    /// The cells' sides on the box read so far: `cells` of them along each
+    /// axis.
     fn sides(&self, budget: usize) -> [f32; 3] {
         let cells = self.cells(budget);
         let extent = [0, 1, 2].map(|k| self.hi.get(k).zip(self.lo.get(k)).map_or(0.0, |(hi, lo)| hi - lo));
@@ -315,7 +320,12 @@ fn wide_f32(n: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, thread, time::Duration};
+    use std::{
+        f32::consts::{PI, TAU},
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
 
     /// A `k` x `k` grid of unit squares, two triangles each, as vertices
     /// and faces offered to `w`.
@@ -383,6 +393,47 @@ mod tests {
         let m = w.finish();
         assert!(m.faces.len() <= 500 && !m.faces.is_empty());
         assert!(area(&m) > 200.0 * 200.0 * 0.8);
+    }
+
+    // a mesh lands near its budget, not far under it, where a coarser grid
+    // folds a noisy surface's triangles away faster than its cells: a
+    // scan-like blob of 180k triangles, welded to between a quarter of the
+    // budget and all of it
+    #[test]
+    fn a_noisy_scan_lands_near_the_budget() {
+        let (nu, nv) = (300_u16, 300_u16);
+        // a fixed noise (an LCG), up to 3/4 of a triangle's side
+        let mut seed = 1_u64;
+        let mut noise = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            f32::from(u16::try_from(seed >> 48).unwrap()) / f32::from(u16::MAX) - 0.5
+        };
+        let mut points = vec![];
+        for u in 0..nu {
+            for v in 0..nv {
+                let (u, v) = (
+                    f32::from(u) / f32::from(nu) * TAU,
+                    0.02 + f32::from(v) / f32::from(nv - 1) * (PI - 0.04),
+                );
+                let radius = 100.0 * (1.0 + 0.15 * (3.0 * u).sin() * (2.0 * v).sin()) + 3.0 * noise();
+                points.push([radius * v.sin() * u.cos(), radius * v.sin() * u.sin(), 1.3 * radius * v.cos()]);
+            }
+        }
+        let at = |u: u16, v: u16| points[usize::from(u % nu) * usize::from(nv) + usize::from(v)];
+        for budget in [30_000_usize, 40_000, 50_000, 60_000] {
+            let mut weld: Weld = Weld::new(Some(budget));
+            // as a scanner writes them: one half of each quad, then the other
+            for half in 0..2 {
+                for u in 0..nu {
+                    for v in 0..nv - 1 {
+                        let (here, next, across, up) = (at(u, v), at(u + 1, v), at(u + 1, v + 1), at(u, v + 1));
+                        weld.corners(if half == 0 { [here, across, next] } else { [here, up, across] }, ());
+                    }
+                }
+            }
+            let kept = weld.finish().faces.len();
+            assert!((budget.div_euclid(4)..=budget).contains(&kept), "{kept} triangles of {budget}");
+        }
     }
 
     // a long thin strip, welded, is still there: each axis has its cells

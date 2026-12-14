@@ -121,7 +121,8 @@ impl Purpose {
     }
 
     /// Of a mesh, how many triangles: all for the window; for a thumbnail,
-    /// past this many a mesh is welded to about this many (`weld.rs`).
+    /// past this many a mesh is welded to a quarter to all of this many
+    /// (`weld.rs`).
     /// Rendered against the whole of a 5M-triangle mesh (STL, OBJ and GLB,
     /// iris and llvmpipe), a mesh welded to 250k triangles differed in no
     /// pixel's coverage and by under 0.1 in mean color at 256 and 512

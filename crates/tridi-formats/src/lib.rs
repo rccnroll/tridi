@@ -202,10 +202,11 @@ pub struct ReadOptions {
     /// Whether to read the scalar fields ([`ScalarField`]).
     pub fields: bool,
     /// Of a mesh (PLY or OFF with faces), past this many triangles the mesh
-    /// is welded onto a grid as it is read, to about this many: every vertex
-    /// moved to the first of its cell, the triangles left with three corners
-    /// kept, once. What it covers stays covered, in memory set by the budget
-    /// (and 4 bytes per vertex), not by the file. None reads every triangle.
+    /// is welded onto a grid as it is read, to a quarter to all of this
+    /// many: every vertex moved to the first of its cell, the triangles left
+    /// with three corners kept, once. What it covers stays covered, in
+    /// memory set by the budget (and 4 bytes per vertex), not by the file.
+    /// None reads every triangle.
     /// A welded mesh says so ([`Cloud::sampled_from`]: the file's vertices),
     /// and has no scalar fields.
     pub triangles: Option<usize>,
