@@ -13,11 +13,14 @@ use std::{env, io, path::Path, time::Instant};
 /// the STEP helper's and Mesa's included. Past it an allocation fails and
 /// the thumbnailer dies, a failed thumbnail; the desktop is unaffected.
 ///
-/// Measured on a 16-core laptop, Mesa iris and llvmpipe: a cloud of any size
-/// needs under 1 GiB, most of it llvmpipe's threads and JIT on 16 cores; a
-/// 5M-triangle STL under 1 GiB, the same as an OBJ about 1.9 GiB. 2 GiB
-/// keeps those meshes; 1 GiB would fail them, and nothing else measured.
-const MEMORY_MAX: u64 = 2 << 30;
+/// Measured on a 16-core laptop at 512 pixels, Mesa iris and llvmpipe: a
+/// thumbnail reads a budget of any model (a cloud's sample, a mesh welded,
+/// a texture reduced), so its need doesn't grow with the file. STL, OBJ
+/// and GLB of 5M and 20M triangles, a 50M-point cloud, a glTF with a
+/// 16384 x 8192 texture and an 84 MB STEP assembly all render under 896
+/// MiB; under 768 MiB llvmpipe (its threads and JIT, most of what is
+/// reserved) fails some. 1.5 GiB leaves room for a machine with more cores.
+const MEMORY_MAX: u64 = 3 << 29;
 
 // }}}
 
