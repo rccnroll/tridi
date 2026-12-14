@@ -20,7 +20,7 @@ use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAss
 use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields, load_stl, open_file};
 use wavefront_obj::{mtl, obj};
 
-use crate::{Folder, sampled, texture};
+use crate::{Folder, streamed, texture};
 
 #[cfg(feature = "step")]
 use tridi_step::{StepError, StepMesh};
@@ -91,7 +91,7 @@ impl Purpose {
     /// about three times this at the peak (an OBJ, through `wavefront_obj`'s
     /// f64 vertices, six: a 189 MB OBJ took 1.2 GB). The window: what a
     /// laptop still has. A thumbnail reads a model whole, textures and all,
-    /// up to 64 MiB; past it, streamed and welded (`sampled.rs`), without its
+    /// up to 64 MiB; past it, streamed and welded (`streamed.rs`), without its
     /// textures, in about 200 MB whatever its size.
     fn model_bytes(self) -> u64 {
         match self {
@@ -180,7 +180,7 @@ pub fn load(path: &Path, grey: [f32; 3], purpose: Purpose, stop: &dyn Fn() -> bo
         "glb" | "gltf" | "obj" => match load_asset(path, &ext, purpose)? {
             Some(m) => m,
             // only a thumbnail's is ever None: the window's is read whole
-            None => sampled::load(path, &ext, purpose.triangles().unwrap_or(usize::MAX))?,
+            None => streamed::load(path, &ext, purpose.triangles().unwrap_or(usize::MAX))?,
         },
         // a solid is never empty: the helper sends only those with triangles
         #[cfg(feature = "step")]
@@ -294,7 +294,7 @@ pub fn up_for(gltf: bool) -> Vec3 {
 /// otherwise it's left out, and three-d-asset's error names it. The model's
 /// own file and those it names share `purpose`'s budget (`model_bytes`).
 /// None for a thumbnail's model over that budget: too big to read whole,
-/// it is streamed and welded (`sampled`).
+/// it is streamed and welded (`streamed`).
 fn load_asset(path: &Path, ext: &str, purpose: Purpose) -> LoadResult<Option<CpuModel>> {
     let asset = |source| LoadError::Asset {
         ext: ext.to_owned(),
@@ -514,7 +514,7 @@ impl Budget {
 
 // =========================================== Tests =========================================== {{{
 
-/// Fixtures for the tests of this module and of `sampled`.
+/// Fixtures for the tests of this module and of `streamed`.
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::*;

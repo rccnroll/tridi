@@ -59,7 +59,7 @@ pub(crate) fn read_stl(r: &mut dyn Source, len: u64, triangles: Option<usize>) -
     let got = read_up_to(r, &mut head)?;
     let count = head.get(80..84).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes);
     let binary = len == STL_HEAD + STL_FACET * u64::from(count) || !head.get(..got).unwrap_or_default().starts_with(b"solid");
-    let pass = |r: &mut dyn Source, each: &mut dyn FnMut(usize, [[f32; 3]; 3])| {
+    let pass = |r: &mut dyn Source, each: &mut dyn FnMut([[f32; 3]; 3])| {
         if binary {
             binary_facets(r, count, each)
         } else {
@@ -69,11 +69,11 @@ pub(crate) fn read_stl(r: &mut dyn Source, len: u64, triangles: Option<usize>) -
     };
     let mut kept: Vec<[[f32; 3]; 3]> = vec![];
     if triangles.is_none() {
-        pass(r, &mut |_, f| kept.push(f))?;
+        pass(r, &mut |f| kept.push(f))?;
         return stl(kept, None);
     }
     let mut weld: Weld = Weld::new(triangles);
-    pass(r, &mut |_, f| weld.corners(f, ()))?;
+    pass(r, &mut |f| weld.corners(f, ()))?;
     let mesh = weld.finish();
     let corner = |i: u32| {
         usize::try_from(i)
@@ -109,12 +109,12 @@ fn read_up_to(r: &mut dyn Source, buf: &mut [u8]) -> Result<usize, ReadError> {
     Ok(got)
 }
 
-/// `count` binary facets, each given to `each` with its number; how many.
-fn binary_facets(r: &mut dyn Source, count: u32, each: &mut dyn FnMut(usize, [[f32; 3]; 3])) -> Result<usize, ReadError> {
+/// `count` binary facets, each given to `each`.
+fn binary_facets(r: &mut dyn Source, count: u32, each: &mut dyn FnMut([[f32; 3]; 3])) -> Result<(), ReadError> {
     r.seek(SeekFrom::Start(STL_HEAD))?;
     let n = usize::try_from(count).map_err(|_err| "bad facet count")?;
     let mut rec = [0; 50];
-    for i in 0..n {
+    for _ in 0..n {
         r.read_exact(&mut rec)?;
         // the facet's normal (12 bytes) is left: it is the corners' anyway,
         // or zero, as many writers leave it
@@ -126,16 +126,16 @@ fn binary_facets(r: &mut dyn Source, count: u32, each: &mut dyn FnMut(usize, [[f
                     .map_or(f32::NAN, f32::from_le_bytes)
             })
         };
-        each(i, [corner(0), corner(1), corner(2)]);
+        each([corner(0), corner(1), corner(2)]);
     }
-    Ok(n)
+    Ok(())
 }
 
 /// The ascii facets (`facet` ... three `vertex x y z` ... `endfacet`), each
-/// given to `each` with its number; how many there were.
-fn ascii_facets(r: &mut dyn BufRead, each: &mut dyn FnMut(usize, [[f32; 3]; 3])) -> Result<usize, ReadError> {
+/// given to `each`.
+fn ascii_facets(r: &mut dyn BufRead, each: &mut dyn FnMut([[f32; 3]; 3])) -> Result<(), ReadError> {
     let mut lines = Lines::new(r, 0);
-    let (mut facets, mut corners) = (0, Vec::with_capacity(3));
+    let mut corners = Vec::with_capacity(3);
     while let Some(line) = lines.next_line()? {
         let mut words = line.split_whitespace();
         match words.next() {
@@ -146,14 +146,13 @@ fn ascii_facets(r: &mut dyn BufRead, each: &mut dyn FnMut(usize, [[f32; 3]; 3]))
             }
             Some("endfacet") => {
                 if let [a, b, c] = corners.as_slice() {
-                    each(facets, [*a, *b, *c]);
-                    facets += 1;
+                    each([*a, *b, *c]);
                 }
             }
             _ => {}
         }
     }
-    Ok(facets)
+    Ok(())
 }
 
 // }}}
@@ -389,10 +388,10 @@ mod tests {
         assert!(read_obj(&mut Cursor::new(b"v 0 0 0\nf 1 2 3\n"), Some(1)).is_err(), "out of range");
     }
 
-    // a big facet among many small ones is kept: a welded CAD part keeps
-    // its flat faces whole
+    // a big facet among many small ones is kept whole: its corners land in
+    // three cells
     #[test]
-    fn a_welded_stl_keeps_its_big_facets() {
+    fn a_welded_stl_keeps_a_big_facet_whole() {
         let (_, ascii, _) = strip(1000);
         let mut file = ascii;
         file.extend(b"facet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1000 0 0\nvertex 1000 900 0\nendloop\nendfacet\n");

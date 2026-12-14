@@ -26,8 +26,8 @@ mod folder;
 mod model;
 mod pick;
 mod render;
-mod sampled;
 mod scheme;
+mod streamed;
 #[cfg(test)]
 mod test_support;
 mod texture;

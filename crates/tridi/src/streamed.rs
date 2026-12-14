@@ -795,7 +795,7 @@ mod tests {
     // facing as they did, when it doesn't
     #[test]
     fn a_streamed_model_is_the_model_or_welded() {
-        let dir = folder("sampled");
+        let dir = folder("streamed");
         let n = 500;
         let (pos, idx) = strip(n);
         let blob = [vec![0; 4], pos, idx].concat();
