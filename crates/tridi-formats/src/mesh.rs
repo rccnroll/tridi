@@ -45,7 +45,10 @@ pub struct Stl {
 
 /// The STL at `path`, binary or ascii, about `triangles` of its facets
 /// (None: all). Binary when its size is the one its count gives, or when it
-/// doesn't start with `solid` (some binary headers do).
+/// doesn't start with `solid`; a `solid` file with no ascii facet is binary
+/// too (some binary headers start so). A binary file gives the whole facets
+/// it holds: its count's, or all of them when the count is 0 or past the
+/// file's end (a writer that never went back to it, a file cut short).
 pub fn load_stl(path: &Path, triangles: Option<usize>) -> FormatResult<Stl> {
     let f = open_file(path).map_err(FormatError::Io)?;
     let len = f.metadata().map_err(FormatError::Io)?.len();
@@ -65,13 +68,21 @@ pub(crate) fn read_stl(r: &mut dyn Source, len: u64, triangles: Option<usize>) -
     let got = read_up_to(r, &mut head)?;
     let count = head.get(80..84).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes);
     let binary = len == STL_HEAD + STL_FACET * u64::from(count) || !head.get(..got).unwrap_or_default().starts_with(b"solid");
+    let in_file = len.saturating_sub(STL_HEAD).div_euclid(STL_FACET);
+    let facets = if count == 0 { in_file } else { in_file.min(u64::from(count)) };
     let pass = |r: &mut dyn Source, each: &mut dyn FnMut([[f32; 3]; 3])| {
-        if binary {
-            binary_facets(r, count, each)
-        } else {
+        if !binary {
             r.seek(SeekFrom::Start(0))?;
-            ascii_facets(r, each)
+            let mut any = false;
+            let ascii = ascii_facets(r, &mut |f| {
+                any = true;
+                each(f);
+            });
+            if any || facets == 0 {
+                return ascii;
+            }
         }
+        binary_facets(r, facets, each)
     };
     let mut kept: Vec<[[f32; 3]; 3]> = vec![];
     if triangles.is_none() {
@@ -116,11 +127,10 @@ fn read_up_to(r: &mut dyn Source, buf: &mut [u8]) -> Result<usize, ReadError> {
 }
 
 /// `count` binary facets, each given to `each`.
-fn binary_facets(r: &mut dyn Source, count: u32, each: &mut dyn FnMut([[f32; 3]; 3])) -> Result<(), ReadError> {
+fn binary_facets(r: &mut dyn Source, count: u64, each: &mut dyn FnMut([[f32; 3]; 3])) -> Result<(), ReadError> {
     r.seek(SeekFrom::Start(STL_HEAD))?;
-    let n = usize::try_from(count).map_err(|_err| "bad facet count")?;
     let mut rec = [0; 50];
-    for _ in 0..n {
+    for _ in 0..count {
         r.read_exact(&mut rec)?;
         // the facet's normal (12 bytes) is left: it is the corners' anyway,
         // or zero, as many writers leave it
@@ -398,6 +408,25 @@ mod tests {
         let covered = area(&tris(&welded));
         assert!(covered > 100.0 * 100.0 * 0.85 && covered <= 100.0 * 100.0, "{covered}");
         assert!(read_obj(&mut Cursor::new(b"v 0 0 0\nf 1 2 3\n"), Some(1)).is_err(), "out of range");
+    }
+
+    // a binary STL whose count lies still gives the facets it holds: a count
+    // of 0 (a writer that never went back to it), a file cut short, a
+    // `solid` header (SolidWorks) with bytes after the last facet
+    #[test]
+    fn a_binary_stl_gives_the_facets_it_holds() {
+        let (bin, _, _) = strip(100);
+        let mut zero = bin.clone();
+        zero[80..84].copy_from_slice(&[0; 4]);
+        let cut = bin[..84 + 50 * 40 + 20].to_vec();
+        let mut solid = bin.clone();
+        solid[..6].copy_from_slice(b"solid ");
+        solid.extend([0, 0]);
+        for (name, file, facets) in [("count 0", zero, 100), ("cut", cut, 40), ("solid, trailing", solid, 100)] {
+            let len = u64::try_from(file.len()).unwrap();
+            let stl = read_stl(&mut Cursor::new(&file), len, None);
+            assert_eq!(stl.map(|s| s.positions.len()).ok(), Some(3 * facets), "{name}");
+        }
     }
 
     // each material name is looked up, not searched for; past `MATERIALS`
