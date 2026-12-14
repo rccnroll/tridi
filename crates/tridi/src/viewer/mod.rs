@@ -32,7 +32,7 @@ use winit::error::EventLoopError;
 
 use load::Source;
 
-use crate::{Cloud, LoadError, RenderError, Theme};
+use crate::{Cloud, LoadError, RenderError, Theme, count};
 use tridi_formats::color_byte;
 
 // }}}
@@ -118,7 +118,7 @@ pub enum ViewError {
     #[error("{name}: no points")]
     EmptyCloud { name: String },
     /// a cloud given with more or fewer colors than points
-    #[error("{name}: {colors} colors for {points} points")]
+    #[error("{name}: {} colors for {} points", count::full(*.colors), count::full(*.points))]
     ColorCount { name: String, points: usize, colors: usize },
     /// Every file failed: each one's name, and why.
     #[error("no file could be opened")]

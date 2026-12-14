@@ -10,7 +10,7 @@ use three_d::egui::{
 
 use super::{KEYS, document::Entry, load::State, normals::Line};
 use crate::{
-    FOV, FileId,
+    FOV, FileId, count,
     display::{ColorMode, point_size},
 };
 
@@ -130,7 +130,7 @@ pub(crate) fn overlay(
                         let more = match (loading, skipped) {
                             (true, _) => ", loading…".to_owned(),
                             (false, 0) => String::new(),
-                            (false, n) => format!(", {n} solids skipped"),
+                            (false, n) => format!(", {} solids skipped", count::short(*n)),
                         };
                         let size = (look.and_then(|l| l.size)).map_or_else(String::new, |px| format!(", {}", points_text(px)));
                         let colors = look
@@ -139,7 +139,7 @@ pub(crate) fn overlay(
                         (
                             f.visible,
                             look.and_then(|l| l.swatch),
-                            format!("{}{size}{colors}{more}", f.counted(*count, unit)),
+                            format!("{}{size}{colors}{more}", f.counted(*count, unit, count::short)),
                         )
                     }
                     State::Loading => (false, None, "loading…".to_owned()),
@@ -359,7 +359,7 @@ pub(crate) fn picks_panel(ui: &egui::Ui, view: &PanelView, over: Option<usize>, 
             let fill = ui.visuals().window_fill.gamma_multiply(PANEL_ALPHA);
             egui::Frame::popup(ui.style()).fill(fill).show(ui, |ui| {
                 if view.above > 0 {
-                    ui.weak(format!("↑ {} more", view.above));
+                    ui.weak(format!("↑ {} more", count::short(view.above)));
                 }
                 egui::Grid::new("picks").min_col_width(0.0).spacing([10.0, 4.0]).show(ui, |ui| {
                     for (n, cells, name, on) in &view.rows {
@@ -385,7 +385,7 @@ pub(crate) fn picks_panel(ui: &egui::Ui, view: &PanelView, over: Option<usize>, 
                     }
                 });
                 if view.below > 0 {
-                    ui.weak(format!("↓ {} more", view.below));
+                    ui.weak(format!("↓ {} more", count::short(view.below)));
                 }
                 ui.weak(status.unwrap_or("click a row or Ctrl+C to copy"));
             });

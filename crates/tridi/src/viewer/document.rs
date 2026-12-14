@@ -9,7 +9,7 @@ use three_d::AxisAlignedBoundingBox;
 
 use super::load::{Ready, State, Upload};
 use crate::{
-    Cloud, FileId, LoadError, LoadResult, PointsIn, Theme,
+    Cloud, FileId, LoadError, LoadResult, PointsIn, Theme, count,
     display::{ColorMode, Overrides},
     pick::Pick,
 };
@@ -183,12 +183,15 @@ impl Document {
 }
 
 impl Entry {
-    /// How many of its points or triangles are shown, `count` of `unit`:
-    /// `12 points`, or for a sample of a scan too big to hold, `showing 40000000
-    /// of 120000000 points`. What the legend and stdout say.
-    pub(crate) fn counted(&self, count: usize, unit: &str) -> String {
+    /// How many of its points or triangles are shown, `count` of `unit`,
+    /// each number written by `number`: `12 points`, or for a sample of a
+    /// scan too big to hold, `showing 40M of 120M points` in the legend
+    /// (`count::short`), `showing 40,000,000 of 120,000,000 points` on
+    /// stdout (`count::full`).
+    pub(crate) fn counted(&self, count: usize, unit: &str, number: fn(usize) -> String) -> String {
+        let count = number(count);
         match self.cloud.as_ref().and_then(|c| c.sampled_from) {
-            Some(all) => format!("showing {count} of {all} {unit}"),
+            Some(all) => format!("showing {count} of {} {unit}", number(all)),
             None => format!("{count} {unit}"),
         }
     }
@@ -241,14 +244,14 @@ fn done_line(e: &Entry, skipped: usize) -> Option<String> {
         String::new()
     };
     let skip = if skipped > 0 {
-        format!(", {skipped} solids skipped")
+        format!(", {} solids skipped", count::full(skipped))
     } else {
         String::new()
     };
     Some(format!(
         "{}: {}, extent [{:.3}, {:.3}, {:.3}]{tag}{skip}",
         e.name,
-        e.counted(*count, unit),
+        e.counted(*count, unit, count::full),
         size.x,
         size.y,
         size.z
@@ -316,8 +319,11 @@ mod tests {
         entry.cloud = Some(sample);
         assert_eq!(
             done_line(d.get(big).unwrap(), 0).as_deref(),
-            Some("s.pcd: showing 40000000 of 120000000 points, extent [1.000, 1.000, 1.000]")
+            Some("s.pcd: showing 40,000,000 of 120,000,000 points, extent [1.000, 1.000, 1.000]")
         );
+        // the legend says it short
+        let row = d.get(big).unwrap();
+        assert_eq!(row.counted(40_000_000, "points", count::short), "showing 40M of 120M points");
     }
 
     /// A piece of `count` points, its box from the origin to `max`, with

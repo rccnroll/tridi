@@ -20,6 +20,7 @@
 // ======================================== Sub-modules ======================================== {{{
 
 mod color;
+mod count;
 mod display;
 mod file_id;
 mod folder;

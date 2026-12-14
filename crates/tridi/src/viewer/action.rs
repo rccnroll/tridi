@@ -16,7 +16,7 @@ use super::{
     view::ViewState,
 };
 use crate::{
-    FOV, FileId, Style, Theme,
+    FOV, FileId, Style, Theme, count,
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     pick::{self, Pick},
     render::framing::radius,
@@ -437,7 +437,7 @@ fn copy_picks(doc: &Document, n: Option<usize>) -> Option<(String, String)> {
     let what = if picks.len() == 1 {
         "1 point".to_owned()
     } else {
-        format!("{} points", picks.len())
+        format!("{} points", count::short(picks.len()))
     };
     Some((text, format!("copied {what}")))
 }
