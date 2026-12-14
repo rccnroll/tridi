@@ -69,11 +69,12 @@ fn peak(f: impl FnOnce()) -> usize {
 mod tests {
     use super::*;
 
-    const THUMBNAIL: ReadOptions = ReadOptions {
-        points: Some(1000),
-        bytes: None,
-        fields: false,
-        triangles: Some(1000),
+    const THUMBNAIL: ReadOptions = {
+        let mut opts = ReadOptions::ALL;
+        opts.points = Some(1000);
+        opts.fields = false;
+        opts.triangles = Some(1000);
+        opts
     };
 
     // a thumbnail of a 12-24 MB cloud holds its 1000 points, not the file; and a
@@ -171,12 +172,8 @@ mod tests {
             " F".repeat(k)
         );
         fs::write(&path, fields_head + &"0\n".repeat(n)).unwrap();
-        let window = ReadOptions {
-            points: None,
-            bytes: Some(1 << 20),
-            fields: true,
-            triangles: None,
-        };
+        let mut window = ReadOptions::ALL;
+        window.bytes = Some(1 << 20);
         let held = peak(|| drop(load_cloud_with_fields(&path, window)));
         assert!(held < 2 << 20, "fields.pcd: {held} bytes held at once");
         fs::remove_dir_all(dir).unwrap();

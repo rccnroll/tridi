@@ -11,11 +11,12 @@ use tridi_formats::ReadOptions;
 pub fn split(data: &[u8]) -> Option<(&[u8], ReadOptions)> {
     let (&b, file) = data.split_last()?;
     let small = 1 + usize::from(b & 7);
-    let opts = ReadOptions {
-        points: (b & 0x08 == 0).then_some(small),
-        bytes: (b & 0x10 != 0).then_some(16 * small),
-        fields: b & 0x80 != 0,
-        triangles: (b & 0x20 == 0).then_some(small),
-    };
-    Some((file, if b & 0x40 == 0 { opts } else { ReadOptions::ALL }))
+    let mut opts = ReadOptions::ALL;
+    if b & 0x40 == 0 {
+        opts.points = (b & 0x08 == 0).then_some(small);
+        opts.bytes = (b & 0x10 != 0).then_some(16 * small);
+        opts.fields = b & 0x80 != 0;
+        opts.triangles = (b & 0x20 == 0).then_some(small);
+    }
+    Some((file, opts))
 }

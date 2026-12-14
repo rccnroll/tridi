@@ -108,20 +108,16 @@ impl Purpose {
     /// bigger one, and every triangle.
     fn read_options(self) -> ReadOptions {
         const POINTS_PER_256_PX: usize = 1_000_000;
+        let mut opts = ReadOptions::ALL;
         match self {
-            Self::View => ReadOptions {
-                points: None,
-                bytes: Some(VIEW_BYTES),
-                fields: true,
-                triangles: None,
-            },
-            Self::Thumbnail { .. } => ReadOptions {
-                points: Some(self.per_256_px(POINTS_PER_256_PX)),
-                bytes: None,
-                fields: false,
-                triangles: self.triangles(),
-            },
+            Self::View => opts.bytes = Some(VIEW_BYTES),
+            Self::Thumbnail { .. } => {
+                opts.points = Some(self.per_256_px(POINTS_PER_256_PX));
+                opts.fields = false;
+                opts.triangles = self.triangles();
+            }
         }
+        opts
     }
 
     /// Of a mesh, how many triangles: all for the window; for a thumbnail,

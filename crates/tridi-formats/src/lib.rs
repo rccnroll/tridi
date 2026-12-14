@@ -174,8 +174,17 @@ pub struct ScalarField {
     pub values: Vec<f32>,
 }
 
-/// What a read keeps of a file.
+/// What a read keeps of a file. Start from [`ReadOptions::ALL`] and set
+/// the fields wanted: it is `#[non_exhaustive]`, so a field added later
+/// breaks no caller.
+///
+/// ```
+/// let mut thumbnail = tridi_formats::ReadOptions::ALL;
+/// thumbnail.points = Some(1_000_000);
+/// thumbnail.fields = false;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReadOptions {
     /// At most about this many points, spread over the whole cloud; None
     /// for all. Enough to draw it small (a thumbnail), or to keep a huge
