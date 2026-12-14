@@ -176,6 +176,16 @@ mod tests {
         window.bytes = Some(1 << 20);
         let held = peak(|| drop(load_cloud_with_fields(&path, window)));
         assert!(held < 2 << 20, "fields.pcd: {held} bytes held at once");
+        // a welded mesh keeps what the weld holds, nothing reserved besides:
+        // 100k vertex rows (6 bytes each) under a header that claims a
+        // million, with room for them all in the budget
+        let path = dir.join("claims.ply");
+        let header = "ply\nformat ascii 1.0\nelement vertex 1000000\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n";
+        fs::write(&path, header.to_owned() + &"0 0 0\n".repeat(100_000)).unwrap();
+        let mut budget = ReadOptions::ALL;
+        budget.triangles = Some(1_000_000);
+        let held = peak(|| drop(load_cloud_with_fields(&path, budget)));
+        assert!(held < 4 << 20, "claims.ply: {held} bytes held at once");
         fs::remove_dir_all(dir).unwrap();
     }
 

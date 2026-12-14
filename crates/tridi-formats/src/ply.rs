@@ -70,10 +70,10 @@ pub(crate) fn read(r: &mut dyn Source, len: usize, opts: ReadOptions) -> Result<
     // uchar colors are 0..255, float ones 0..1
     let unit = |f: &Field, v: f64| color_byte(if f.kind.is_float() { narrow(v) } else { narrow(v) / 255.0 });
 
-    // capped by the file's size, as in pcd.rs, and a welded mesh's by its
-    // triangles: three vertices each at most
+    // capped by the file's size, as in pcd.rs; nothing for a welded mesh,
+    // whose vertices go to the weld, and whose mesh then replaces these
     let triangles = opts.triangles.filter(|_| welded);
-    let cap = sample.most(n.min(len)).min(triangles.map_or(usize::MAX, |t| t.saturating_mul(3)));
+    let cap = if welded { 0 } else { sample.most(n.min(len)) };
     let mut points = Vec::with_capacity(cap);
     let mut colors = rgb.map(|_| Vec::with_capacity(cap));
     // no capacity reserved: n comes from the header and a field costs a
