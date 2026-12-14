@@ -17,6 +17,7 @@ use three_d::{AxisAlignedBoundingBox, CpuModel, InnerSpace, Matrix, SquareMatrix
 use three_d_asset::Geometry;
 use winit::event_loop::EventLoopProxy;
 
+use super::merge::merged;
 use crate::{
     Cloud, FileId, Item, LoadResult, Purpose, auto_mode,
     display::{Caps, ColorMode},
@@ -297,6 +298,8 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
             }
         }
         Item::Mesh(m) => {
+            // as few parts as draw it: one draw call each, every frame
+            let m = merged(m);
             let (vertices, normals) = vertex_normals(&m);
             Ready {
                 vertices,
@@ -459,6 +462,35 @@ mod tests {
         for got in normals {
             assert!((Vec3::from(got) - want).magnitude() < 1e-5, "{got:?}");
         }
+    }
+
+    // an OBJ whose every triangle has a material of its own (a CAD export
+    // colored face by face) is drawn as one part, not one draw call a
+    // material: the reviewer's 100k-material OBJ took seconds a frame
+    #[test]
+    fn a_model_of_many_materials_is_one_part() {
+        use crate::test_support::tmp;
+        use std::fmt::Write as _;
+        let (mut obj, mut mtl) = ("mtllib many.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\n".to_owned(), String::new());
+        for k in 0..1000_u16 {
+            writeln!(
+                mtl,
+                "newmtl m{k}\nNs 10\nKa 0 0 0\nKd {} 0.5 0.25\nKs 0 0 0\nd 1\nillum 2",
+                f32::from(k) / 1000.0
+            )
+            .unwrap();
+            writeln!(obj, "usemtl m{k}\nf 1 2 3").unwrap();
+        }
+        tmp("many.mtl", mtl.as_bytes());
+        let path = tmp("many.obj", obj.as_bytes());
+        let mut parts = vec![];
+        load(&path, LIGHT.mesh, Purpose::View, &|| false, &mut |item| {
+            if let Upload::Mesh(m) = ready(item, LIGHT.tint(0), false).upload {
+                parts.push(m.geometries.len());
+            }
+        })
+        .unwrap();
+        assert_eq!(parts, [1]);
     }
 
     // the points picking uses are the reader's, not a copy of them

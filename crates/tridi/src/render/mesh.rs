@@ -3,8 +3,10 @@
 
 // ========================================== Imports ========================================== {{{
 
+use std::mem;
 use three_d::{
-    Blend, Camera, Context, CpuModel, Cull, HasContext, InnerSpace, Model, PhysicalMaterial, RenderTarget, Srgba, Vec3, WriteMask, context,
+    Blend, Camera, Context, CpuModel, Cull, HasContext, InnerSpace, Model, PhysicalMaterial, RenderTarget, Srgba, Vec3, Vec4, VertexBuffer,
+    WriteMask, context,
 };
 use three_d_asset::{Geometry as Shape, Indices};
 
@@ -14,9 +16,14 @@ use super::{RenderError, RenderResult, Shade, Style};
 
 // =========================================== Mesh ============================================ {{{
 
-/// A mesh on the GPU and its parts' own albedo, which a tint replaces only
-/// while it's on.
-type Piece = (Model<PhysicalMaterial>, Vec<Srgba>);
+/// A mesh on the GPU, with what a tint takes off its parts while it's on:
+/// their own albedo, and their vertex colors (which three-d multiplies by
+/// the albedo: a merged model's base colors are there), parked.
+struct Piece {
+    model: Model<PhysicalMaterial>,
+    albedo: Vec<Srgba>,
+    parked: Vec<Option<VertexBuffer<Vec4>>>,
+}
 
 /// A file's meshes: one, or a STEP file's solids.
 pub(super) struct Mesh {
@@ -73,9 +80,16 @@ impl Mesh {
         } else {
             (WriteMask::COLOR, Blend::TRANSPARENCY)
         };
-        for (model, albedo) in pieces.iter_mut() {
-            for (part, own) in model.iter_mut().zip(albedo.iter()) {
+        for p in pieces.iter_mut() {
+            for ((part, own), parked) in p.model.iter_mut().zip(&p.albedo).zip(&mut p.parked) {
                 part.material.albedo = tint.unwrap_or(*own);
+                // a tint is one color: the part's vertex colors are parked while
+                // it's on (on, colors there: park them; off, none there: back)
+                #[expect(deprecated, reason = "three-d 0.19's one way to take a mesh's colors off and put them back")]
+                let colors = part.geometry.colors_mut();
+                if tint.is_some() == colors.is_some() {
+                    mem::swap(colors, parked);
+                }
                 let see_through = part.material.is_transparent;
                 let states = &mut part.material.render_states;
                 states.cull = cull;
@@ -91,7 +105,7 @@ impl Mesh {
         if style.wire {
             mode(context::LINE);
         }
-        target.render(cam, pieces.iter().flat_map(|(model, _)| model.into_iter()), lights);
+        target.render(cam, pieces.iter().flat_map(|p| p.model.into_iter()), lights);
         if style.wire {
             mode(context::FILL);
         }
@@ -106,7 +120,8 @@ impl Mesh {
 fn upload(ctx: &Context, m: &CpuModel) -> RenderResult<Piece> {
     let model = Model::<PhysicalMaterial>::new(ctx, m).map_err(RenderError::Mesh)?;
     let albedo = model.iter().map(|part| part.material.albedo).collect();
-    Ok((model, albedo))
+    let parked = model.iter().map(|_| None).collect();
+    Ok(Piece { model, albedo, parked })
 }
 
 /// `model` with a normal per face: each triangle its own three vertices (their

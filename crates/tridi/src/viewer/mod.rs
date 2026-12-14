@@ -11,6 +11,7 @@ mod document;
 mod frame;
 mod input;
 mod load;
+mod merge;
 mod navigate;
 mod normals;
 mod overlay;
