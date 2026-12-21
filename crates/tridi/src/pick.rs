@@ -1,11 +1,11 @@
 //! Picking a cloud's point, or a mesh's surface, with the mouse: which point
-//! is under the cursor, which mesh a surface point is on, where a pick lands
-//! on screen, the line it prints on stdout, and what the picks panel shows
-//! and copies.
+//! is under the cursor, which mesh a surface point is on, the line it prints
+//! on stdout, and what the picks panel shows and copies.
 
 // ========================================== Imports ========================================== {{{
 
 use crate::{
+    camera::project::{ndc, to_px},
     file_id::FileId,
     math::{InnerSpace, Mat4, Vec3},
 };
@@ -126,26 +126,6 @@ pub fn short_name(name: &str, max: usize) -> String {
     format!("{start}…{end}")
 }
 
-/// `at` in normalized device coordinates, None if behind the eye or out of view.
-pub fn ndc(at: Vec3, mvp: Mat4) -> Option<Vec3> {
-    let c = mvp * at.extend(1.0);
-    if c.w <= 0.0 {
-        return None;
-    }
-    let n = c.truncate() / c.w;
-    (n.x.abs() <= 1.0 && n.y.abs() <= 1.0 && n.z.abs() <= 1.0).then_some(n)
-}
-
-/// From normalized device coordinates to logical px, origin top left.
-pub fn to_px(n: Vec3, size: (f32, f32)) -> (f32, f32) {
-    (f32::midpoint(n.x, 1.0) * size.0, f32::midpoint(1.0, -n.y) * size.1)
-}
-
-/// Where `at` is on screen (logical px, origin top left), None if it isn't.
-pub fn screen(at: Vec3, mvp: Mat4, size: (f32, f32)) -> Option<(f32, f32)> {
-    ndc(at, mvp).map(|n| to_px(n, size))
-}
-
 /// The point under `cursor`: among those within `radius` of it on screen,
 /// the one closest to the eye. Returns its place in `points` and its depth
 /// (to compare with other files' picks; smaller is closer).
@@ -193,8 +173,8 @@ pub fn is_click(from: (f32, f32), to: (f32, f32)) -> bool {
 mod tests {
     use super::*;
     use crate::{
+        camera::views::FOV,
         math::{Camera, Viewport, Zero, degrees, vec3},
-        render::FOV,
     };
 
     const SIZE: (f32, f32) = (200.0, 100.0);
@@ -235,13 +215,6 @@ mod tests {
     #[test]
     fn behind_the_camera_is_never_picked() {
         assert!(nearest(&[[0.0, 0.0, 100.0]], mvp(), SIZE, CENTER, PICK_RADIUS).is_none());
-    }
-
-    #[test]
-    fn screen_is_top_left_logical_pixels() {
-        let (x, y) = screen(vec3(0.0, 1.0, 0.0), mvp(), SIZE).unwrap();
-        assert!((x - 100.0).abs() < 1e-3 && y < 50.0, "up in the world is up on screen: {x} {y}");
-        assert!(screen(vec3(0.0, 0.0, 100.0), mvp(), SIZE).is_none());
     }
 
     /// What `path_of` and `copy` are given: each file's path, by id.

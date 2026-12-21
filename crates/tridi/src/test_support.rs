@@ -11,7 +11,17 @@ use std::{env, fs, path::PathBuf, process};
 use crate::Cloud;
 
 #[cfg(feature = "thumbnail")]
-use crate::render::quiet_stderr;
+use crate::{
+    math::{Camera, Viewport},
+    render::{Scene, quiet_stderr},
+};
+
+// what render's tests take from camera/, which render/ itself never imports
+#[cfg(feature = "thumbnail")]
+pub(crate) use crate::camera::{
+    project::unproject,
+    views::{FOV, iso, set_ortho},
+};
 
 // }}}
 
@@ -34,6 +44,12 @@ pub fn cloud(points: Vec<[f32; 3]>) -> Cloud {
 
 pub fn close(a: [f32; 3], b: [f32; 3]) -> bool {
     a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt() < 1e-3
+}
+
+/// `scene` framed as its thumbnail is.
+#[cfg(feature = "thumbnail")]
+pub fn framed(scene: &Scene) -> impl Fn(Viewport) -> Camera + '_ {
+    |vp| iso(&scene.bounds(), scene.up(), vp)
 }
 
 /// Headless GL on Mesa's llvmpipe from here on, GPU or not: the same

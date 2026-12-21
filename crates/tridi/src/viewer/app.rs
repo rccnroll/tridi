@@ -26,7 +26,6 @@ use winit::{
 use super::{
     Shown, ViewError, ViewResult, Viewer,
     action::{Action, Effects, Model, Panels, apply},
-    camera::parse_view,
     document::{Document, Finished},
     frame::{self, Mirror, Reads, fit_window},
     input::{self, mouse_button, wheel, wheel_either},
@@ -38,6 +37,7 @@ use super::{
 };
 use crate::{
     LoadError, Theme,
+    camera::copied::parse_view,
     file_id::FileId,
     model::{LoadResult, is_gltf, up_for},
     render::Input,

@@ -10,10 +10,10 @@ use egui::{
 
 use super::{KEYS, document::Entry, load::State, normals::Line};
 use crate::{
+    camera::views::FOV,
     count,
     display::{ColorMode, point_size},
     file_id::FileId,
-    render::FOV,
 };
 
 // }}}

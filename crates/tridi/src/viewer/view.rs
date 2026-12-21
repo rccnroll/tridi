@@ -3,11 +3,10 @@
 
 // ========================================== Imports ========================================== {{{
 
-use super::camera::{View, set_ortho, view_dir};
 use crate::{
+    camera::views::{FOV, Preset, fit, set_ortho, view_dir},
     display::Display,
     math::{AxisAlignedBoundingBox, Camera, Vec3, Viewport, degrees, vec3},
-    render::{FOV, framing::fit},
 };
 
 // }}}
@@ -24,7 +23,7 @@ pub(crate) struct ViewState {
     /// a placeholder until the first file frames it
     pub(crate) cam: Camera,
     /// 1 3 7 9: the view a file read later reframes, R back to iso
-    pub(crate) view: View,
+    pub(crate) view: Preset,
     /// Shift + wheel, [ ]: the field of view, degrees; in orthographic the
     /// height it shows at the target
     pub(crate) fov: f32,
@@ -60,7 +59,7 @@ impl ViewState {
         let cam = Camera::new_perspective(viewport, vec3(1.0, 1.0, 1.0), vec3(0.0, 0.0, 0.0), up, degrees(FOV), 0.01, 100.0);
         Self {
             cam,
-            view: View::Iso,
+            view: Preset::Iso,
             fov: FOV,
             ortho: false,
             axes: true,
@@ -105,7 +104,7 @@ mod tests {
     #[test]
     fn view_state_starts_as_today() {
         let mut v = ViewState::new(Vec3::unit_z());
-        assert_eq!(v.view, View::Iso);
+        assert_eq!(v.view, Preset::Iso);
         assert!((v.fov - FOV).abs() < f32::EPSILON, "fov {}", v.fov);
         assert!(v.axes && !v.grid && !v.ortho && !v.moved && !v.orbit_point);
         assert_eq!(v.up, Vec3::unit_z());

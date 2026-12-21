@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::{
     LIGHT, LoadError, RenderError,
+    camera::views::iso,
     color::{auto_shade, own_colors},
     model::{Item, Purpose, is_gltf, load, up_for},
     render::{Input, PointsIn, Scene, Shade, Style, headless, offscreen},
@@ -69,7 +70,7 @@ pub fn thumbnail(path: &Path, size: u32) -> ThumbnailResult<Thumbnail> {
     // for fields, which a thumbnail doesn't show
     let scene = Scene::new(&ctx, inputs, false, up_for(is_gltf(path)), THUMB_RAMP, LIGHT.scale())?;
     Ok(Thumbnail {
-        rgba: offscreen(&ctx, &scene, size, None, &styles),
+        rgba: offscreen(&ctx, &scene, size, None, &styles, &|vp| iso(&scene.bounds(), scene.up(), vp)),
         skipped,
     })
 }
@@ -81,8 +82,8 @@ pub fn thumbnail(path: &Path, size: u32) -> ThumbnailResult<Thumbnail> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::llvmpipe;
-    use std::{env, fs, path::PathBuf};
+    use crate::test_support::{llvmpipe, tmp};
+    use std::{env, fs, ops::Range, path::PathBuf};
 
     fn data(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name)
@@ -98,6 +99,17 @@ mod tests {
         let (pixels, _) = t.rgba.as_chunks::<4>();
         assert!(pixels.iter().any(|px| px[3] == 255), "something drawn");
         assert_eq!(pixels[0][3], 0, "a background in the corner");
+    }
+
+    // Review Focus 4: the thumbnail frames every part, not the first one
+    #[test]
+    fn a_thumbnail_frames_every_part() {
+        llvmpipe();
+        let obj = "o a\nv -10 0 0\nv -9 0 0\nv -9.5 1 0\nf 1 2 3\no b\nv 9 0 0\nv 10 0 0\nv 9.5 1 0\nf 4 5 6\n";
+        let t = thumbnail(&tmp("two.obj", obj.as_bytes()), 64).unwrap();
+        let (px, _) = t.rgba.as_chunks::<4>();
+        let drawn = |cols: Range<usize>| px.iter().enumerate().any(|(i, p)| cols.contains(&(i % 64)) && p[3] > 0);
+        assert!(drawn(0..16) && drawn(48..64), "both parts in the picture");
     }
 
     /// Guards the thumbnails against the viewer's color rework: the pixels,

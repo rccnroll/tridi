@@ -4,8 +4,8 @@
 // ========================================== Imports ========================================== {{{
 
 use crate::{
+    camera::project::{ndc, to_px},
     math::{InnerSpace, Mat4, Vec3, Vec4},
-    pick::{ndc, to_px},
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -297,8 +297,8 @@ fn to_f32(n: usize) -> f32 {
 mod tests {
     use super::*;
     use crate::{
+        camera::views::FOV,
         math::{Camera, SquareMatrix, Viewport, Zero, degrees, vec3},
-        render::FOV,
     };
     use std::f32::consts::PI;
 

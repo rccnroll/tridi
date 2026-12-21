@@ -23,7 +23,7 @@ use crate::{
     file_id::FileId,
     math::{AxisAlignedBoundingBox, CpuModel, Geometry, InnerSpace, Matrix, SquareMatrix, Vec3},
     model::{Item, LoadResult, Purpose, load, triangles},
-    render::framing::mesh_bounds,
+    render::bounds::mesh_bounds,
 };
 
 // }}}

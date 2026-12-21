@@ -3,7 +3,7 @@
 
 // ======================================== Sub-modules ======================================== {{{
 
-pub(crate) mod framing;
+pub(crate) mod bounds;
 mod guides;
 #[cfg(feature = "thumbnail")]
 mod headless;
@@ -11,6 +11,7 @@ mod mesh;
 #[cfg(feature = "thumbnail")]
 mod offscreen;
 mod points;
+pub(crate) mod readback;
 mod scene;
 mod smooth;
 mod types;
@@ -19,12 +20,13 @@ mod types;
 
 // ======================================== Re-exports ========================================= {{{
 
+pub use guides::view_height;
 #[cfg(feature = "thumbnail")]
 pub use headless::headless;
 #[cfg(feature = "thumbnail")]
 pub use offscreen::offscreen;
 pub use scene::Scene;
-pub use types::{FOV, Input, PointsIn, Shade, Style};
+pub use types::{Input, PointsIn, Shade, Style};
 
 // }}}
 

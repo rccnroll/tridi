@@ -6,7 +6,8 @@ use three_d::{ClearState, Context, DepthTexture2D, Interpolation, RenderTarget, 
 
 use crate::{
     file_id::FileId,
-    render::{Scene, Style, framing::iso, px_f32},
+    math::Camera,
+    render::{Scene, Style, px_f32},
 };
 
 // }}}
@@ -17,8 +18,16 @@ use crate::{
 /// `FileId(i)` with `styles[i]` but for the point size, which is the thumbnail's. On `bg`,
 /// opaque; without one, alpha 0 where nothing is drawn, straight alpha as
 /// PNG wants. Drawn at twice the size and averaged down 2×2: anti-aliasing
-/// for points too, which MSAA doesn't smooth.
-pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: Option<[f32; 3]>, styles: &[Style]) -> Vec<u8> {
+/// for points too, which MSAA doesn't smooth. `frame` gives the camera, for
+/// the viewport of that twice-size image.
+pub fn offscreen(
+    ctx: &Context,
+    scene: &Scene,
+    size: u32,
+    bg: Option<[f32; 3]>,
+    styles: &[Style],
+    frame: &dyn Fn(Viewport) -> Camera,
+) -> Vec<u8> {
     let big = size.saturating_mul(2);
     let color = Texture2D::new_empty::<[u8; 4]>(
         ctx,
@@ -31,7 +40,7 @@ pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: Option<[f32; 3]>, 
         Wrapping::ClampToEdge,
     );
     let depth = DepthTexture2D::new::<f32>(ctx, big, big, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
-    let cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(big, big));
+    let cam = frame(Viewport::new_at_origo(big, big));
     let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
     let [r, g, b, a] = bg.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
     target.clear(ClearState::color_and_depth(r, g, b, a, 1.0));
@@ -100,8 +109,8 @@ mod tests {
     use crate::{
         file_id::FileId,
         math::Camera,
-        render::{FOV, Input, PointsIn, Shade, Style, headless},
-        test_support::llvmpipe,
+        render::{Input, PointsIn, Shade, Style, headless},
+        test_support::{FOV, framed, iso, llvmpipe},
     };
     use three_d::Vec3;
 
@@ -132,7 +141,7 @@ mod tests {
         llvmpipe();
         let (ctx, _keep) = headless().unwrap();
         let (scene, style) = red_disc(&ctx);
-        let img = offscreen(&ctx, &scene, 64, None, &[style]);
+        let img = offscreen(&ctx, &scene, 64, None, &[style], &framed(&scene));
         let (px, _) = img.as_chunks::<4>();
         for (col, row) in [(0, 0), (63, 0), (0, 63), (63, 63)] {
             assert_eq!(px[row * 64 + col][3], 0, "corner ({col}, {row}): {:?}", px[row * 64 + col]);
@@ -148,7 +157,7 @@ mod tests {
         llvmpipe();
         let (ctx, _keep) = headless().unwrap();
         let (scene, style) = red_disc(&ctx);
-        let img = offscreen(&ctx, &scene, 64, None, &[style]);
+        let img = offscreen(&ctx, &scene, 64, None, &[style], &framed(&scene));
         let (px, _) = img.as_chunks::<4>();
         let at = |col: usize, row: usize| px[row * 64 + col];
         let mut edges = 0;
@@ -210,7 +219,7 @@ mod tests {
             }],
         };
         let scene = Scene::new(&ctx, vec![Input::Mesh(model)], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
-        let img = offscreen(&ctx, &scene, 64, None, &[Style::default()]);
+        let img = offscreen(&ctx, &scene, 64, None, &[Style::default()], &framed(&scene));
         let center = img.as_chunks::<4>().0[32 * 64 + 32];
         assert!(center[3] > 200 && center[0] > 100 && center[1] < 60, "center: {center:?}");
     }
@@ -221,7 +230,7 @@ mod tests {
         llvmpipe();
         let (ctx, _keep) = headless().unwrap();
         let (scene, style) = red_disc(&ctx);
-        let img = offscreen(&ctx, &scene, 64, Some(crate::LIGHT.bg), &[style]);
+        let img = offscreen(&ctx, &scene, 64, Some(crate::LIGHT.bg), &[style], &framed(&scene));
         assert!(img.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "a see-through pixel");
     }
 
@@ -243,7 +252,7 @@ mod tests {
             fields: vec![],
         });
         let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
-        let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[Style::default()]);
+        let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[Style::default()], &framed(&scene));
         assert_eq!(img.len(), 64 * 64 * 4);
         let dark = |rows: &[u8]| rows.chunks(4).filter(|p| p[0] < 128).count();
         let (top, bottom) = img.split_at(64 * 32 * 4);
@@ -277,7 +286,7 @@ mod tests {
                 tint,
                 ..Style::default()
             };
-            let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style]);
+            let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style], &framed(&scene));
             let i = (32 * 64 + 32) * 4;
             [img[i], img[i + 1], img[i + 2]].map(i32::from)
         };
@@ -348,7 +357,7 @@ mod tests {
             ..Style::default()
         };
         // on blue: a pixel with no blue left is all points
-        let img = offscreen(&ctx, &scene, 128, Some([0.0, 0.0, 1.0]), &[style]);
+        let img = offscreen(&ctx, &scene, 128, Some([0.0, 0.0, 1.0]), &[style], &framed(&scene));
         let (pixels, _) = img.as_chunks::<4>();
         let covered: Vec<u8> = pixels.iter().filter(|p| p[2] < 10).map(|p| p[0]).collect();
         assert!(covered.len() > 200, "{} covered pixels", covered.len());
@@ -417,7 +426,7 @@ mod tests {
             shade: Shade::Field(0),
             ..Style::default()
         };
-        let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style]);
+        let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style], &framed(&scene));
         for (col, row) in [(32, 32), (31, 32), (32, 31), (20, 40)] {
             let at = (row * 64 + col) * 4;
             let [red, green, blue] = [img[at], img[at + 1], img[at + 2]].map(i32::from);
@@ -447,7 +456,7 @@ mod tests {
                 shade: Shade::Normals,
                 ..Style::default()
             };
-            offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style])
+            offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style], &framed(&scene))
         };
         let odd = draw((0..points.len()).map(|k| [odd[k % 3], 0.0, odd[(k + 1) % 3]]).collect());
         let zero = draw(vec![[0.0; 3]; points.len()]);

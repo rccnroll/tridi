@@ -8,13 +8,6 @@ use three_d::CpuModel;
 
 // }}}
 
-// ========================================= Constants ========================================= {{{
-
-/// vertical field of view, degrees
-pub const FOV: f32 = 45.0;
-
-// }}}
-
 // =========================================== Input =========================================== {{{
 
 /// One opened file, ready for the GPU: a cloud or a mesh.

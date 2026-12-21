@@ -9,19 +9,24 @@ use std::slice;
 use three_d::{Event, Modifiers, MouseButton, PhysicalPoint};
 
 use super::{
-    camera::{View, ViewSpec, apply_view, orbit_around, orbit_step, pan_step, set_ortho, step_fov, view_text},
     document::{Document, Entry},
+    gestures::pans,
     load::State,
-    navigate::{ZOOM_MAX, ZOOM_MIN, navigate, pans},
     view::ViewState,
 };
 use crate::{
-    Theme, count,
+    Theme,
+    camera::{
+        copied::{ViewSpec, apply_view, view_text},
+        navigate::{ZOOM_MAX, ZOOM_MIN, navigate, orbit_around, orbit_step, pan_step},
+        views::{FOV, Preset, radius, set_ortho, step_fov},
+    },
+    count,
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     file_id::FileId,
     math::Vec3,
     pick::{self, Pick},
-    render::{FOV, Style, framing::radius},
+    render::Style,
 };
 
 // }}}
@@ -42,7 +47,7 @@ pub(crate) enum Switch {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Action {
     /// 1 3 7 9: frame the scene from this view
-    SetView(View),
+    SetView(Preset),
     /// R: the start's view and field of view
     Reset,
     /// O: orthographic or perspective
@@ -286,7 +291,7 @@ fn in_scene(doc: &Document) -> bool {
 
 /// Frames the scene from the view `v`, ortho and field of view as they
 /// are; files read later are framed the same way.
-fn set_view(m: &mut Model, v: View) {
+fn set_view(m: &mut Model, v: Preset) {
     m.view.view = v;
     m.view.moved = false;
     m.view.orbit_point = false;
@@ -299,7 +304,7 @@ fn set_view(m: &mut Model, v: View) {
 /// R: the start's view and field of view; orthographic stays as O left it.
 fn reset_view(m: &mut Model) {
     m.view.fov = FOV;
-    set_view(m, View::Iso);
+    set_view(m, Preset::Iso);
 }
 
 /// A double click on `at`, the scene's point under it: around it from
@@ -321,7 +326,7 @@ fn set_camera(m: &mut Model, v: ViewSpec) {
         let r = radius(&m.doc.bounds());
         let view = &mut m.view;
         view.fov = apply_view(&mut view.cam, v, r);
-        view.ortho = v.4;
+        view.ortho = v.ortho;
         view.moved = true;
         view.orbit_point = false;
     }
@@ -1153,8 +1158,8 @@ mod tests {
         (m.view.moved, m.view.orbit_point) = (true, true);
         apply(&mut m, Action::Orbit { dx: 30.0, dy: 10.0 });
         apply(&mut m, Action::Pan { dx: 1.0, dy: 1.0 });
-        assert_eq!(apply(&mut m, Action::SetView(View::Top)), Effects::default());
-        assert_eq!(m.view.view, View::Top);
+        assert_eq!(apply(&mut m, Action::SetView(Preset::Top)), Effects::default());
+        assert_eq!(m.view.view, Preset::Top);
         assert!(
             (m.view.cam.target() - vec3(1.0, 2.0, 3.0)).magnitude() < 1e-5,
             "{:?}",

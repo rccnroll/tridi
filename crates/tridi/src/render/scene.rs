@@ -11,7 +11,7 @@ use three_d::{
 
 use super::{
     Input, RenderError, RenderResult, Style,
-    framing::bounds,
+    bounds::bounds,
     guides::Guides,
     mesh::Mesh,
     points::{self, Edl, Points},
@@ -222,11 +222,11 @@ mod tests {
     #[cfg(feature = "thumbnail")]
     mod gl {
         use super::super::*;
-        use crate::render::{framing::view_height, guides::grid_step, mesh::tests::red};
+        use crate::render::{guides::grid_step, mesh::tests::red, view_height};
         use crate::{
             model::{Item, Purpose, load},
-            render::{PointsIn, framing::iso, headless, offscreen},
-            test_support::llvmpipe,
+            render::{PointsIn, headless, offscreen},
+            test_support::{framed, iso, llvmpipe},
         };
         use std::path::Path;
         use three_d::{Viewport, vec3};
@@ -263,7 +263,14 @@ mod tests {
 
         /// The scene as a thumbnail on white, its first two files in their own colors.
         fn image(ctx: &Context, scene: &Scene) -> Vec<u8> {
-            offscreen(ctx, scene, 64, Some([1.0; 3]), &[Style::default(), Style::default()])
+            offscreen(
+                ctx,
+                scene,
+                64,
+                Some([1.0; 3]),
+                &[Style::default(), Style::default()],
+                &framed(scene),
+            )
         }
 
         /// The pixels of `img` whose color is mostly `rgb`'s channel.
@@ -310,7 +317,7 @@ mod tests {
             llvmpipe();
             let (ctx, _keep) = headless().unwrap();
             let scene = two_squares(&ctx);
-            let img = offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]);
+            let img = offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene));
             assert_ne!(of(&img, RED), Vec::<usize>::new());
             assert_eq!(of(&img, BLUE), Vec::<usize>::new());
         }
@@ -321,15 +328,18 @@ mod tests {
             llvmpipe();
             let (ctx, _keep) = headless().unwrap();
             let scene = Scene::new(&ctx, the_box(), false, Vec3::unit_y(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
-            let filled = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
+            let filled = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
             let wire = Style {
                 wire: true,
                 ..Style::default()
             };
-            let lines = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[wire]));
+            let lines = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[wire], &framed(&scene)));
             assert!(lines > 50 && lines * 2 < filled, "wire {lines}, filled {filled}");
             // and back to filled for the next frame
-            assert_eq!(drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()])), filled);
+            assert_eq!(
+                drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene))),
+                filled
+            );
         }
 
         // one triangle facing down, seen from above: drawn, unless culled
@@ -352,12 +362,12 @@ mod tests {
                 [[0.0; 3]; 5],
             )
             .unwrap();
-            let both = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
+            let both = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
             let cull = Style {
                 cull: true,
                 ..Style::default()
             };
-            let front = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[cull]));
+            let front = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[cull], &framed(&scene)));
             assert!(both > 200 && front == 0, "both sides {both}, front only {front}");
         }
 
@@ -380,15 +390,18 @@ mod tests {
                 [[0.0; 3]; 5],
             )
             .unwrap();
-            let without = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
+            let without = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
             let cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(64, 64));
             assert_eq!(scene.grid_size(&cam), None);
             scene.set_grid(true);
             assert_eq!(scene.grid_size(&cam), Some(grid_step(view_height(&cam))));
-            let with = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()]));
+            let with = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
             assert!(with > without, "grid adds nothing: {with} vs {without}");
             scene.set_grid(false);
-            assert_eq!(drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()])), without);
+            assert_eq!(
+                drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene))),
+                without
+            );
         }
     }
 }

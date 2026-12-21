@@ -11,7 +11,6 @@ use winit::window::Window;
 use super::{
     ViewError, ViewResult,
     action::{Model, PANEL_ROWS, base_style, caps, file_styles, file_tint, layer_styles, legend_mode, legend_size, on},
-    camera::{depth_at, unproject},
     document::Entry,
     input::Input,
     load::State,
@@ -22,11 +21,12 @@ use super::{
 };
 use crate::{
     Theme,
+    camera::project::{self, unproject},
     display::{ColorMode, settings},
     file_id::FileId,
     math::{SquareMatrix, Vec3},
     pick,
-    render::Style,
+    render::{Style, readback::depth_near},
 };
 
 // }}}
@@ -142,7 +142,7 @@ pub(crate) fn redraw(
     // a double click's point, from the depth the scene left (the panels
     // come next); Some(None) on the background
     let surface = |px| {
-        let (px, depth) = depth_at(&screen, vp, px)?;
+        let (px, depth) = depth_near(&screen, vp, px)?;
         unproject(&m.view.cam, px, depth)
     };
     let orbit = reads.orbit_at.map(surface);
@@ -232,7 +232,7 @@ fn marks(m: &Model) -> Vec<(usize, (f32, f32))> {
     let shown = |file: Option<FileId>| file.is_none_or(|f| m.doc.get(f).is_some_and(on));
     (m.doc.picks.iter().enumerate())
         .filter(|(_, p)| shown(p.file))
-        .filter_map(|(n, p)| Some((n + 1, pick::screen(p.at, mvp, size)?)))
+        .filter_map(|(n, p)| Some((n + 1, project::screen(p.at, mvp, size)?)))
         .collect()
 }
 

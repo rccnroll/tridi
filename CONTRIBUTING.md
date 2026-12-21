@@ -60,15 +60,18 @@ way, down this list, and nothing depends on `tridi-cli`:
   rules; `view.rs` the camera and the view's state; `frame.rs` a frame and
   what it reads back; `services.rs` the clipboard and screenshots; `app.rs`
   the event loop; `load.rs` the loader threads; `window.rs` the window and
-  its GL; `camera.rs` the camera keys; `navigate.rs` the mouse's orbit, pan
-  and zoom; `overlay.rs` the legend and keys; `normals.rs` the normals
-  lines. What a file is (a cloud or a mesh, which way is up) in `model.rs`,
+  its GL; `gestures.rs` the double click, which drag pans and the wheel's
+  units; `overlay.rs` the legend and keys; `normals.rs` the normals
+  lines. The camera maths, no GL, in `src/camera/`: `views.rs` the views
+  and how a box is framed, the projection and field of view; `navigate.rs`
+  orbit, pan and zoom; `project.rs` points to screen pixels and back;
+  `copied.rs` the view as text. What a file is (a cloud or a mesh, which way is up) in `model.rs`,
   and its id in `file_id.rs`; the math and asset types in `math.rs`; the
   coloring rules and the two themes in `color.rs` and `theme.rs`. The scene
   in `src/render/`, which never imports `viewer/`: `types.rs` what it takes in, `scene.rs` the layers
   by file id, `points.rs` clouds with eye-dome lighting (`shaders/`),
-  `mesh.rs`, `guides.rs` the triad and grid, `framing.rs` the cameras (pure
-  math). Behind the `thumbnail` feature, for `tridi-cli` only and outside
+  `mesh.rs`, `guides.rs` the triad and grid, `bounds.rs` a file's box (pure
+  math), `readback.rs` the depth read back from a drawn frame. Behind the `thumbnail` feature, for `tridi-cli` only and outside
   the semver promise: `thumbnail.rs`, with `render/headless.rs`, the
   headless EGL context on the right GPU, and `render/offscreen.rs`, the
   offscreen render. The `step` feature (default) brings in `tridi-step`.

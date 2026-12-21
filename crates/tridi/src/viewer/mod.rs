@@ -6,13 +6,12 @@
 
 mod action;
 mod app;
-mod camera;
 mod document;
 mod frame;
+pub(crate) mod gestures;
 mod input;
 mod load;
 mod merge;
-mod navigate;
 mod normals;
 mod overlay;
 mod services;

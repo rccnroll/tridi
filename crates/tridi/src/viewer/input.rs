@@ -14,11 +14,10 @@ use winit::{
 
 use super::{
     action::{Action, Panels, Switch},
-    camera::{View, is_double},
-    navigate::{WHEEL_NOTCH, WHEEL_PIXEL},
+    gestures::{WHEEL_NOTCH, WHEEL_PIXEL, is_double},
     overlay::{Click, click, row},
 };
-use crate::{file_id::FileId, pick};
+use crate::{camera::views::Preset, file_id::FileId, pick};
 
 // }}}
 
@@ -74,10 +73,10 @@ impl Input {
         let flip = |switch| Action::Flip { switch, target };
         Some(match name {
             "r" => Action::Reset,
-            "9" => Action::SetView(View::Iso),
-            "1" => Action::SetView(View::Front),
-            "3" => Action::SetView(View::Right),
-            "7" => Action::SetView(View::Top),
+            "9" => Action::SetView(Preset::Iso),
+            "1" => Action::SetView(Preset::Front),
+            "3" => Action::SetView(Preset::Right),
+            "7" => Action::SetView(Preset::Top),
             "o" => Action::Ortho,
             "h" => step(-1.0, 0.0),
             "j" => step(0.0, 1.0),
@@ -437,9 +436,8 @@ pub(crate) fn mouse_button(b: WinitButton) -> Option<MouseButton> {
 mod tests {
     use super::*;
     use crate::{
-        render::FOV,
+        camera::views::{FOV, FOV_STEP, step_fov},
         viewer::KEYS,
-        viewer::camera::{FOV_STEP, step_fov},
     };
     use std::iter;
     use winit::{event::DeviceId, keyboard::SmolStr};
@@ -531,10 +529,10 @@ mod tests {
         let alt = Modifiers { alt: true, ..none };
         let cases = [
             (ch("r"), none, Some(Action::Reset)),
-            (ch("9"), none, Some(Action::SetView(View::Iso))),
-            (ch("1"), none, Some(Action::SetView(View::Front))),
-            (ch("3"), none, Some(Action::SetView(View::Right))),
-            (ch("7"), none, Some(Action::SetView(View::Top))),
+            (ch("9"), none, Some(Action::SetView(Preset::Iso))),
+            (ch("1"), none, Some(Action::SetView(Preset::Front))),
+            (ch("3"), none, Some(Action::SetView(Preset::Right))),
+            (ch("7"), none, Some(Action::SetView(Preset::Top))),
             (ch("o"), none, Some(Action::Ortho)),
             (ch("h"), none, Some(Action::Orbit { dx: -1.0, dy: 0.0 })),
             (ch("L"), shift, Some(Action::Pan { dx: 1.0, dy: 0.0 })),
