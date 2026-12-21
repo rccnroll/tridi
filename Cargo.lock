@@ -2518,6 +2518,7 @@ version = "3.3.0"
 dependencies = [
  "arboard",
  "data-url",
+ "egui",
  "futures-lite",
  "gltf",
  "glutin",

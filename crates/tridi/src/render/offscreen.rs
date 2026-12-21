@@ -5,7 +5,7 @@
 use three_d::{ClearState, Context, DepthTexture2D, Interpolation, RenderTarget, Texture2D, Viewport, Wrapping};
 
 use crate::{
-    FileId,
+    file_id::FileId,
     render::{Scene, Style, framing::iso, px_f32},
 };
 
@@ -98,7 +98,8 @@ fn mean_2x2(quad: [[u8; 4]; 4]) -> [u8; 4] {
 mod tests {
     use super::*;
     use crate::{
-        render::{Input, PointsIn, Shade, Style, headless},
+        file_id::FileId,
+        render::{FOV, Input, PointsIn, Shade, Style, headless},
         test_support::llvmpipe,
     };
     use three_d::Vec3;
@@ -312,7 +313,7 @@ mod tests {
         let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
         let [r, g, b] = bg;
         target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
-        let styles: Vec<(crate::FileId, Style)> = (0..).map(crate::FileId).zip(styles.iter().copied()).collect();
+        let styles: Vec<(FileId, Style)> = (0..).map(FileId).zip(styles.iter().copied()).collect();
         scene.render(&target, cam, &styles);
         target.read_color::<[u8; 4]>().into_iter().flatten().collect()
     }
@@ -384,7 +385,7 @@ mod tests {
         let mut cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(256, 256));
         let persp = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
         let (near, far) = (cam.z_near(), cam.z_far());
-        cam.set_orthographic_projection(2.0 * (crate::FOV.to_radians() / 2.0).tan(), near, far);
+        cam.set_orthographic_projection(2.0 * (FOV.to_radians() / 2.0).tan(), near, far);
         let ortho = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
         assert!(persp > 1000, "perspective outlines nothing: {persp}");
         assert!(ortho * 2 > persp, "ortho outlines {ortho}, perspective {persp}");

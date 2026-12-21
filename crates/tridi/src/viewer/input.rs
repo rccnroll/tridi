@@ -5,7 +5,7 @@
 // ========================================== Imports ========================================== {{{
 
 use std::time::Instant;
-use three_d::{Event, Modifiers, MouseButton, PhysicalPoint, egui};
+use three_d::{Event, Modifiers, MouseButton, PhysicalPoint};
 use winit::{
     event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent},
     keyboard::{Key, NamedKey},
@@ -18,7 +18,7 @@ use super::{
     navigate::{WHEEL_NOTCH, WHEEL_PIXEL},
     overlay::{Click, click, row},
 };
-use crate::{FileId, pick};
+use crate::{file_id::FileId, pick};
 
 // }}}
 
@@ -437,7 +437,7 @@ pub(crate) fn mouse_button(b: WinitButton) -> Option<MouseButton> {
 mod tests {
     use super::*;
     use crate::{
-        FOV,
+        render::FOV,
         viewer::KEYS,
         viewer::camera::{FOV_STEP, step_fov},
     };

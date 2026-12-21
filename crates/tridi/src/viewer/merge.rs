@@ -21,9 +21,11 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{collections::HashMap, iter::repeat_n};
-use three_d::{CpuMaterial, CpuModel, Mat4, Matrix, SquareMatrix, Srgba, Vec2, Vec3, Vec4};
-use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh};
 use tridi_formats::color_byte;
+
+use crate::math::{
+    self, CpuMaterial, CpuModel, Geometry, Indices, Mat4, Matrix, Positions, Primitive, SquareMatrix, Srgba, TriMesh, Vec2, Vec3, Vec4,
+};
 
 // }}}
 
@@ -201,8 +203,8 @@ impl Attributes {
         if let (Some(out), Some(n)) = (&mut self.normals, &t.normals) {
             out.extend(n.iter().map(|n| {
                 let n = (to_normal * n.extend(0.0)).truncate();
-                if three_d::InnerSpace::magnitude2(n) > 0.0 {
-                    three_d::InnerSpace::normalize(n)
+                if math::InnerSpace::magnitude2(n) > 0.0 {
+                    math::InnerSpace::normalize(n)
                 } else {
                     n
                 }
@@ -278,7 +280,7 @@ fn times(color: Srgba, by: Srgba) -> Srgba {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use three_d::{InnerSpace, vec3};
+    use crate::math::{InnerSpace, vec3};
     use three_d_asset::PointCloud;
 
     /// A triangle placed by `place`, in material `material`, its vertices

@@ -4,15 +4,17 @@
 
 // ========================================== Imports ========================================== {{{
 
-use std::borrow::Cow;
-use three_d::AxisAlignedBoundingBox;
-
 use super::load::{Ready, State, Upload};
 use crate::{
-    Cloud, FileId, LoadError, LoadResult, PointsIn, Theme, count,
+    Cloud, LoadError, Theme, count,
     display::{ColorMode, Overrides},
+    file_id::FileId,
+    math::AxisAlignedBoundingBox,
+    model::LoadResult,
     pick::Pick,
+    render::PointsIn,
 };
+use std::borrow::Cow;
 
 // }}}
 
@@ -265,8 +267,8 @@ fn done_line(e: &Entry, skipped: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::{AxisAlignedBoundingBox, Vec3, vec3};
     use crate::{DARK, LIGHT, display::Caps, test_support::cloud};
-    use three_d::{AxisAlignedBoundingBox, Vec3, vec3};
 
     /// A document of files named as given, in that order.
     fn doc<const N: usize>(names: [&str; N]) -> (Document, [FileId; N]) {

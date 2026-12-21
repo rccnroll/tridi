@@ -37,9 +37,11 @@ use super::{
     window::{Gl, scale, with_event_loop},
 };
 use crate::{
-    FileId, Input, LoadError, LoadResult, Theme, is_gltf,
+    LoadError, Theme,
+    file_id::FileId,
+    model::{LoadResult, is_gltf, up_for},
+    render::Input,
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
-    up_for,
 };
 
 // }}}

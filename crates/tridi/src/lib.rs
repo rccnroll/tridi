@@ -24,6 +24,7 @@ mod count;
 mod display;
 mod file_id;
 mod folder;
+mod math;
 mod model;
 mod pick;
 mod render;
@@ -55,14 +56,6 @@ pub use tridi_formats::{Cloud, FormatError, FormatResult, load_cloud, parse_clou
 #[cfg(feature = "step")]
 pub use tridi_step::{StepError, StepResult};
 pub use viewer::{APP_ID, KEYS, Shown, ViewError, ViewResult, Viewer, show};
-
-// for the modules: `crate::Scene`, not `crate::render::Scene`
-#[cfg(feature = "thumbnail")]
-use color::auto_shade;
-use color::{auto_mode, own_colors, split_normals};
-use file_id::FileId;
-use model::{Item, LoadResult, Purpose, is_gltf, load, triangles, up_for};
-use render::{FOV, Input, PointsIn, Scene, Shade, Style, px_f32, quiet_stderr};
 
 // }}}
 

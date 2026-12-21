@@ -3,10 +3,11 @@
 
 // ========================================== Imports ========================================== {{{
 
+use crate::{
+    math::{InnerSpace, Mat4, Vec3, Vec4},
+    pick::{ndc, to_px},
+};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use three_d::{InnerSpace, Mat4, Vec3, Vec4};
-
-use crate::pick::{ndc, to_px};
 
 // }}}
 
@@ -295,8 +296,12 @@ fn to_f32(n: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        math::{SquareMatrix, Viewport, Zero, degrees, vec3},
+        render::FOV,
+    };
     use std::f32::consts::PI;
-    use three_d::{Camera, SquareMatrix, Viewport, Zero, degrees, vec3};
+    use three_d::Camera;
 
     /// Looking down -Z at the origin from z = `d`, a `size` window: the
     /// camera matrix, the eye, and a world unit's size in px at the origin.
@@ -307,12 +312,12 @@ mod tests {
             eye,
             Vec3::zero(),
             Vec3::unit_y(),
-            degrees(crate::FOV),
+            degrees(FOV),
             d * 0.01,
             d * 10.0,
         );
         #[expect(clippy::as_conversions, clippy::cast_precision_loss, reason = "a small window")]
-        let px = size.1 as f32 / (2.0 * d * (crate::FOV.to_radians() / 2.0).tan());
+        let px = size.1 as f32 / (2.0 * d * (FOV.to_radians() / 2.0).tan());
         (cam.projection() * cam.view(), eye, px)
     }
 
@@ -460,7 +465,7 @@ mod tests {
             eye,
             Vec3::zero(),
             Vec3::unit_y(),
-            degrees(crate::FOV),
+            degrees(FOV),
             0.01,
             10.0,
         );

@@ -5,10 +5,11 @@
 
 // ========================================== Imports ========================================== {{{
 
+use crate::{
+    file_id::FileId,
+    math::{InnerSpace, Mat4, Vec3},
+};
 use std::ops::Range;
-use three_d::{InnerSpace, Mat4, Vec3};
-
-use crate::FileId;
 
 // }}}
 
@@ -191,7 +192,11 @@ pub fn is_click(from: (f32, f32), to: (f32, f32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use three_d::{Camera, Viewport, Zero, degrees, vec3};
+    use crate::{
+        math::{Viewport, Zero, degrees, vec3},
+        render::FOV,
+    };
+    use three_d::Camera;
 
     const SIZE: (f32, f32) = (200.0, 100.0);
     const CENTER: (f32, f32) = (100.0, 50.0);
@@ -203,7 +208,7 @@ mod tests {
             vec3(0.0, 0.0, 10.0),
             Vec3::zero(),
             Vec3::unit_y(),
-            degrees(crate::FOV),
+            degrees(FOV),
             0.1,
             100.0,
         );

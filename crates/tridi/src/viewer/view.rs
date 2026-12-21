@@ -3,10 +3,14 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{AxisAlignedBoundingBox, Camera, Vec3, Viewport, degrees, vec3};
-
 use super::camera::{View, set_ortho, view_dir};
-use crate::{FOV, display::Display, render::framing::fit};
+use three_d::Camera;
+
+use crate::{
+    display::Display,
+    math::{AxisAlignedBoundingBox, Vec3, Viewport, degrees, vec3},
+    render::{FOV, framing::fit},
+};
 
 // }}}
 

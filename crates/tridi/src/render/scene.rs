@@ -15,7 +15,7 @@ use super::{
     mesh::Mesh,
     points::{self, Edl, Points},
 };
-use crate::FileId;
+use crate::file_id::FileId;
 
 // }}}
 
@@ -208,7 +208,7 @@ mod tests {
         use super::super::*;
         use crate::render::{framing::view_height, guides::grid_step, mesh::tests::red};
         use crate::{
-            Item, Purpose, load,
+            model::{Item, Purpose, load},
             render::{PointsIn, framing::iso, headless, offscreen},
             test_support::llvmpipe,
         };

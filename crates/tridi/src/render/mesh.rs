@@ -262,7 +262,11 @@ pub(super) mod tests {
     // its vertices as they were
     #[test]
     fn an_stl_turns_smooth() {
-        use crate::{Item, LIGHT, Purpose, test_support::tmp};
+        use crate::{
+            LIGHT,
+            model::{Item, Purpose, load},
+            test_support::tmp,
+        };
         use std::{f32::consts::TAU, fmt::Write as _};
         let at = |k: u16, z: f32| {
             let a = TAU * f32::from(k % 24) / 24.0;
@@ -282,7 +286,7 @@ pub(super) mod tests {
             }
         }
         let mut model = None;
-        crate::load(&tmp("rod.stl", stl.as_bytes()), LIGHT.mesh, Purpose::View, &|| false, &mut |i| {
+        load(&tmp("rod.stl", stl.as_bytes()), LIGHT.mesh, Purpose::View, &|| false, &mut |i| {
             if let Item::Mesh(m) = i {
                 model = Some(m);
             }

@@ -5,10 +5,11 @@
 use std::path::Path;
 
 use crate::{
-    Input, Item, LIGHT, LoadError, PointsIn, Purpose, RenderError, Scene, Shade, Style, auto_shade, is_gltf, load, own_colors,
-    render::{headless, offscreen},
+    LIGHT, LoadError, RenderError,
+    color::{auto_shade, own_colors},
+    model::{Item, Purpose, is_gltf, load, up_for},
+    render::{Input, PointsIn, Scene, Shade, Style, headless, offscreen},
     theme::THUMB_RAMP,
-    up_for,
 };
 
 // }}}

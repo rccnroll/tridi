@@ -2,11 +2,13 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{Camera, Event, InnerSpace, MetricSpace, MouseButton, Vec3};
+use three_d::{Camera, Event, MouseButton};
 
 use super::camera::orbit;
-use crate::px_f32;
-use crate::render::framing::view_height;
+use crate::{
+    math::{InnerSpace, MetricSpace, Vec3},
+    render::{framing::view_height, px_f32},
+};
 
 // }}}
 
@@ -84,8 +86,11 @@ pub(crate) fn navigate(cam: &mut Camera, events: &mut [Event], dpr: f32, min: f3
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FOV;
-    use three_d::{Modifiers, PhysicalPoint, Viewport, Zero, degrees, vec3};
+    use crate::{
+        math::{Viewport, Zero, degrees, vec3},
+        render::FOV,
+    };
+    use three_d::{Modifiers, PhysicalPoint};
 
     fn motion(button: MouseButton, delta: (f32, f32)) -> Event {
         Event::MouseMotion {

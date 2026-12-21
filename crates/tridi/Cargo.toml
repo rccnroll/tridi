@@ -24,6 +24,7 @@ jpeg-decoder.workspace = true
 libc.workspace = true
 three-d.workspace = true
 three-d-asset.workspace = true
+egui.workspace = true
 gltf.workspace = true
 data-url.workspace = true
 wavefront_obj.workspace = true

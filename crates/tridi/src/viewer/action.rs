@@ -6,7 +6,7 @@
 
 use std::slice;
 
-use three_d::{Event, Modifiers, MouseButton, PhysicalPoint, Vec3};
+use three_d::{Event, Modifiers, MouseButton, PhysicalPoint};
 
 use super::{
     camera::{View, ViewSpec, apply_view, orbit_around, orbit_step, pan_step, set_ortho, step_fov, view_text},
@@ -16,10 +16,12 @@ use super::{
     view::ViewState,
 };
 use crate::{
-    FOV, FileId, Style, Theme, count,
+    Theme, count,
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
+    file_id::FileId,
+    math::Vec3,
     pick::{self, Pick},
-    render::framing::radius,
+    render::{FOV, Style, framing::radius},
 };
 
 // }}}
@@ -663,9 +665,9 @@ pub(crate) fn reset(doc: &mut Document, id: FileId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DARK, LIGHT, Shade, display::POINT_STEP, test_support::cloud};
+    use crate::math::{AxisAlignedBoundingBox, InnerSpace, Viewport, vec3};
+    use crate::{DARK, LIGHT, display::POINT_STEP, render::Shade, test_support::cloud};
     use std::iter;
-    use three_d::{AxisAlignedBoundingBox, InnerSpace, Viewport, vec3};
 
     #[test]
     fn esc_closes_the_picker_before_it_quits() {

@@ -63,9 +63,9 @@ way, down this list, and nothing depends on `tridi-cli`:
   its GL; `camera.rs` the camera keys; `navigate.rs` the mouse's orbit, pan
   and zoom; `overlay.rs` the legend and keys; `normals.rs` the normals
   lines. What a file is (a cloud or a mesh, which way is up) in `model.rs`,
-  and its id in `file_id.rs` (`crate::FileId`); the coloring rules and the
-  two themes in `color.rs` and `theme.rs`. The scene in `src/render/`, which
-  never imports `viewer/`: `types.rs` what it takes in, `scene.rs` the layers
+  and its id in `file_id.rs`; the math and asset types in `math.rs`; the
+  coloring rules and the two themes in `color.rs` and `theme.rs`. The scene
+  in `src/render/`, which never imports `viewer/`: `types.rs` what it takes in, `scene.rs` the layers
   by file id, `points.rs` clouds with eye-dome lighting (`shaders/`),
   `mesh.rs`, `guides.rs` the triad and grid, `framing.rs` the cameras (pure
   math). Behind the `thumbnail` feature, for `tridi-cli` only and outside

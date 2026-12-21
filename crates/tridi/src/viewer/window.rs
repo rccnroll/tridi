@@ -19,7 +19,7 @@ use std::{
     },
     time::Instant,
 };
-use three_d::{Context, GUI, HasContext, Vec3, Viewport, context, egui};
+use three_d::{Context, GUI, HasContext, context};
 use winit::{
     error::EventLoopError,
     event_loop::{ActiveEventLoop, EventLoop},
@@ -29,7 +29,11 @@ use winit::{
 };
 
 use super::{ViewError, ViewResult, load::UserEvent};
-use crate::{RenderError, Scene, Theme, quiet_stderr};
+use crate::{
+    RenderError, Theme,
+    math::{Vec3, Viewport},
+    render::{Scene, quiet_stderr},
+};
 
 // }}}
 

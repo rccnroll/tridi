@@ -11,7 +11,7 @@ use std::{env, fs, path::PathBuf, process};
 use crate::Cloud;
 
 #[cfg(feature = "thumbnail")]
-use crate::quiet_stderr;
+use crate::render::quiet_stderr;
 
 // }}}
 

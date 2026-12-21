@@ -5,7 +5,7 @@
 
 use glutin::prelude::*;
 use std::mem;
-use three_d::{ClearState, RenderTarget, SquareMatrix, Vec3};
+use three_d::{ClearState, RenderTarget};
 use winit::window::Window;
 
 use super::{
@@ -21,9 +21,12 @@ use super::{
     window::{Gl, scale, viewport, visuals},
 };
 use crate::{
-    FileId, Style, Theme,
+    Theme,
     display::{ColorMode, settings},
+    file_id::FileId,
+    math::{SquareMatrix, Vec3},
     pick,
+    render::Style,
 };
 
 // }}}

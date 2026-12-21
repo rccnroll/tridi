@@ -111,7 +111,7 @@ pub(crate) fn fit(bounds: &AxisAlignedBoundingBox, vp: Viewport, dir: Vec3, cam_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PointsIn;
+    use crate::render::PointsIn;
     use three_d::{CpuModel, Deg, Mat4};
     use three_d_asset::{Positions, Primitive, TriMesh};
 
@@ -192,7 +192,11 @@ mod tests {
     #[cfg(feature = "thumbnail")]
     mod gl {
         use super::*;
-        use crate::{Item, Purpose, load, render::headless, test_support::llvmpipe};
+        use crate::{
+            model::{Item, Purpose, load},
+            render::headless,
+            test_support::llvmpipe,
+        };
         use std::path::Path;
         use three_d::{Geometry as _, Model, PhysicalMaterial};
 

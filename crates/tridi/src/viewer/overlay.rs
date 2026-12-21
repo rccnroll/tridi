@@ -3,15 +3,17 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::egui::{
+use egui::{
     self,
     color_picker::{Alpha, color_picker_color32},
 };
 
 use super::{KEYS, document::Entry, load::State, normals::Line};
 use crate::{
-    FOV, FileId, count,
+    count,
     display::{ColorMode, point_size},
+    file_id::FileId,
+    render::FOV,
 };
 
 // }}}

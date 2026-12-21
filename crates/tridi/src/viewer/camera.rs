@@ -5,12 +5,14 @@
 // ========================================== Imports ========================================== {{{
 
 use std::time::{Duration, Instant};
-use three_d::{Camera, InnerSpace, MetricSpace, RenderTarget, ScissorBox, SquareMatrix, Vec3, Viewport, degrees, vec3, vec4};
-use three_d_asset::ProjectionType;
+use three_d::{Camera, RenderTarget, ScissorBox};
 
 use crate::{
-    px_f32,
-    render::framing::{iso_dir, view_height},
+    math::{InnerSpace, MetricSpace, ProjectionType, SquareMatrix, Vec3, Viewport, degrees, vec3, vec4},
+    render::{
+        framing::{iso_dir, view_height},
+        px_f32,
+    },
 };
 
 // }}}
@@ -294,9 +296,8 @@ pub(crate) fn apply_view(cam: &mut Camera, view: ViewSpec, radius: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FOV;
-    use crate::viewer::navigate::navigate;
-    use three_d::{Event, Modifiers, PhysicalPoint, Zero};
+    use crate::{math::Zero, render::FOV, viewer::navigate::navigate};
+    use three_d::{Event, Modifiers, PhysicalPoint};
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).magnitude() < 1e-5
@@ -550,7 +551,8 @@ mod tests {
     #[test]
     fn depth_read_unprojects_on_llvmpipe() {
         use crate::{
-            render::{Input, PointsIn, Shade, Style, framing::iso, headless},
+            file_id::FileId,
+            render::{Input, PointsIn, Scene, Shade, Style, framing::iso, headless},
             test_support::llvmpipe,
         };
         use three_d::{ClearState, DepthTexture2D, Interpolation, Texture2D, Wrapping};
@@ -565,7 +567,7 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = crate::Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
         let style = Style {
             shade: Shade::Tint,
             size: 3.0,
@@ -589,7 +591,7 @@ mod tests {
             set_ortho(&mut cam, ortho, FOV);
             let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
             target.clear(ClearState::color_and_depth(0.0, 0.0, 0.0, 1.0, 1.0));
-            scene.render(&target, &cam, &[(crate::FileId(0), style)]);
+            scene.render(&target, &cam, &[(FileId(0), style)]);
             let (px, d) = depth_at(&target, vp, (128.0, 128.0)).expect("no point around the center");
             let p = unproject(&cam, px, d).unwrap();
             assert!(p.z.abs() < 0.02 && p.x.abs() < 0.08 && p.y.abs() < 0.08, "ortho {ortho}: {p:?}");
