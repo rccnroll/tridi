@@ -193,10 +193,9 @@ pub fn is_click(from: (f32, f32), to: (f32, f32)) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        math::{Viewport, Zero, degrees, vec3},
+        math::{Camera, Viewport, Zero, degrees, vec3},
         render::FOV,
     };
-    use three_d::Camera;
 
     const SIZE: (f32, f32) = (200.0, 100.0);
     const CENTER: (f32, f32) = (100.0, 50.0);

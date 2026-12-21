@@ -99,6 +99,7 @@ mod tests {
     use super::*;
     use crate::{
         file_id::FileId,
+        math::Camera,
         render::{FOV, Input, PointsIn, Shade, Style, headless},
         test_support::llvmpipe,
     };
@@ -298,7 +299,7 @@ mod tests {
     }
 
     /// `scene` through `cam` at `size` px, background `bg`, RGBA top row first.
-    fn draw(ctx: &Context, scene: &Scene, cam: &three_d::Camera, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
+    fn draw(ctx: &Context, scene: &Scene, cam: &Camera, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
         let color = Texture2D::new_empty::<[u8; 4]>(
             ctx,
             size,

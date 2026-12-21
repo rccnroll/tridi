@@ -5,13 +5,16 @@
 
 use std::{cell::RefCell, convert::Infallible};
 use three_d::{
-    Camera, ClearState, Context, DepthTest, DepthTexture2D, HasContext, Interpolation, Program, RenderStates, RenderTarget, Texture2D,
-    Vec2, Vec3, VertexBuffer, Viewport, Wrapping, context, vec2,
+    ClearState, Context, DepthTest, DepthTexture2D, HasContext, Interpolation, Program, RenderStates, RenderTarget, Texture2D, Vec2, Vec3,
+    VertexBuffer, Viewport, Wrapping, context, vec2,
 };
 use three_d_asset::ProjectionType;
 
 use super::{PointsIn, RenderError, RenderResult, Shade, Style, px_f32};
-use crate::color::{field_range, range};
+use crate::{
+    color::{field_range, range},
+    math::Camera,
+};
 
 // }}}
 

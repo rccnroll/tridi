@@ -4,11 +4,9 @@
 // ========================================== Imports ========================================== {{{
 
 use super::camera::{View, set_ortho, view_dir};
-use three_d::Camera;
-
 use crate::{
     display::Display,
-    math::{AxisAlignedBoundingBox, Vec3, Viewport, degrees, vec3},
+    math::{AxisAlignedBoundingBox, Camera, Vec3, Viewport, degrees, vec3},
     render::{FOV, framing::fit},
 };
 

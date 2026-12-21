@@ -5,10 +5,10 @@
 // ========================================== Imports ========================================== {{{
 
 use std::time::{Duration, Instant};
-use three_d::{Camera, RenderTarget, ScissorBox};
+use three_d::{RenderTarget, ScissorBox};
 
 use crate::{
-    math::{InnerSpace, MetricSpace, ProjectionType, SquareMatrix, Vec3, Viewport, degrees, vec3, vec4},
+    math::{Camera, InnerSpace, MetricSpace, ProjectionType, SquareMatrix, Vec3, Viewport, degrees, vec3, vec4},
     render::{
         framing::{iso_dir, view_height},
         px_f32,

@@ -297,11 +297,10 @@ fn to_f32(n: usize) -> f32 {
 mod tests {
     use super::*;
     use crate::{
-        math::{SquareMatrix, Viewport, Zero, degrees, vec3},
+        math::{Camera, SquareMatrix, Viewport, Zero, degrees, vec3},
         render::FOV,
     };
     use std::f32::consts::PI;
-    use three_d::Camera;
 
     /// Looking down -Z at the origin from z = `d`, a `size` window: the
     /// camera matrix, the eye, and a world unit's size in px at the origin.

@@ -4,11 +4,12 @@
 
 use std::{cell::RefCell, convert::Infallible};
 use three_d::{
-    AxisAlignedBoundingBox, Blend, Camera, Context, DepthTest, HasContext, InnerSpace, Mat4, Program, RenderStates, RenderTarget, Vec3,
+    AxisAlignedBoundingBox, Blend, Context, DepthTest, HasContext, InnerSpace, Mat4, Program, RenderStates, RenderTarget, Vec3,
     VertexBuffer, WriteMask, context,
 };
 
 use super::{framing::view_height, points};
+use crate::math::Camera;
 
 // }}}
 

@@ -4,10 +4,11 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{AxisAlignedBoundingBox, Camera, CpuModel, InnerSpace, Mat4, SquareMatrix, Vec3, Viewport, degrees, vec3};
+use three_d::{AxisAlignedBoundingBox, CpuModel, InnerSpace, Mat4, SquareMatrix, Vec3, Viewport, degrees, vec3};
 use three_d_asset::{Geometry, ProjectionType};
 
 use super::{FOV, Input, px_f32};
+use crate::math::Camera;
 
 // }}}
 

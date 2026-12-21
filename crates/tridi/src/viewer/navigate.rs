@@ -2,11 +2,11 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{Camera, Event, MouseButton};
+use three_d::{Event, MouseButton};
 
 use super::camera::orbit;
 use crate::{
-    math::{InnerSpace, MetricSpace, Vec3},
+    math::{Camera, InnerSpace, MetricSpace, Vec3},
     render::{framing::view_height, px_f32},
 };
 

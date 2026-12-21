@@ -5,7 +5,8 @@
 
 use std::cell::RefCell;
 use three_d::{
-    AmbientLight, AxisAlignedBoundingBox, Camera, Context, DirectionalLight, HasContext, Program, RenderTarget, Srgba, Vec3, context,
+    AmbientLight, AxisAlignedBoundingBox, Camera as GlCamera, Context, DirectionalLight, HasContext, Program, RenderTarget, Srgba, Vec3,
+    context,
 };
 
 use super::{
@@ -15,7 +16,7 @@ use super::{
     mesh::Mesh,
     points::{self, Edl, Points},
 };
-use crate::file_id::FileId;
+use crate::{file_id::FileId, math::Camera};
 
 // }}}
 
@@ -154,12 +155,13 @@ impl Scene {
         // get different shades (white parts would read flat with the light
         // straight from the eye), and nothing facing us is ever in the dark
         let ctx = &self.ctx;
+        let gl_cam = gl_camera(cam);
         let ambient = AmbientLight::new(ctx, 0.35, Srgba::WHITE);
         let (view, up) = (cam.view_direction(), cam.up());
         let key = DirectionalLight::new(ctx, 1.6, Srgba::WHITE, view - up * 0.5 + view.cross(up) * 0.35);
         for (l, style) in shown(&self.layers, styles) {
             if let Kind::Mesh(mesh) = &l.kind {
-                mesh.borrow_mut().draw(ctx, target, cam, &[&ambient, &key], style);
+                mesh.borrow_mut().draw(ctx, target, &gl_cam, &[&ambient, &key], style);
             }
         }
         if shown(&self.layers, styles).any(|(l, _)| matches!(l.kind, Kind::Points(_))) {
@@ -171,6 +173,20 @@ impl Scene {
         }
         self.guides.draw(target, &self.program, cam, self.ramp[0]);
     }
+}
+
+// }}}
+
+// ========================================== Camera =========================================== {{{
+
+/// `cam` as three-d's own draws (the meshes') take it: its `Camera` is
+/// three-d-asset's, the one tridi holds, plus a tone and a color mapping,
+/// left at three-d's defaults.
+fn gl_camera(cam: &Camera) -> GlCamera {
+    // no constructor takes three-d-asset's: any camera, then `cam` over it
+    let mut gl = GlCamera::new_2d(cam.viewport());
+    *gl = cam.clone();
+    gl
 }
 
 // }}}
