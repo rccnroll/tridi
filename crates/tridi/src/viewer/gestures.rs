@@ -3,8 +3,8 @@
 
 // ========================================== Imports ========================================== {{{
 
+use egui::PointerButton;
 use std::time::{Duration, Instant};
-use three_d::MouseButton;
 
 // }}}
 
@@ -32,8 +32,8 @@ pub(crate) fn is_double(prev: Option<(Instant, (f32, f32))>, now: Instant, at: (
 }
 
 /// Whether a drag with button `b` pans: right or middle, or any with Shift.
-pub(crate) fn pans(b: MouseButton, shift: bool) -> bool {
-    matches!(b, MouseButton::Right | MouseButton::Middle) || shift
+pub(crate) fn pans(b: PointerButton, shift: bool) -> bool {
+    matches!(b, PointerButton::Secondary | PointerButton::Middle) || shift
 }
 
 // }}}

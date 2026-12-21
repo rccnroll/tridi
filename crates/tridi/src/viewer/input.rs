@@ -4,8 +4,9 @@
 
 // ========================================== Imports ========================================== {{{
 
+use egui::{Modifiers, PointerButton};
 use std::time::Instant;
-use three_d::{Event, Modifiers, MouseButton, PhysicalPoint};
+use three_d::{Event, MouseButton, PhysicalPoint};
 use winit::{
     event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent},
     keyboard::{Key, NamedKey},
@@ -14,10 +15,14 @@ use winit::{
 
 use super::{
     action::{Action, Panels, Switch},
-    gestures::{WHEEL_NOTCH, WHEEL_PIXEL, is_double},
+    gestures::{WHEEL_NOTCH, WHEEL_PIXEL, is_double, pans},
     overlay::{Click, click, row},
 };
-use crate::{camera::views::Preset, file_id::FileId, pick};
+use crate::{
+    camera::{ViewAction, navigate::Gesture, views::Preset},
+    file_id::FileId,
+    pick,
+};
 
 // }}}
 
@@ -31,9 +36,9 @@ pub(crate) struct Input {
     /// last cursor position, logical pixels
     pub(crate) cursor: Option<(f32, f32)>,
     /// the button held down on the view: the cursor's motion drags with it
-    button: Option<MouseButton>,
+    button: Option<PointerButton>,
     /// the button and where it was pressed with Shift, logical pixels
-    press: Option<(MouseButton, (f32, f32))>,
+    press: Option<(PointerButton, (f32, f32))>,
     /// where the left button was pressed without Shift, logical pixels: a
     /// click if released there, else a drag
     left_press: Option<(f32, f32)>,
@@ -67,23 +72,29 @@ impl Input {
         let name = name.as_str();
         let Modifiers { alt, ctrl, shift, .. } = self.mods;
         // vim's left, down, up, right: as a drag that way, with Shift a pan
-        let step = |dx, dy| if shift { Action::Pan { dx, dy } } else { Action::Orbit { dx, dy } };
+        let step = |dx, dy| {
+            if shift {
+                Action::View(ViewAction::Pan { dx, dy })
+            } else {
+                Action::View(ViewAction::Orbit { dx, dy })
+            }
+        };
         // a display key acts on the file under the mouse
         let target = self.target(p);
         let flip = |switch| Action::Flip { switch, target };
         Some(match name {
-            "r" => Action::Reset,
-            "9" => Action::SetView(Preset::Iso),
-            "1" => Action::SetView(Preset::Front),
-            "3" => Action::SetView(Preset::Right),
-            "7" => Action::SetView(Preset::Top),
-            "o" => Action::Ortho,
+            "r" => Action::View(ViewAction::Reset),
+            "9" => Action::View(ViewAction::SetView(Preset::Iso)),
+            "1" => Action::View(ViewAction::SetView(Preset::Front)),
+            "3" => Action::View(ViewAction::SetView(Preset::Right)),
+            "7" => Action::View(ViewAction::SetView(Preset::Top)),
+            "o" => Action::View(ViewAction::Ortho),
             "h" => step(-1.0, 0.0),
             "j" => step(0.0, 1.0),
             "k" => step(0.0, -1.0),
             "l" => step(1.0, 0.0),
-            "[" => Action::Fov(-1),
-            "]" => Action::Fov(1),
+            "[" => Action::View(ViewAction::Fov(-1)),
+            "]" => Action::View(ViewAction::Fov(1)),
             "+" | "=" => Action::Resize { target, by: 1 },
             "-" => Action::Resize { target, by: -1 },
             "escape" => Action::Escape,
@@ -99,18 +110,18 @@ impl Input {
                 if (self.panel_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y))) {
                     Action::CopyPicks(None)
                 } else {
-                    Action::CopyView
+                    Action::View(ViewAction::CopyView)
                 }
             }
-            "v" if ctrl => Action::Paste,
+            "v" if ctrl => Action::View(ViewAction::Paste),
             "c" => Action::Cycle(target),
             // meshes' wireframe, flat or smooth, back faces, the normals
             "w" => flip(Switch::Wire),
             "s" => flip(Switch::Shading),
             "b" => flip(Switch::Cull),
             "n" => flip(Switch::Normals),
-            "x" => Action::Axes,
-            "g" => Action::Grid,
+            "x" => Action::View(ViewAction::Axes),
+            "g" => Action::View(ViewAction::Grid),
             "i" => Action::Legend,
             "a" => Action::ToggleAll,
             _ => return None,
@@ -124,27 +135,27 @@ impl Input {
     /// scene Shift + click picks, Shift + right click takes the last pick
     /// off, and the second click of a double click orbits around the point
     /// under it.
-    pub(crate) fn button(&mut self, b: Option<MouseButton>, pressed: bool, dpr: f32) -> Option<Action> {
+    pub(crate) fn button(&mut self, b: Option<PointerButton>, pressed: bool, dpr: f32) -> Option<Action> {
         if let Some(n) = row(&self.panel_rows, self.cursor).filter(|_| pressed) {
             return match b {
-                Some(MouseButton::Left) => Some(Action::CopyPicks(Some(n))),
-                Some(MouseButton::Right) => Some(Action::Unpick(Some(n))),
+                Some(PointerButton::Primary) => Some(Action::CopyPicks(Some(n))),
+                Some(PointerButton::Secondary) => Some(Action::Unpick(Some(n))),
                 _ => None,
             };
         }
         if let Some(c) = click(&self.rows, &self.swatches, self.cursor).filter(|_| pressed) {
             self.button = None;
             return match (b, c) {
-                (Some(MouseButton::Left), Click::Swatch(id)) => Some(Action::OpenPicker(id)),
-                (Some(MouseButton::Left), Click::Row(id)) => Some(Action::Toggle(id)),
-                (Some(MouseButton::Right), Click::Swatch(id) | Click::Row(id)) => Some(Action::ResetFile(id)),
+                (Some(PointerButton::Primary), Click::Swatch(id)) => Some(Action::OpenPicker(id)),
+                (Some(PointerButton::Primary), Click::Row(id)) => Some(Action::Toggle(id)),
+                (Some(PointerButton::Secondary), Click::Swatch(id) | Click::Row(id)) => Some(Action::ResetFile(id)),
                 _ => None,
             };
         }
         // a button moves nothing by itself: the cursor's motion does
         self.button = b.filter(|_| pressed);
         let picked = shift_click(&mut self.press, self.cursor, self.mods.shift, b, pressed).map(|(b, at)| {
-            if b == MouseButton::Left {
+            if b == PointerButton::Primary {
                 Action::Pick(at)
             } else {
                 Action::Unpick(None)
@@ -157,21 +168,24 @@ impl Input {
         let now = Instant::now();
         if is_double(self.last_click, now, at) {
             self.last_click = None;
-            Some(Action::OrbitAt((at.0 * dpr, at.1 * dpr)))
+            Some(Action::View(ViewAction::OrbitAt((at.0 * dpr, at.1 * dpr))))
         } else {
             self.last_click = Some((now, at));
             None
         }
     }
 
-    /// The cursor moved to `logical` pixels (`physical` the same point): a
-    /// drag if a button is down on the view.
-    pub(crate) fn cursor(&mut self, logical: (f32, f32), physical: PhysicalPoint) -> Option<Action> {
-        let drag = (self.cursor.zip(self.button)).map(|((x, y), button)| Action::Drag {
-            button,
-            delta: (logical.0 - x, logical.1 - y),
-            at: physical,
-            mods: self.mods,
+    /// The cursor moved to `logical` pixels: a drag if a button is down on
+    /// the view, a pan or an orbit by the button and Shift.
+    pub(crate) fn cursor(&mut self, logical: (f32, f32)) -> Option<Action> {
+        let drag = (self.cursor.zip(self.button)).map(|((x, y), button)| {
+            let (dx, dy) = (logical.0 - x, logical.1 - y);
+            let g = if pans(button, self.mods.shift) {
+                Gesture::Pan { dx, dy }
+            } else {
+                Gesture::Orbit { dx, dy }
+            };
+            Action::View(ViewAction::Navigate(g))
         });
         self.cursor = Some(logical);
         drag
@@ -194,9 +208,9 @@ impl Input {
         }
         if self.mods.shift {
             // short of a notch, nothing: a pasted fov off the 5° grid stays
-            return fov_steps(&mut self.fov_wheel, -either).map(Action::Fov);
+            return fov_steps(&mut self.fov_wheel, -either).map(|n| Action::View(ViewAction::Fov(n)));
         }
-        Some(Action::Zoom { y, mods: self.mods })
+        Some(Action::View(ViewAction::Navigate(Gesture::Zoom { y })))
     }
 
     /// The mouse while the picker is open: egui's, as three-d's events for
@@ -207,7 +221,10 @@ impl Input {
     #[expect(clippy::option_option, reason = "taken or not, and what taking it does")]
     pub(crate) fn picker_event(&mut self, e: &WindowEvent, p: &Panels, dpr: f32, height: f32) -> Option<Option<Action>> {
         p.picker?;
-        let modifiers = self.mods;
+        let Modifiers {
+            alt, ctrl, shift, command, ..
+        } = self.mods;
+        let modifiers = three_d::Modifiers { alt, ctrl, shift, command };
         #[expect(clippy::wildcard_enum_match_arm, reason = "the mouse's events; the others go on as usual")]
         let gui = match e {
             WindowEvent::CursorMoved { position, .. } => {
@@ -228,7 +245,7 @@ impl Input {
                     return Some(Some(Action::ClosePicker));
                 }
                 let at = self.cursor.map(|c| gui_point(c, dpr, height));
-                mouse_button(*button).zip(at).map(|(button, position)| {
+                mouse_button(*button).and_then(gui_button).zip(at).map(|(button, position)| {
                     if pressed {
                         Event::MousePress {
                             button,
@@ -330,17 +347,17 @@ fn notches(pending: &mut f32, delta: f32) -> i32 {
 /// still down, it's the same button and it moved too little to be a drag (a
 /// Shift drag pans). Only left and right count.
 fn shift_click(
-    press: &mut Option<(MouseButton, (f32, f32))>,
+    press: &mut Option<(PointerButton, (f32, f32))>,
     cursor: Option<(f32, f32)>,
     shift: bool,
-    b: Option<MouseButton>,
+    b: Option<PointerButton>,
     pressed: bool,
-) -> Option<(MouseButton, (f32, f32))> {
+) -> Option<(PointerButton, (f32, f32))> {
     if pressed {
         // every press starts over: one without Shift leaves nothing behind
         *press = b
             .zip(cursor)
-            .filter(|(b, _)| shift && matches!(b, MouseButton::Left | MouseButton::Right));
+            .filter(|(b, _)| shift && matches!(b, PointerButton::Primary | PointerButton::Secondary));
         return None;
     }
     let (down, from) = press.take()?;
@@ -355,10 +372,10 @@ fn left_click(
     press: &mut Option<(f32, f32)>,
     cursor: Option<(f32, f32)>,
     shift: bool,
-    b: Option<MouseButton>,
+    b: Option<PointerButton>,
     pressed: bool,
 ) -> Option<(f32, f32)> {
-    let left = !shift && b == Some(MouseButton::Left);
+    let left = !shift && b == Some(PointerButton::Primary);
     if pressed {
         *press = cursor.filter(|_| left);
         return None;
@@ -395,6 +412,16 @@ fn gui_point((x, y): (f32, f32), dpr: f32, height: f32) -> PhysicalPoint {
     }
 }
 
+/// A button as three-d's egui reads it.
+fn gui_button(b: PointerButton) -> Option<MouseButton> {
+    match b {
+        PointerButton::Primary => Some(MouseButton::Left),
+        PointerButton::Secondary => Some(MouseButton::Right),
+        PointerButton::Middle => Some(MouseButton::Middle),
+        PointerButton::Extra1 | PointerButton::Extra2 => None,
+    }
+}
+
 /// A wheel turn in three-d's wheel units, up positive.
 pub(crate) fn wheel(delta: MouseScrollDelta, dpr: f32) -> f32 {
     wheel_xy(delta, dpr).1
@@ -418,12 +445,12 @@ fn wheel_xy(delta: MouseScrollDelta, dpr: f32) -> (f32, f32) {
 }
 
 /// The buttons that move the view, click legend rows and pick.
-pub(crate) fn mouse_button(b: WinitButton) -> Option<MouseButton> {
+pub(crate) fn mouse_button(b: WinitButton) -> Option<PointerButton> {
     #[expect(clippy::wildcard_enum_match_arm, reason = "the three buttons that move the view")]
     match b {
-        WinitButton::Left => Some(MouseButton::Left),
-        WinitButton::Right => Some(MouseButton::Right),
-        WinitButton::Middle => Some(MouseButton::Middle),
+        WinitButton::Left => Some(PointerButton::Primary),
+        WinitButton::Right => Some(PointerButton::Secondary),
+        WinitButton::Middle => Some(PointerButton::Middle),
         _ => None,
     }
 }
@@ -528,18 +555,18 @@ mod tests {
         let ctrl = Modifiers { ctrl: true, ..none };
         let alt = Modifiers { alt: true, ..none };
         let cases = [
-            (ch("r"), none, Some(Action::Reset)),
-            (ch("9"), none, Some(Action::SetView(Preset::Iso))),
-            (ch("1"), none, Some(Action::SetView(Preset::Front))),
-            (ch("3"), none, Some(Action::SetView(Preset::Right))),
-            (ch("7"), none, Some(Action::SetView(Preset::Top))),
-            (ch("o"), none, Some(Action::Ortho)),
-            (ch("h"), none, Some(Action::Orbit { dx: -1.0, dy: 0.0 })),
-            (ch("L"), shift, Some(Action::Pan { dx: 1.0, dy: 0.0 })),
-            (ch("j"), none, Some(Action::Orbit { dx: 0.0, dy: 1.0 })),
-            (ch("k"), none, Some(Action::Orbit { dx: 0.0, dy: -1.0 })),
-            (ch("["), none, Some(Action::Fov(-1))),
-            (ch("]"), none, Some(Action::Fov(1))),
+            (ch("r"), none, Some(Action::View(ViewAction::Reset))),
+            (ch("9"), none, Some(Action::View(ViewAction::SetView(Preset::Iso)))),
+            (ch("1"), none, Some(Action::View(ViewAction::SetView(Preset::Front)))),
+            (ch("3"), none, Some(Action::View(ViewAction::SetView(Preset::Right)))),
+            (ch("7"), none, Some(Action::View(ViewAction::SetView(Preset::Top)))),
+            (ch("o"), none, Some(Action::View(ViewAction::Ortho))),
+            (ch("h"), none, Some(Action::View(ViewAction::Orbit { dx: -1.0, dy: 0.0 }))),
+            (ch("L"), shift, Some(Action::View(ViewAction::Pan { dx: 1.0, dy: 0.0 }))),
+            (ch("j"), none, Some(Action::View(ViewAction::Orbit { dx: 0.0, dy: 1.0 }))),
+            (ch("k"), none, Some(Action::View(ViewAction::Orbit { dx: 0.0, dy: -1.0 }))),
+            (ch("["), none, Some(Action::View(ViewAction::Fov(-1)))),
+            (ch("]"), none, Some(Action::View(ViewAction::Fov(1)))),
             (ch("+"), none, Some(Action::Resize { target: None, by: 1 })),
             (ch("="), none, Some(Action::Resize { target: None, by: 1 })),
             (ch("-"), none, Some(Action::Resize { target: None, by: -1 })),
@@ -553,8 +580,8 @@ mod tests {
             (named(NamedKey::F12), none, Some(Action::Screenshot)),
             (ch("p"), none, Some(Action::PicksPanel)),
             (named(NamedKey::Delete), none, Some(Action::ClearPicks)),
-            (ch("c"), ctrl, Some(Action::CopyView)),
-            (ch("v"), ctrl, Some(Action::Paste)),
+            (ch("c"), ctrl, Some(Action::View(ViewAction::CopyView))),
+            (ch("v"), ctrl, Some(Action::View(ViewAction::Paste))),
             (ch("v"), none, None),
             (ch("c"), none, Some(Action::Cycle(None))),
             (
@@ -589,8 +616,8 @@ mod tests {
                     target: None,
                 }),
             ),
-            (ch("x"), none, Some(Action::Axes)),
-            (ch("g"), none, Some(Action::Grid)),
+            (ch("x"), none, Some(Action::View(ViewAction::Axes))),
+            (ch("g"), none, Some(Action::View(ViewAction::Grid))),
             (ch("i"), none, Some(Action::Legend)),
             (ch("a"), none, Some(Action::ToggleAll)),
             (ch("z"), none, None),
@@ -605,7 +632,7 @@ mod tests {
         i.cursor = Some((50.0, 105.0));
         assert_eq!(i.key(&ch("c"), &p), Some(Action::CopyPicks(None)));
         i.cursor = Some((50.0, 300.0));
-        assert_eq!(i.key(&ch("c"), &p), Some(Action::CopyView));
+        assert_eq!(i.key(&ch("c"), &p), Some(Action::View(ViewAction::CopyView)));
     }
 
     #[test]
@@ -672,7 +699,7 @@ mod tests {
 
     #[test]
     fn mouse_maps_to_actions() {
-        let (left, right) = (Some(MouseButton::Left), Some(MouseButton::Right));
+        let (left, right) = (Some(PointerButton::Primary), Some(PointerButton::Secondary));
         let (mut i, a, b) = laid_out();
         let dpr = 2.0;
         // legend: the row toggles, the swatch picks a color, right resets
@@ -703,19 +730,13 @@ mod tests {
         i.button(left, true, dpr);
         assert_eq!(i.button(left, false, dpr), None, "one click");
         i.button(left, true, dpr);
-        assert_eq!(i.button(left, false, dpr), Some(Action::OrbitAt((600.0, 600.0))));
+        assert_eq!(i.button(left, false, dpr), Some(Action::View(ViewAction::OrbitAt((600.0, 600.0)))));
         // a drag with a button down on the view
-        let at = PhysicalPoint { x: 620.0, y: 600.0 };
-        assert_eq!(i.cursor((310.0, 300.0), at), None, "no button down");
+        assert_eq!(i.cursor((310.0, 300.0)), None, "no button down");
         i.button(right, true, dpr);
         assert_eq!(
-            i.cursor((320.0, 305.0), at),
-            Some(Action::Drag {
-                button: MouseButton::Right,
-                delta: (10.0, 5.0),
-                at,
-                mods: Modifiers::default()
-            })
+            i.cursor((320.0, 305.0)),
+            Some(Action::View(ViewAction::Navigate(Gesture::Pan { dx: 10.0, dy: 5.0 })))
         );
         // the wheel: the picks panel scrolls, Alt sizes all, a legend row its file's,
         // Shift the field of view, anywhere else a zoom
@@ -736,13 +757,16 @@ mod tests {
         // the legend hidden: its rows are no target, the wheel zooms
         assert_eq!(
             i.wheel(notch, notch, &Panels::default()),
-            Some(Action::Zoom { y: notch, mods: i.mods })
+            Some(Action::View(ViewAction::Navigate(Gesture::Zoom { y: notch })))
         );
         i.cursor = Some((300.0, 300.0));
         i.mods.shift = true;
-        assert_eq!(i.wheel(0.0, notch, &legend()), Some(Action::Fov(-1)));
+        assert_eq!(i.wheel(0.0, notch, &legend()), Some(Action::View(ViewAction::Fov(-1))));
         i.mods.shift = false;
-        assert_eq!(i.wheel(notch, notch, &legend()), Some(Action::Zoom { y: notch, mods: i.mods }));
+        assert_eq!(
+            i.wheel(notch, notch, &legend()),
+            Some(Action::View(ViewAction::Navigate(Gesture::Zoom { y: notch })))
+        );
     }
 
     // Review Focus 4: a pasted fov off the 5° grid stays until a whole notch
@@ -759,8 +783,8 @@ mod tests {
         let p = Panels::default();
         assert_eq!(i.wheel(0.0, -WHEEL_NOTCH / 3.0, &p), None);
         assert_eq!(i.wheel(0.0, -WHEEL_NOTCH / 3.0, &p), None);
-        assert_eq!(i.wheel(0.0, -WHEEL_NOTCH / 2.0, &p), Some(Action::Fov(1)));
-        assert_eq!(i.wheel(0.0, WHEEL_NOTCH, &p), Some(Action::Fov(-1)));
+        assert_eq!(i.wheel(0.0, -WHEEL_NOTCH / 2.0, &p), Some(Action::View(ViewAction::Fov(1))));
+        assert_eq!(i.wheel(0.0, WHEEL_NOTCH, &p), Some(Action::View(ViewAction::Fov(-1))));
     }
 
     #[test]
@@ -805,25 +829,25 @@ mod tests {
 
     #[test]
     fn shift_click_not_drag() {
-        let (mut press, l) = (None, Some(MouseButton::Left));
+        let (mut press, l) = (None, Some(PointerButton::Primary));
         assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, l, true), None);
         assert_eq!(
             shift_click(&mut press, Some((11.0, 12.0)), true, l, false),
-            Some((MouseButton::Left, (11.0, 12.0)))
+            Some((PointerButton::Primary, (11.0, 12.0)))
         );
         // a drag pans, and without Shift (or with the middle button) nothing picks
         shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
         assert_eq!(shift_click(&mut press, Some((40.0, 10.0)), true, l, false), None);
         shift_click(&mut press, Some((10.0, 10.0)), false, l, true);
         assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), false, l, false), None);
-        let m = Some(MouseButton::Middle);
+        let m = Some(PointerButton::Middle);
         shift_click(&mut press, Some((10.0, 10.0)), true, m, true);
         assert_eq!(shift_click(&mut press, Some((10.0, 10.0)), true, m, false), None);
     }
 
     #[test]
     fn left_click_not_drag() {
-        let (mut press, l, r) = (None, Some(MouseButton::Left), Some(MouseButton::Right));
+        let (mut press, l, r) = (None, Some(PointerButton::Primary), Some(PointerButton::Secondary));
         assert_eq!(left_click(&mut press, Some((10.0, 10.0)), false, l, true), None);
         assert_eq!(left_click(&mut press, Some((11.0, 10.0)), false, l, false), Some((11.0, 10.0)));
         // a drag orbits; Shift picks; the right button pans
@@ -837,7 +861,7 @@ mod tests {
 
     #[test]
     fn shift_click_needs_shift_on_the_same_button_throughout() {
-        let (mut press, l, r) = (None, Some(MouseButton::Left), Some(MouseButton::Right));
+        let (mut press, l, r) = (None, Some(PointerButton::Primary), Some(PointerButton::Secondary));
         // pressed without Shift, released with it: no pick
         shift_click(&mut press, Some((10.0, 10.0)), true, l, true);
         shift_click(&mut press, Some((10.0, 10.0)), false, l, false);

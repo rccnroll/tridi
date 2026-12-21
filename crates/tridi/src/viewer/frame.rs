@@ -16,12 +16,14 @@ use super::{
     load::State,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Look, PanelView, draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
-    view::ViewState,
     window::{Gl, scale, viewport, visuals},
 };
 use crate::{
     Theme,
-    camera::project::{self, unproject},
+    camera::{
+        Framing, Guides, View, WindowMetrics,
+        project::{self, unproject},
+    },
     display::{ColorMode, settings},
     file_id::FileId,
     math::{SquareMatrix, Vec3},
@@ -91,13 +93,14 @@ impl Mirror {
 
     /// The scene's guides and ramp and egui's look set to the model's, where they differ.
     pub(crate) fn mirror(&mut self, gl: &mut Gl, m: &Model) {
-        if self.axes != m.view.axes {
-            gl.scene.set_axes(m.view.axes);
-            self.axes = m.view.axes;
+        let Guides { axes, grid } = m.view.guides();
+        if self.axes != axes {
+            gl.scene.set_axes(axes);
+            self.axes = axes;
         }
-        if self.grid != m.view.grid {
-            gl.scene.set_grid(m.view.grid);
-            self.grid = m.view.grid;
+        if self.grid != grid {
+            gl.scene.set_grid(grid);
+            self.grid = grid;
         }
         if self.theme.name != m.theme.name {
             gl.scene.set_ramp(m.theme.ramp, m.theme.scale());
@@ -130,12 +133,12 @@ pub(crate) fn redraw(
     let panel = panel_view(m);
     let looks = looks(m);
     let tint = m.panels.picker.and_then(|id| m.doc.get(id).and_then(file_tint));
-    let (dpr, vp) = (m.view.dpr, m.view.viewport);
+    let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
     let styles = styles(m, dpr);
     let screen = RenderTarget::screen(&gl.context, vp.width, vp.height);
     let [red, green, blue] = m.theme.bg;
     screen.clear(ClearState::color_and_depth(red, green, blue, 1.0, 1.0));
-    gl.scene.render(&screen, &m.view.cam, &styles);
+    gl.scene.render(&screen, m.view.cam(), &styles);
     // F12: the scene alone, the panels not drawn yet; three-d's
     // read_color gives the top row first
     let shot = reads.shot.then(|| (screen.read_color::<[u8; 4]>(), vp.width, vp.height));
@@ -143,7 +146,7 @@ pub(crate) fn redraw(
     // come next); Some(None) on the background
     let surface = |px| {
         let (px, depth) = depth_near(&screen, vp, px)?;
-        unproject(&m.view.cam, px, depth)
+        unproject(m.view.cam(), px, depth)
     };
     let orbit = reads.orbit_at.map(surface);
     // a Shift click on no cloud point: the surface under it, if any
@@ -161,11 +164,11 @@ pub(crate) fn redraw(
     let (legend, help) = (m.panels.legend, m.panels.help);
     let view = &m.view;
     let state = status_line(
-        view.ortho,
-        view.fov,
-        view.display.size_step,
-        view.orbit_point,
-        gl.scene.grid_size(&view.cam),
+        view.ortho(),
+        view.fov(),
+        m.display.size_step,
+        view.framing() == Framing::OrbitPoint,
+        gl.scene.grid_size(view.cam()),
     );
     let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
     let (hover, over) = (row(&input.rows, input.cursor), row(&input.panel_rows, input.cursor));
@@ -215,8 +218,12 @@ pub(crate) fn redraw(
 }
 
 /// The view told the window's size and scale as they are now.
-pub(crate) fn fit_window(view: &mut ViewState, w: &Window) {
-    view.set_window(viewport(w), scale(w), logical_size(w));
+pub(crate) fn fit_window(view: &mut View, w: &Window) {
+    view.set_window(WindowMetrics {
+        viewport: viewport(w),
+        dpr: scale(w),
+        logical: logical_size(w),
+    });
 }
 
 // }}}
@@ -226,8 +233,8 @@ pub(crate) fn fit_window(view: &mut ViewState, w: &Window) {
 /// Where the picks are on screen, numbered from 1: those of shown files,
 /// in view.
 fn marks(m: &Model) -> Vec<(usize, (f32, f32))> {
-    let mvp = m.view.cam.projection() * m.view.cam.view();
-    let size = m.view.logical;
+    let mvp = m.view.mvp();
+    let size = m.view.window().logical;
     // a surface pick of no one file always shows
     let shown = |file: Option<FileId>| file.is_none_or(|f| m.doc.get(f).is_some_and(on));
     (m.doc.picks.iter().enumerate())
@@ -263,14 +270,14 @@ fn panel_view(m: &Model) -> PanelView {
 /// The style of each layer drawn this frame, by its file's id, sizes in
 /// physical pixels at `dpr`.
 fn styles(m: &Model, dpr: f32) -> Vec<(FileId, Style)> {
-    let per_file = file_styles(&m.view.display, m.doc.entries(), m.theme, dpr);
+    let per_file = file_styles(&m.display, m.doc.entries(), m.theme, dpr);
     let files = m.doc.entries().iter().zip(per_file);
-    layer_styles(base_style(&m.view.display, dpr), files)
+    layer_styles(base_style(&m.display, dpr), files)
 }
 
 /// What each file's legend row says of how it's drawn.
 fn looks(m: &Model) -> Vec<Option<Look>> {
-    let all = &m.view.display;
+    let all = &m.display;
     (m.doc.entries().iter())
         .map(|f| {
             let State::Shown { caps, tint, .. } = &f.state else { return None };
@@ -289,7 +296,7 @@ fn looks(m: &Model) -> Vec<Option<Look>> {
 fn normals_on(m: &Model) -> Vec<usize> {
     (m.doc.entries().iter().enumerate())
         .filter(|(_, f)| {
-            let wanted = caps(f).is_some_and(|c| settings(&m.view.display, &f.overrides, c, [0.0; 3]).normals);
+            let wanted = caps(f).is_some_and(|c| settings(&m.display, &f.overrides, c, [0.0; 3]).normals);
             on(f) && wanted && !f.normals.1.is_empty()
         })
         .map(|(i, _)| i)
@@ -307,28 +314,25 @@ fn file_normals(i: usize, f: &Entry) -> FileNormals<'_> {
 /// N's lines of `files` as the view's camera sees them, `visible` each
 /// file's switch once it has a layer, the depth buffer read from `screen`
 /// (the scene drawn) only when they're recomputed.
-fn normal_lines(
-    cache: &mut NormalLines,
-    files: &[FileNormals],
-    view: &ViewState,
-    visible: &[Option<bool>],
-    screen: &RenderTarget,
-) -> Vec<Line> {
+fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], view: &View, visible: &[Option<bool>], screen: &RenderTarget) -> Vec<Line> {
     if files.is_empty() {
         return vec![];
     }
-    let cam = &view.cam;
-    let mvp = cam.projection() * cam.view();
-    let size = view.logical;
+    let cam = view.cam();
+    let mvp = view.mvp();
+    let WindowMetrics {
+        viewport: vp,
+        logical: size,
+        ..
+    } = view.window();
     let key = normals::key(mvp, size, visible, files.iter().map(|(i, p, _)| (*i, p.len())));
     let sight = Sight {
         mvp,
         eye: cam.position(),
-        along: view.ortho.then(|| cam.view_direction()),
+        along: view.ortho().then(|| cam.view_direction()),
         size,
     };
     let depth = || {
-        let vp = view.viewport;
         Some(DepthBuffer {
             values: screen.read_depth(),
             width: usize::try_from(vp.width).ok()?,

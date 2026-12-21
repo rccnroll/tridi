@@ -4,23 +4,13 @@
 
 // ========================================== Imports ========================================== {{{
 
-use std::slice;
-
-use three_d::{Event, Modifiers, MouseButton, PhysicalPoint};
-
 use super::{
     document::{Document, Entry},
-    gestures::pans,
     load::State,
-    view::ViewState,
 };
 use crate::{
     Theme,
-    camera::{
-        copied::{ViewSpec, apply_view, view_text},
-        navigate::{ZOOM_MAX, ZOOM_MIN, navigate, orbit_around, orbit_step, pan_step},
-        views::{FOV, Preset, radius, set_ortho, step_fov},
-    },
+    camera::{self, View, ViewAction, ViewRequest},
     count,
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     file_id::FileId,
@@ -46,43 +36,8 @@ pub(crate) enum Switch {
 /// One thing a user can do. A file's action names it by id; None is all files.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Action {
-    /// 1 3 7 9: frame the scene from this view
-    SetView(Preset),
-    /// R: the start's view and field of view
-    Reset,
-    /// O: orthographic or perspective
-    Ortho,
-    /// H J K L: an orbit step
-    Orbit { dx: f32, dy: f32 },
-    /// Shift + H J K L: a pan step
-    Pan { dx: f32, dy: f32 },
-    /// [ ], Shift + wheel: the field of view this many steps wider
-    Fov(i32),
-    /// a drag with `button` down, `delta` logical pixels, the cursor at `at`
-    Drag {
-        button: MouseButton,
-        delta: (f32, f32),
-        at: PhysicalPoint,
-        mods: Modifiers,
-    },
-    /// the wheel on the view, `y` wheel units
-    Zoom { y: f32, mods: Modifiers },
-    /// a double click at this physical pixel, from the top left: the next
-    /// frame reads the depth there
-    OrbitAt((f32, f32)),
-    /// what the frame found under a double click: orbit around it, or on
-    /// the background (None) reset
-    OrbitAround(Option<Vec3>),
-    /// Ctrl+C off the picks panel
-    CopyView,
-    /// Ctrl+V
-    Paste,
-    /// a view pasted
-    SetCamera(ViewSpec),
-    /// X: the axis triad
-    Axes,
-    /// G: the ground grid
-    Grid,
+    /// what the keys and the mouse do to the view
+    View(ViewAction),
     /// + -, Alt + wheel, the wheel on a legend row: the point size `by` steps bigger
     Resize { target: Option<FileId>, by: i32 },
     /// C: the next color mode
@@ -162,11 +117,13 @@ pub(crate) fn close_picker(picker: &mut Option<FileId>) -> bool {
 /// The picks panel's rows at most: the wheel scrolls the rest.
 pub(crate) const PANEL_ROWS: usize = 8;
 
-/// What an action changes: the files, the view and the panels, and the
-/// theme they're drawn in.
+/// What an action changes: the files, the view, how every file is drawn,
+/// the panels, and the theme they're drawn in.
 pub(crate) struct Model {
     pub(crate) doc: Document,
-    pub(crate) view: ViewState,
+    pub(crate) view: View,
+    /// how every file is drawn, unless its own overrides say otherwise
+    pub(crate) display: Display,
     pub(crate) panels: Panels,
     pub(crate) theme: &'static Theme,
 }
@@ -201,54 +158,18 @@ pub(crate) struct Effects {
 pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
     let mut fx = Effects::default();
     match a {
-        Action::SetView(v) => set_view(m, v),
-        Action::Reset => reset_view(m),
-        Action::Ortho => {
-            let v = &mut m.view;
-            v.ortho = !v.ortho;
-            set_ortho(&mut v.cam, v.ortho, v.fov);
+        Action::View(a) => {
+            let scene = in_scene(&m.doc).then(|| m.doc.bounds());
+            match camera::act(&mut m.view, scene.as_ref(), a) {
+                Some(ViewRequest::ReadDepth(px)) => fx.orbit_at = Some(px),
+                Some(ViewRequest::Copy { text, note }) => fx.clipboard = Some((text, note)),
+                Some(ViewRequest::Paste) => fx.paste = true,
+                None => {}
+            }
         }
-        Action::Orbit { dx, dy } => {
-            orbit_step(&mut m.view.cam, m.view.up, dx, dy);
-            m.view.moved = true;
-        }
-        Action::Pan { dx, dy } => {
-            pan_step(&mut m.view.cam, dx, dy);
-            // the target leaves the double-clicked point
-            m.view.orbit_point = false;
-            m.view.moved = true;
-        }
-        Action::Fov(steps) => {
-            let v = &mut m.view;
-            v.fov = step_fov(v.fov, steps);
-            set_ortho(&mut v.cam, v.ortho, v.fov);
-        }
-        Action::Drag { button, delta, at, mods } => {
-            // a pan takes the target off the double-clicked point
-            m.view.orbit_point &= !pans(button, mods.shift);
-            let e = Event::MouseMotion {
-                button: Some(button),
-                delta,
-                position: at,
-                modifiers: mods,
-                handled: false,
-            };
-            move_view(m, e);
-        }
-        Action::Zoom { y, mods } => move_view(m, wheel_event(y, mods)),
-        Action::OrbitAt(px) => fx.orbit_at = Some(px),
-        Action::OrbitAround(at) => double_clicked(m, at),
-        Action::CopyView => {
-            let text = view_text(&m.view.cam, m.view.fov, m.view.ortho);
-            fx.clipboard = Some((text, "copied the view".to_owned()));
-        }
-        Action::Paste => fx.paste = true,
-        Action::SetCamera(v) => set_camera(m, v),
-        Action::Axes => m.view.axes = !m.view.axes,
-        Action::Grid => m.view.grid = !m.view.grid,
-        Action::Resize { target, by } => resize(&mut m.view.display, &mut m.doc, target, by),
-        Action::Cycle(target) => cycle(&mut m.view.display, &mut m.doc, target),
-        Action::Flip { switch, target } => flip_switch(&mut m.view.display, &mut m.doc, switch, target),
+        Action::Resize { target, by } => resize(&mut m.display, &mut m.doc, target, by),
+        Action::Cycle(target) => cycle(&mut m.display, &mut m.doc, target),
+        Action::Flip { switch, target } => flip_switch(&mut m.display, &mut m.doc, switch, target),
         Action::Toggle(id) => toggle(&mut m.doc, id, &mut fx.lines),
         Action::ToggleAll => {
             for id in flip_all(m.doc.entries()) {
@@ -289,70 +210,6 @@ fn in_scene(doc: &Document) -> bool {
     doc.entries().iter().any(|f| f.in_scene)
 }
 
-/// Frames the scene from the view `v`, ortho and field of view as they
-/// are; files read later are framed the same way.
-fn set_view(m: &mut Model, v: Preset) {
-    m.view.view = v;
-    m.view.moved = false;
-    m.view.orbit_point = false;
-    // nothing to frame before the first piece
-    if in_scene(&m.doc) {
-        m.view.frame(&m.doc.bounds());
-    }
-}
-
-/// R: the start's view and field of view; orthographic stays as O left it.
-fn reset_view(m: &mut Model) {
-    m.view.fov = FOV;
-    set_view(m, Preset::Iso);
-}
-
-/// A double click on `at`, the scene's point under it: around it from
-/// now on, or on the background (None) the start's view, as R.
-fn double_clicked(m: &mut Model, at: Option<Vec3>) {
-    match at {
-        Some(p) => {
-            orbit_around(&mut m.view.cam, p);
-            m.view.moved = true;
-            m.view.orbit_point = true;
-        }
-        None => reset_view(m),
-    }
-}
-
-/// A pasted view, once there's a scene to look at.
-fn set_camera(m: &mut Model, v: ViewSpec) {
-    if in_scene(&m.doc) {
-        let r = radius(&m.doc.bounds());
-        let view = &mut m.view;
-        view.fov = apply_view(&mut view.cam, v, r);
-        view.ortho = v.ortho;
-        view.moved = true;
-        view.orbit_point = false;
-    }
-}
-
-/// A wheel turn of `y` units on the view, as three-d's controls take it.
-fn wheel_event(y: f32, mods: Modifiers) -> Event {
-    Event::MouseWheel {
-        delta: (0.0, y),
-        position: PhysicalPoint { x: 0.0, y: 0.0 },
-        modifiers: mods,
-        handled: false,
-    }
-}
-
-/// A mouse drag or wheel turn on the view: orbit, pan or zoom.
-fn move_view(m: &mut Model, mut e: Event) {
-    if !in_scene(&m.doc) {
-        return;
-    }
-    let v = &mut m.view;
-    v.moved = true;
-    let r = radius(&m.doc.bounds());
-    navigate(&mut v.cam, slice::from_mut(&mut e), v.dpr, r * ZOOM_MIN, r * ZOOM_MAX, v.up);
-}
-
 /// Turns the file `id` off or on, if it's shown; `lines` says so.
 fn toggle(doc: &mut Document, id: FileId, lines: &mut Vec<String>) {
     if let Some(f) = doc.get_mut(id)
@@ -370,9 +227,9 @@ fn pick_at(m: &mut Model, at: (f32, f32), fx: &mut Effects) {
     if !in_scene(&m.doc) {
         return;
     }
-    let mvp = m.view.cam.projection() * m.view.cam.view();
+    let window = m.view.window();
     // sizes in logical pixels, as the cursor is
-    let styles = file_styles(&m.view.display, m.doc.entries(), m.theme, 1.0);
+    let styles = file_styles(&m.display, m.doc.entries(), m.theme, 1.0);
     let clouds = m.doc.entries().iter().zip(&styles).filter_map(|(f, style)| {
         let c = f.cloud.as_ref().filter(|_| on(f))?;
         // a big point is picked anywhere it's drawn
@@ -380,9 +237,8 @@ fn pick_at(m: &mut Model, at: (f32, f32), fx: &mut Effects) {
         let radius = pick::PICK_RADIUS.max(size / 2.0);
         Some((f.id, c.points.as_slice(), radius))
     });
-    let Some((file, i)) = pick::under(clouds, mvp, m.view.logical, at) else {
-        let dpr = m.view.dpr;
-        fx.pick_at = Some((at.0 * dpr, at.1 * dpr));
+    let Some((file, i)) = pick::under(clouds, m.view.mvp(), window.logical, at) else {
+        fx.pick_at = Some((at.0 * window.dpr, at.1 * window.dpr));
         return;
     };
     let Some(c) = m.doc.get(file).and_then(|f| f.cloud.as_ref()) else {
@@ -670,8 +526,15 @@ pub(crate) fn reset(doc: &mut Document, id: FileId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{AxisAlignedBoundingBox, InnerSpace, Viewport, vec3};
-    use crate::{DARK, LIGHT, display::POINT_STEP, render::Shade, test_support::cloud};
+    use crate::camera::{
+        Framing, WindowMetrics,
+        copied::{ViewSpec, view_text},
+        navigate::Gesture,
+        views::Preset,
+    };
+    use crate::math::{AxisAlignedBoundingBox, InnerSpace, Vec3, Viewport, vec3};
+    use crate::{DARK, LIGHT, display::POINT_STEP, render::Shade, test_support::cloud, viewer::input::Input};
+    use egui::PointerButton;
     use std::iter;
 
     #[test]
@@ -1040,10 +903,21 @@ mod tests {
         assert_eq!(flip_all(doc.entries()), [ids[0]]);
     }
 
+    /// An 800×600 logical window at scale 2.
+    const WINDOW: WindowMetrics = WindowMetrics {
+        viewport: Viewport {
+            x: 0,
+            y: 0,
+            width: 1600,
+            height: 1200,
+        },
+        dpr: 2.0,
+        logical: (800.0, 600.0),
+    };
+
     /// A model of shown files, `clouds[i]` the i-th one's points, if it's
     /// a cloud, each on its own layer, in a box from the origin to (2, 4,
-    /// 6) (its points or not); the camera framed on them in an 800×600
-    /// logical window at scale 2.
+    /// 6) (its points or not); the camera framed on them in `WINDOW`.
     fn model(names: &[&str], clouds: Vec<Option<Vec<[f32; 3]>>>) -> (Model, Vec<FileId>) {
         let (mut doc, ids) = shown(names.iter().map(|_| tinted(&[])).collect());
         let bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
@@ -1051,14 +925,15 @@ mod tests {
             (f.name, f.given, f.bounds) = ((*name).to_owned(), (*name).to_owned(), bb);
             f.cloud = points.map(cloud);
         }
-        let mut view = ViewState::new(Vec3::unit_z());
-        view.set_window(Viewport::new_at_origo(1600, 1200), 2.0, (800.0, 600.0));
-        view.frame(&doc.bounds());
+        let mut view = View::new(Vec3::unit_z());
+        view.set_window(WINDOW);
+        view.scene_grew(&doc.bounds());
         let panels = Panels::default();
         (
             Model {
                 doc,
                 view,
+                display: Display::default(),
                 panels,
                 theme: &LIGHT,
             },
@@ -1098,7 +973,7 @@ mod tests {
     #[test]
     fn pick_on_a_cloud_prints_its_line() {
         let (mut m, _) = model(&["a.pcd"], vec![Some(vec![[1.0, 2.0, 3.0]])]);
-        assert_eq!(m.view.cam.target(), vec3(1.0, 2.0, 3.0));
+        assert_eq!(m.view.cam().target(), vec3(1.0, 2.0, 3.0));
         let fx = apply(&mut m, Action::Pick((400.0, 300.0)));
         assert_eq!(fx.lines, [pick::line("picked", &m.doc.picks[0], "a.pcd")]);
         assert_eq!(fx.lines, ["picked #0 1 2 3 a.pcd"]);
@@ -1142,9 +1017,9 @@ mod tests {
     #[test]
     fn copy_view_puts_the_view_text_on_the_clipboard() {
         let (mut m, _) = model(&["a.pcd"], vec![None]);
-        let text = view_text(&m.view.cam, m.view.fov, m.view.ortho);
+        let text = view_text(m.view.cam(), m.view.fov(), m.view.ortho());
         assert_eq!(
-            apply(&mut m, Action::CopyView),
+            apply(&mut m, Action::View(ViewAction::CopyView)),
             Effects {
                 clipboard: Some((text, "copied the view".to_owned())),
                 ..Effects::default()
@@ -1155,33 +1030,123 @@ mod tests {
     #[test]
     fn set_view_frames_the_document() {
         let (mut m, _) = model(&["a.pcd"], vec![None]);
-        (m.view.moved, m.view.orbit_point) = (true, true);
-        apply(&mut m, Action::Orbit { dx: 30.0, dy: 10.0 });
-        apply(&mut m, Action::Pan { dx: 1.0, dy: 1.0 });
-        assert_eq!(apply(&mut m, Action::SetView(Preset::Top)), Effects::default());
-        assert_eq!(m.view.view, Preset::Top);
+        apply(&mut m, Action::View(ViewAction::OrbitAround(Some(vec3(1.0, 1.0, 1.0)))));
+        apply(&mut m, Action::View(ViewAction::Orbit { dx: 30.0, dy: 10.0 }));
+        apply(&mut m, Action::View(ViewAction::Pan { dx: 1.0, dy: 1.0 }));
+        assert_eq!(apply(&mut m, Action::View(ViewAction::SetView(Preset::Top))), Effects::default());
         assert!(
-            (m.view.cam.target() - vec3(1.0, 2.0, 3.0)).magnitude() < 1e-5,
+            (m.view.cam().target() - vec3(1.0, 2.0, 3.0)).magnitude() < 1e-5,
             "{:?}",
-            m.view.cam.target()
+            m.view.cam().target()
         );
-        assert!(!m.view.moved && !m.view.orbit_point);
+        assert_eq!(m.view.framing(), Framing::Preset(Preset::Top));
     }
 
     #[test]
     fn a_pan_drag_leaves_the_double_clicked_point() {
         let (mut m, _) = model(&["a.pcd"], vec![None]);
-        apply(&mut m, Action::OrbitAround(Some(vec3(1.0, 1.0, 1.0))));
-        assert!(m.view.orbit_point && m.view.moved);
-        m.view.moved = false;
-        let drag = Action::Drag {
-            button: MouseButton::Right,
-            delta: (5.0, 0.0),
-            at: PhysicalPoint { x: 10.0, y: 10.0 },
-            mods: Modifiers::default(),
-        };
+        apply(&mut m, Action::View(ViewAction::OrbitAround(Some(vec3(1.0, 1.0, 1.0)))));
+        assert_eq!(m.view.framing(), Framing::OrbitPoint);
+        let drag = Action::View(ViewAction::Navigate(Gesture::Pan { dx: 5.0, dy: 0.0 }));
         assert_eq!(apply(&mut m, drag), Effects::default());
-        assert!(!m.view.orbit_point && m.view.moved);
+        assert_eq!(m.view.framing(), Framing::Moved);
+    }
+
+    /// The view's state in one letter: framed, moved, or orbiting a point.
+    fn state(v: &View) -> char {
+        match v.framing() {
+            Framing::Preset(_) => 'F',
+            Framing::Moved => 'M',
+            Framing::OrbitPoint => 'O',
+        }
+    }
+
+    /// The action of a drag on the view with `button` down.
+    fn drag(button: PointerButton, shift: bool) -> Action {
+        let mut i = Input::default();
+        i.mods.shift = shift;
+        i.cursor = Some((300.0, 300.0));
+        assert_eq!(i.button(Some(button), true, 2.0), None);
+        i.cursor((340.0, 320.0)).unwrap()
+    }
+
+    // what every action on the view leaves, before the first piece is in the
+    // scene and after, and what a file read later does to it
+    #[test]
+    fn view_actions_leave_it_framed_moved_or_on_a_point() {
+        let wheel = Input::default().wheel(24.0, 24.0, &Panels::default()).unwrap();
+        let spec = ViewSpec {
+            eye: vec3(9.0, 8.0, 7.0),
+            target: vec3(1.0, 1.0, 1.0),
+            up: Vec3::unit_z(),
+            fov: 30.0,
+            ortho: false,
+        };
+        // the state left from F, M and O and whether the camera changed,
+        // with nothing in the scene, then with a file in
+        let cases = [
+            (drag(PointerButton::Primary, false), ("FMO", false), ("MMO", true)),
+            (drag(PointerButton::Primary, true), ("FMM", false), ("MMM", true)),
+            (drag(PointerButton::Secondary, false), ("FMM", false), ("MMM", true)),
+            (drag(PointerButton::Middle, false), ("FMM", false), ("MMM", true)),
+            (wheel, ("FMO", false), ("MMO", true)),
+            (Action::View(ViewAction::Orbit { dx: 1.0, dy: 0.0 }), ("MMO", true), ("MMO", true)),
+            (Action::View(ViewAction::Pan { dx: 1.0, dy: 0.0 }), ("MMM", true), ("MMM", true)),
+            (
+                Action::View(ViewAction::OrbitAround(Some(vec3(0.5, 0.0, 0.0)))),
+                ("OOO", true),
+                ("OOO", true),
+            ),
+            (Action::View(ViewAction::OrbitAround(None)), ("FFF", false), ("FFF", true)),
+            (Action::View(ViewAction::SetCamera(spec)), ("FMO", false), ("MMM", true)),
+            (Action::View(ViewAction::Reset), ("FFF", false), ("FFF", true)),
+            (Action::View(ViewAction::SetView(Preset::Right)), ("FFF", false), ("FFF", true)),
+            (Action::View(ViewAction::SetView(Preset::Top)), ("FFF", false), ("FFF", true)),
+            (Action::View(ViewAction::SetView(Preset::Iso)), ("FFF", false), ("FFF", true)),
+            (Action::View(ViewAction::Ortho), ("FMO", true), ("FMO", true)),
+            (Action::View(ViewAction::Fov(1)), ("FMO", true), ("FMO", true)),
+            (Action::View(ViewAction::OrbitAt((3.0, 4.0))), ("FMO", false), ("FMO", false)),
+            (Action::View(ViewAction::CopyView), ("FMO", false), ("FMO", false)),
+            (Action::View(ViewAction::Paste), ("FMO", false), ("FMO", false)),
+            (Action::View(ViewAction::Axes), ("FMO", false), ("FMO", false)),
+            (Action::View(ViewAction::Grid), ("FMO", false), ("FMO", false)),
+        ];
+        let starts = [
+            None,
+            Some(Action::View(ViewAction::Orbit { dx: 1.0, dy: 1.0 })),
+            Some(Action::View(ViewAction::OrbitAround(Some(vec3(1.0, 1.0, 1.0))))),
+        ];
+        let seen = |m: &Model| m.view.mvp();
+        for (a, empty, full) in cases {
+            for (in_scene, (left, changed)) in [(false, empty), (true, full)] {
+                for (start, want) in starts.into_iter().zip(left.chars()) {
+                    let what = format!("{a:?} after {start:?}, a file in the scene: {in_scene}");
+                    let (mut m, ids) = model(&["a.pcd"], vec![None]);
+                    if !in_scene {
+                        m.doc.get_mut(ids[0]).unwrap().in_scene = false;
+                        m.view = View::new(Vec3::unit_z());
+                        m.view.set_window(WINDOW);
+                    }
+                    apply(&mut m, Action::View(ViewAction::SetView(Preset::Front)));
+                    if let Some(s) = start {
+                        apply(&mut m, s);
+                    }
+                    let before = seen(&m);
+                    apply(&mut m, a);
+                    assert_eq!(state(&m.view), want, "{what}");
+                    let after = seen(&m);
+                    assert_eq!(after != before, changed, "{what}: the camera");
+                    // a file read later: a framed view shows it all, any other stays
+                    let grown = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(20.0, 4.0, 6.0)]);
+                    m.view.scene_grew(&grown);
+                    if want == 'F' {
+                        assert_eq!(m.view.cam().target(), vec3(10.0, 2.0, 3.0), "{what}: a file later");
+                    } else {
+                        assert_eq!(seen(&m), after, "{what}: a file later");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1202,14 +1167,14 @@ mod tests {
             }
         );
         assert_eq!(
-            apply(&mut m, Action::Paste),
+            apply(&mut m, Action::View(ViewAction::Paste)),
             Effects {
                 paste: true,
                 ..Effects::default()
             }
         );
         assert_eq!(
-            apply(&mut m, Action::OrbitAt((3.0, 4.0))),
+            apply(&mut m, Action::View(ViewAction::OrbitAt((3.0, 4.0)))),
             Effects {
                 orbit_at: Some((3.0, 4.0)),
                 ..Effects::default()

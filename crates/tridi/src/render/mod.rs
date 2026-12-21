@@ -75,8 +75,7 @@ pub type RenderResult<T> = Result<T, RenderError>;
 // ========================================== Helpers ========================================== {{{
 
 /// A pixel count as f32, for GL's float math.
-#[must_use]
-pub fn px_f32(n: u32) -> f32 {
+fn px_f32(n: u32) -> f32 {
     #[expect(clippy::as_conversions, clippy::cast_precision_loss, reason = "image sizes are far below 2^24")]
     let n = n as f32;
     n

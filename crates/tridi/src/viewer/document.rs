@@ -267,7 +267,8 @@ fn done_line(e: &Entry, skipped: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{AxisAlignedBoundingBox, Vec3, vec3};
+    use crate::camera::{View, WindowMetrics};
+    use crate::math::{AxisAlignedBoundingBox, Vec3, Viewport, vec3};
     use crate::{DARK, LIGHT, display::Caps, test_support::cloud};
 
     /// A document of files named as given, in that order.
@@ -433,6 +434,34 @@ mod tests {
         let (mut d, [a, b, c]) = doc(["a", "b", "c"]);
         let new = d.add("d".to_owned(), "d".to_owned());
         assert_eq!((a.tint_index(), b.tint_index(), c.tint_index(), new.tint_index()), (0, 1, 2, 3));
+    }
+
+    // a hidden file still counts in the bounds: R and the views frame as
+    // with it shown
+    #[test]
+    fn hidden_files_still_frame() {
+        let mut doc = Document::new();
+        let ids = [0.0_f32, 2.0].map(|at| {
+            let id = doc.add(format!("{at}"), format!("{at}"));
+            let corners = [vec3(at, at, at), vec3(at + 1.0, at + 1.0, at + 1.0)];
+            doc.get_mut(id).unwrap().bounds = AxisAlignedBoundingBox::new_with_positions(&corners);
+            id
+        });
+        let framed = |doc: &Document| {
+            let mut v = View::new(Vec3::unit_z());
+            v.set_window(WindowMetrics {
+                viewport: Viewport::new_at_origo(800, 600),
+                dpr: 1.0,
+                logical: (800.0, 600.0),
+            });
+            v.scene_grew(&doc.bounds());
+            (v.cam().position(), v.cam().target(), v.cam().z_near(), v.cam().z_far())
+        };
+        let shown = framed(&doc);
+        doc.get_mut(ids[1]).unwrap().visible = false;
+        let bb = doc.bounds();
+        assert_eq!((bb.min(), bb.max()), (vec3(0.0, 0.0, 0.0), vec3(3.0, 3.0, 3.0)));
+        assert_eq!(framed(&doc), shown);
     }
 }
 

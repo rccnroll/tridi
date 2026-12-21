@@ -3,6 +3,7 @@
 
 // ========================================== Imports ========================================== {{{
 
+use egui::Modifiers;
 use glutin_winit::GlWindow;
 use std::{
     error::Error,
@@ -14,7 +15,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use three_d::{Modifiers, PhysicalPoint};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, StartCause, WindowEvent},
@@ -32,12 +32,12 @@ use super::{
     load::{Generation, Ready, Source, Upload, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
-    view::ViewState,
     window::{Gl, scale, with_event_loop},
 };
 use crate::{
     LoadError, Theme,
-    camera::copied::parse_view,
+    camera::{View, ViewAction, copied::parse_view},
+    display::Display,
     file_id::FileId,
     model::{LoadResult, is_gltf, up_for},
     render::Input,
@@ -87,7 +87,8 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
                 ..Panels::default()
             },
             doc,
-            view: ViewState::new(up),
+            view: View::new(up),
+            display: Display::default(),
             theme,
         },
         input: input::Input::default(),
@@ -132,8 +133,8 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
 struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,
-    /// the files and their picks, the view, the panels and the theme:
-    /// what an action changes
+    /// the files and their picks, the view, the display settings, the
+    /// panels and the theme: what an action changes
     model: Model,
     /// the keyboard's and the mouse's state, and what the last frame drew
     /// that a click can land on
@@ -199,7 +200,7 @@ impl App {
     fn show(&mut self, event_loop: &ActiveEventLoop, id: FileId, upload: Upload) -> ViewResult<()> {
         if self.gl.is_none() {
             let names: Vec<&str> = self.model.doc.entries().iter().map(|f| f.name.as_str()).collect();
-            let gl = Gl::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up)?;
+            let gl = Gl::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up())?;
             fit_window(&mut self.model.view, &gl.window);
             self.mirror = Mirror::opened(self.model.theme);
             self.gl = Some(gl);
@@ -218,9 +219,7 @@ impl App {
             }
             gl.scene.set_bounds(bounds);
         }
-        if !self.model.view.moved {
-            self.model.view.frame(&bounds);
-        }
+        self.model.view.scene_grew(&bounds);
         Ok(())
     }
 
@@ -267,7 +266,7 @@ impl App {
             return;
         }
         match parse_view(&text) {
-            Some(v) => self.act(event_loop, Action::SetCamera(v)),
+            Some(v) => self.act(event_loop, Action::View(ViewAction::SetCamera(v))),
             None => self.services.note("not a view".to_owned()),
         }
     }
@@ -322,7 +321,7 @@ impl App {
             self.request_redraw();
         }
         if let Some(at) = drawn.orbit {
-            self.act(event_loop, Action::OrbitAround(at));
+            self.act(event_loop, Action::View(ViewAction::OrbitAround(at)));
         }
     }
 }
@@ -391,14 +390,14 @@ impl ApplicationHandler<UserEvent> for App {
                     ctrl: m.control_key(),
                     shift: m.shift_key(),
                     command: m.control_key(),
+                    ..Modifiers::default()
                 };
                 None
             }
             WindowEvent::MouseInput { state, button, .. } => self.input.button(mouse_button(button), state == ElementState::Pressed, dpr),
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(f64::from(dpr));
-                let at = position.cast::<f32>();
-                let a = self.input.cursor((p.x, p.y), PhysicalPoint { x: at.x, y: at.y });
+                let a = self.input.cursor((p.x, p.y));
                 // the row under the cursor is highlighted: the one the wheel and clicks act on
                 self.set_icon(icon);
                 a

@@ -8,14 +8,13 @@ mod action;
 mod app;
 mod document;
 mod frame;
-pub(crate) mod gestures;
+mod gestures;
 mod input;
 mod load;
 mod merge;
 mod normals;
 mod overlay;
 mod services;
-mod view;
 mod window;
 
 // }}}

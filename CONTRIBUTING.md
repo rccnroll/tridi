@@ -57,15 +57,15 @@ way, down this list, and nothing depends on `tridi-cli`:
   the points picked on them and what a piece read or a file all in does to
   them; `input.rs` keys and mouse into `Action`s;
   `action.rs` `apply`, the one place the model changes, and the display
-  rules; `view.rs` the camera and the view's state; `frame.rs` a frame and
-  what it reads back; `services.rs` the clipboard and screenshots; `app.rs`
-  the event loop; `load.rs` the loader threads; `window.rs` the window and
-  its GL; `gestures.rs` the double click, which drag pans and the wheel's
-  units; `overlay.rs` the legend and keys; `normals.rs` the normals
-  lines. The camera maths, no GL, in `src/camera/`: `views.rs` the views
-  and how a box is framed, the projection and field of view; `navigate.rs`
-  orbit, pan and zoom; `project.rs` points to screen pixels and back;
-  `copied.rs` the view as text. What a file is (a cloud or a mesh, which way is up) in `model.rs`,
+  rules; `frame.rs` a frame and what it reads back; `services.rs` the
+  clipboard and screenshots; `app.rs` the event loop; `load.rs` the loader
+  threads; `window.rs` the window and its GL; `gestures.rs` the double
+  click, which drag pans and the wheel's units; `overlay.rs` the legend and
+  keys; `normals.rs` the normals lines. The view, no GL, in `src/camera/`:
+  `mod.rs` its state and `act`, the one place an action changes it;
+  `views.rs` the views and how a box is framed, the projection and field of
+  view; `navigate.rs` orbit, pan and zoom; `project.rs` points to screen
+  pixels and back; `copied.rs` the view as text. What a file is (a cloud or a mesh, which way is up) in `model.rs`,
   and its id in `file_id.rs`; the math and asset types in `math.rs`; the
   coloring rules and the two themes in `color.rs` and `theme.rs`. The scene
   in `src/render/`, which never imports `viewer/`: `types.rs` what it takes in, `scene.rs` the layers

@@ -3,10 +3,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::{
-    math::{Camera, Mat4, SquareMatrix, Vec3, vec4},
-    render::px_f32,
-};
+use crate::math::{Camera, Mat4, SquareMatrix, Vec3, px_f32, vec4};
 
 // }}}
 

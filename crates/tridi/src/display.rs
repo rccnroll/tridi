@@ -223,6 +223,13 @@ mod tests {
     }
 
     #[test]
+    fn display_starts_as_today() {
+        let all = Display::default();
+        assert_eq!(all.size_step, 0);
+        assert_eq!(all.color, Auto);
+    }
+
+    #[test]
     fn modes_in_order() {
         let c = cloud(true, true, &["intensity", "curvature"]);
         assert_eq!(
