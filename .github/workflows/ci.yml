@@ -29,6 +29,15 @@ jobs:
       - run: cargo test --workspace --locked
       # the viewer without OpenCASCADE
       - run: cargo clippy -p tridi --no-default-features --all-targets --locked -- -D warnings
+      # tridi-render alone, as tridi without thumbnails builds it
+      - run: cargo clippy -p tridi-render --no-default-features --all-targets --locked -- -D warnings
+      # only tridi-render links GL: three-d, glutin and egui's GL painter
+      - run: |
+          for c in three-d glutin glutin-winit glow egui_glow; do
+            if cargo tree --locked -i "$c" --depth 1 --prefix none | tail -n +2 | grep '^tridi' | grep -v '^tridi-render '; then
+              echo "$c is used outside tridi-render"; exit 1
+            fi
+          done
       # every crate packages and builds from what crates.io would get
       - run: cargo publish --workspace --dry-run --locked
 
