@@ -44,7 +44,7 @@ synthetic files too (`python3 scripts/samples.py`, recorded with
 
 ## Layout
 
-The repository is a Cargo workspace of four crates. Dependencies go one
+The repository is a Cargo workspace of five crates. Dependencies go one
 way, down this list, and nothing depends on `tridi-cli`:
 
 - `crates/tridi-cli/` — the `tridi` command: `main.rs` parses the command
@@ -72,17 +72,20 @@ way, down this list, and nothing depends on `tridi-cli`:
   clipboard, the markers and the panel's rows. What a file is (a cloud or
   a mesh, which way is up) in `model.rs`, and its id in `file_id.rs`; the
   math and asset types in `math.rs`; the coloring rules and the two
-  themes in `color.rs` and `theme.rs`. The scene in `src/render/`, which
-  imports nothing else of tridi: `layer.rs` a layer's id, data and style,
-  `scene.rs` the layers by id, `points.rs` clouds with eye-dome lighting
-  and the color ranges (`shaders/`), `mesh.rs`, `guides.rs` the triad and
-  grid, `bounds.rs` a file's box (pure math), `readback.rs` the depth
-  read back from a drawn frame, `surface.rs` a window, its GL surface and
-  a frame on it, panels included. Behind the `thumbnail` feature, for
-  `tridi-cli` only and outside the semver promise: `thumbnail.rs`, with
-  `render/headless.rs`, the headless EGL context on the right GPU, and
-  `render/offscreen.rs`, `Offscreen`, which owns it and draws on it. The
+  themes in `color.rs` and `theme.rs`. Behind the `thumbnail` feature, for
+  `tridi-cli` only and outside the semver promise: `thumbnail.rs`. The
   `step` feature (default) brings in `tridi-step`.
+- `crates/tridi-render/` — the scene, drawn with OpenGL through three-d.
+  It depends on nothing of tridi's, and no other crate names a type of
+  three-d or glutin (CI checks it): `layer.rs` a layer's id, data and
+  style, `scene.rs` the layers by id, `points.rs` clouds with eye-dome
+  lighting and the color ranges (`shaders/`), `mesh.rs`, `guides.rs` the
+  triad and grid, `bounds.rs` a file's box (pure math), `readback.rs` the
+  depth read back from a drawn frame, `surface.rs` a window, its GL surface
+  and a frame on it, panels included. Behind the `headless` feature, which
+  `tridi`'s `thumbnail` turns on: `headless.rs`, the headless EGL context
+  on the right GPU, and `offscreen.rs`, `Offscreen`, which owns it and
+  draws on it.
 - `crates/tridi-step/` — STEP through OpenCASCADE, in a helper process
   embedded in the crate: `helper/occt.cpp` reads, heals and meshes the
   parts, `helper/main.cpp` writes them to the parent, both built by
@@ -168,9 +171,9 @@ commit.
    and this version's changelog. Edit the notes, publish.
 5. Publishing starts two workflows that wait for an approval (Actions,
    the run, Review deployments): PyPI sends the wheel, crates.io publishes
-   `tridi-formats`, `tridi-step`, `tridi` and `tridi-cli`, dependencies
-   first. Both use trusted publishing, no tokens. A version on crates.io
-   can't be deleted, only yanked. If one fails, run it again by hand:
+   `tridi-formats`, `tridi-render`, `tridi-step`, `tridi` and `tridi-cli`,
+   dependencies first. Both use trusted publishing, no tokens. A version
+   on crates.io can't be deleted, only yanked. If one fails, run it again by hand:
    `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`). The Repo
    workflow, which needs no approval, puts the packages in the APT, pacman
    and dnf repositories on GitHub Pages.
