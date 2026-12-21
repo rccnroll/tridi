@@ -262,42 +262,8 @@ pub(super) mod tests {
     // its vertices as they were
     #[test]
     fn an_stl_turns_smooth() {
-        use crate::{
-            LIGHT,
-            model::{Item, Purpose, load},
-            test_support::tmp,
-        };
-        use std::{f32::consts::TAU, fmt::Write as _};
-        let at = |k: u16, z: f32| {
-            let a = TAU * f32::from(k % 24) / 24.0;
-            [a.cos(), a.sin(), z]
-        };
-        let mut stl = "solid rod\n".to_owned();
-        for k in 0..24 {
-            for f in [
-                [at(k, 0.0), at(k + 1, 0.0), at(k + 1, 1.0)],
-                [at(k, 0.0), at(k + 1, 1.0), at(k, 1.0)],
-            ] {
-                stl += "facet normal 0 0 0\nouter loop\n";
-                for [x, y, z] in f {
-                    writeln!(stl, "vertex {x} {y} {z}").unwrap();
-                }
-                stl += "endloop\nendfacet\n";
-            }
-        }
-        let mut model = None;
-        load(&tmp("rod.stl", stl.as_bytes()), LIGHT.mesh, Purpose::View, &|| false, &mut |i| {
-            if let Item::Mesh(m) = i {
-                model = Some(m);
-            }
-        })
-        .unwrap();
-        let mut model = model.unwrap();
-        let t = match &mut model.geometries[0].geometry {
-            Shape::Triangles(t) => Some(t),
-            Shape::Points(_) => None,
-        }
-        .unwrap();
+        use crate::render::smooth::tests::{rod, soup};
+        let t = &mut soup(&rod(24));
         let flat = t.normals.clone().unwrap();
         assert!(matches!(other_shading(t), Saved::Normals(_)));
         let smooth = t.normals.as_ref().unwrap();

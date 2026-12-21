@@ -3,13 +3,10 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{cell::RefCell, convert::Infallible};
-use three_d::{
-    AxisAlignedBoundingBox, Blend, Context, DepthTest, HasContext, InnerSpace, Mat4, Program, RenderStates, RenderTarget, Vec3,
-    VertexBuffer, WriteMask, context,
-};
+use three_d::{Blend, Context, DepthTest, HasContext, Program, RenderStates, RenderTarget, VertexBuffer, WriteMask, context};
+use three_d_asset::{AxisAlignedBoundingBox, Camera, InnerSpace, Mat4, ProjectionType, Vec3};
 
 use super::points;
-use crate::math::{Camera, ProjectionType};
 
 // }}}
 
@@ -275,7 +272,7 @@ impl Guides {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{Viewport, degrees, vec3};
+    use three_d_asset::{Viewport, degrees, vec3};
 
     // the height at the target: 2 d tan(fov / 2) in perspective, d times
     // three-d's height in orthographic

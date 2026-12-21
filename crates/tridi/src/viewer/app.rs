@@ -216,7 +216,7 @@ impl App {
                 }
             };
             if let Some(input) = input {
-                screen.surface.scene_mut().add(id, input)?;
+                screen.surface.scene_mut().add(id.layer(), input)?;
             }
             screen.surface.scene_mut().set_bounds(bounds);
         }

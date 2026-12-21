@@ -2,8 +2,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{AxisAlignedBoundingBox, CpuModel, Mat4, SquareMatrix, Vec3};
-use three_d_asset::Geometry;
+use three_d_asset::{AxisAlignedBoundingBox, Geometry, Mat4, Model as CpuModel, SquareMatrix, Vec3};
 
 use super::Input;
 
@@ -15,7 +14,7 @@ use super::Input;
 /// each as three-d's `Model` boxes it, its local box with the corners
 /// placed by the part's transformation. Not the tight box of the placed
 /// vertices, which is what a file's extent says.
-pub(crate) fn bounds(input: &Input<'_>) -> AxisAlignedBoundingBox {
+pub(super) fn bounds(input: &Input<'_>) -> AxisAlignedBoundingBox {
     match input {
         Input::Points(p) => {
             let mut bb = AxisAlignedBoundingBox::EMPTY;
@@ -28,8 +27,9 @@ pub(crate) fn bounds(input: &Input<'_>) -> AxisAlignedBoundingBox {
     }
 }
 
-/// A mesh's box, as `bounds` gives it.
-pub(crate) fn mesh_bounds(m: &CpuModel) -> AxisAlignedBoundingBox {
+/// The box `m` takes in the scene: each part's own box with its corners
+/// placed, not the tight one of its placed vertices.
+pub fn mesh_bounds(m: &CpuModel) -> AxisAlignedBoundingBox {
     let mut bb = AxisAlignedBoundingBox::EMPTY;
     for g in &m.geometries {
         if let Geometry::Triangles(t) = &g.geometry {
@@ -49,8 +49,8 @@ pub(crate) fn mesh_bounds(m: &CpuModel) -> AxisAlignedBoundingBox {
 mod tests {
     use super::*;
     use crate::render::PointsIn;
-    use three_d::{CpuModel, Deg, Mat4, vec3};
-    use three_d_asset::{Positions, Primitive, TriMesh};
+    use three_d::Deg;
+    use three_d_asset::{Positions, Primitive, TriMesh, vec3};
 
     // a placed mesh: its box is its local box's corners placed, wider than
     // the tight box of its placed vertices a file's extent says
@@ -97,12 +97,7 @@ mod tests {
     #[cfg(feature = "thumbnail")]
     mod gl {
         use super::*;
-        use crate::{
-            model::{Item, Purpose, load},
-            render::headless,
-            test_support::llvmpipe,
-        };
-        use std::path::Path;
+        use crate::render::fixtures::{on_llvmpipe, the_box};
         use three_d::{Geometry as _, Model, PhysicalMaterial};
 
         /// The box's corners as bits: equal only if equal to the bit.
@@ -111,32 +106,23 @@ mod tests {
             [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z].map(f32::to_bits)
         }
 
-        /// What `name` loads into: its clouds and meshes, as the scene takes them.
-        fn inputs(name: &str) -> Vec<Input<'static>> {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name);
-            let mut inputs = vec![];
-            load(&path, [0.5; 3], Purpose::Thumbnail { size: 256 }, &|| false, &mut |item| {
-                inputs.push(match item {
-                    Item::Cloud(c, _) => Input::Points(PointsIn {
-                        points: c.points.into(),
-                        colors: None,
-                        normals: None,
-                        fields: vec![],
-                    }),
-                    Item::Mesh(m) => Input::Mesh(m),
-                });
+        /// 40 points, a cloud as the scene takes it.
+        fn cloud() -> Input<'static> {
+            let points: Vec<[f32; 3]> = (0..40_u8).map(f32::from).map(|i| [0.5 * i, -i, i * i / 10.0]).collect();
+            Input::Points(PointsIn {
+                points: points.into(),
+                colors: None,
+                normals: None,
+                fields: vec![],
             })
-            .unwrap();
-            inputs
         }
 
         // the box framing reads is the one three-d's GPU parts report,
         // a turned glTF node's too, and a cloud's is its points'
         #[test]
         fn bounds_match_the_gpu_scene() {
-            llvmpipe();
-            let (ctx, _keep) = headless().unwrap();
-            let cloud = inputs("rgb_ascii.pcd").pop().unwrap();
+            let gl = on_llvmpipe();
+            let cloud = cloud();
             let points: Vec<Vec3> = match &cloud {
                 Input::Points(c) => c.points.iter().copied().map(Vec3::from).collect(),
                 Input::Mesh(_) => vec![],
@@ -146,18 +132,14 @@ mod tests {
             want.expand(&points);
             assert!(!want.is_empty(), "a cloud");
             assert_eq!(bits(&bounds(&cloud)), bits(&want), "cloud");
-            let glb = match inputs("open3d_box.glb").pop().unwrap() {
-                Input::Mesh(m) => Some(m),
-                Input::Points(_) => None,
-            }
-            .unwrap();
+            let glb = the_box();
             let mut turned = glb.clone();
             for g in &mut turned.geometries {
                 g.transformation = Mat4::from_angle_z(Deg(30.0)) * g.transformation;
             }
             for (what, m) in [("glb", &glb), ("turned glb", &turned)] {
                 let mut want = AxisAlignedBoundingBox::EMPTY;
-                for part in Model::<PhysicalMaterial>::new(&ctx, m).unwrap().iter() {
+                for part in Model::<PhysicalMaterial>::new(&gl.ctx, m).unwrap().iter() {
                     want.expand_with_aabb(part.aabb());
                 }
                 assert!(!want.is_empty(), "{what}");

@@ -2,33 +2,35 @@
 
 // ========================================== Imports ========================================== {{{
 
-use std::{env, ptr, sync::Arc};
+use glutin::{
+    api::egl::{context::PossiblyCurrentContext, device::Device, display::Display},
+    config::{ConfigSurfaceTypes, ConfigTemplateBuilder},
+    context::{ContextApi, ContextAttributesBuilder, Version},
+    prelude::*,
+};
+use std::{
+    env, ptr,
+    sync::{Arc, Mutex, PoisonError},
+};
 use three_d::{Context, context};
 
-use crate::render::{RenderError, RenderResult, quiet_stderr};
+use super::{RenderError, RenderResult, quiet_stderr};
 
 // }}}
 
 // ========================================= Headless ========================================== {{{
 
+/// What keeps a headless GL context alive.
+pub(super) type KeepAlive = (PossiblyCurrentContext, Display);
+
 /// GL context with no window and no display: EGL device + surfaceless.
 /// The second value keeps the EGL context and display alive.
-pub fn headless() -> RenderResult<(Context, impl Sized)> {
+pub(super) fn headless() -> RenderResult<(Context, KeepAlive)> {
     quiet_stderr(open_headless)
 }
 
-fn open_headless() -> RenderResult<(Context, impl Sized)> {
-    use glutin::api::egl::{device::Device, display::Display};
-    use glutin::config::{ConfigSurfaceTypes, ConfigTemplateBuilder};
-    use glutin::context::{ContextApi, ContextAttributesBuilder, Version};
-    use glutin::prelude::*;
-    let devs: Vec<Device> = Device::query_devices()
-        .map_err(|e| RenderError::Egl {
-            step: "list the devices",
-            source: e.into(),
-        })?
-        .collect();
-    let software = |d: &Device| d.extensions().contains("EGL_MESA_device_software");
+fn open_headless() -> RenderResult<(Context, KeepAlive)> {
+    let devs: Vec<Device> = devices()?.collect();
     // a GPU with a name that isn't NVIDIA (waking the dGPU costs ~2.7 s),
     // else llvmpipe; a device without a name is a node Mesa has no driver for
     let gpu = |d: &Device| {
@@ -80,6 +82,39 @@ fn open_headless() -> RenderResult<(Context, impl Sized)> {
         source: e.into(),
     })?;
     Ok((ctx, (gl_ctx, display)))
+}
+
+/// The machine's EGL devices.
+fn devices() -> RenderResult<impl Iterator<Item = Device>> {
+    Device::query_devices().map_err(|e| RenderError::Egl {
+        step: "list the devices",
+        source: e.into(),
+    })
+}
+
+/// Whether `d` is Mesa's llvmpipe.
+fn software(d: &Device) -> bool {
+    d.extensions().contains("EGL_MESA_device_software")
+}
+
+// }}}
+
+// ========================================= llvmpipe ========================================== {{{
+
+/// For tests: headless GL on Mesa's llvmpipe from here on, GPU or not, the
+/// same pixels everywhere, as in CI; `NoDevice` without it. To be called
+/// before anything opens EGL, which reads the environment from C.
+#[cfg_attr(not(test), expect(dead_code, reason = "the thumbnail tests'"))]
+pub fn pin_llvmpipe() -> RenderResult<()> {
+    static PINNED: Mutex<Option<usize>> = Mutex::new(None);
+    let mut pinned = PINNED.lock().unwrap_or_else(PoisonError::into_inner);
+    if pinned.is_none() {
+        let i = quiet_stderr(|| devices()?.position(|d| software(&d)).ok_or(RenderError::NoDevice))?;
+        // SAFETY: once, under the lock, before the tests that read it start EGL
+        unsafe { env::set_var("TRIDI_EGL_DEVICE", i.to_string()) };
+        *pinned = Some(i);
+    }
+    Ok(())
 }
 
 // }}}

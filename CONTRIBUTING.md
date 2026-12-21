@@ -73,16 +73,16 @@ way, down this list, and nothing depends on `tridi-cli`:
   a mesh, which way is up) in `model.rs`, and its id in `file_id.rs`; the
   math and asset types in `math.rs`; the coloring rules and the two
   themes in `color.rs` and `theme.rs`. The scene in `src/render/`, which
-  never imports `viewer/`: `types.rs` what it takes in, `scene.rs` the
-  layers by file id, `points.rs` clouds with eye-dome lighting
-  (`shaders/`), `mesh.rs`, `guides.rs` the triad and grid, `bounds.rs` a
-  file's box (pure math), `readback.rs` the depth read back from a drawn
-  frame, `surface.rs` a window's GL surface and a frame on it, panels
-  included. Behind the `thumbnail` feature, for `tridi-cli` only and
-  outside the semver promise: `thumbnail.rs`, with `render/headless.rs`,
-  the headless EGL context on the right GPU, and `render/offscreen.rs`,
-  the offscreen render. The `step` feature (default) brings in
-  `tridi-step`.
+  imports nothing else of tridi: `layer.rs` a layer's id, data and style,
+  `scene.rs` the layers by id, `points.rs` clouds with eye-dome lighting
+  and the color ranges (`shaders/`), `mesh.rs`, `guides.rs` the triad and
+  grid, `bounds.rs` a file's box (pure math), `readback.rs` the depth
+  read back from a drawn frame, `surface.rs` a window's GL surface and a
+  frame on it, panels included. Behind the `thumbnail` feature, for
+  `tridi-cli` only and outside the semver promise: `thumbnail.rs`, with
+  `render/headless.rs`, the headless EGL context on the right GPU, and
+  `render/offscreen.rs`, `Offscreen`, which owns it and draws on it. The
+  `step` feature (default) brings in `tridi-step`.
 - `crates/tridi-step/` — STEP through OpenCASCADE, in a helper process
   embedded in the crate: `helper/occt.cpp` reads, heals and meshes the
   parts, `helper/main.cpp` writes them to the parent, both built by

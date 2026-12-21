@@ -4,19 +4,16 @@
 // ========================================== Imports ========================================== {{{
 
 use std::cell::RefCell;
-use three_d::{
-    AmbientLight, AxisAlignedBoundingBox, Camera as GlCamera, Context, DirectionalLight, HasContext, Program, RenderTarget, Srgba, Vec3,
-    context,
-};
+use three_d::{AmbientLight, Camera as GlCamera, Context, DirectionalLight, HasContext, Program, RenderTarget, Srgba, context};
+use three_d_asset::{AxisAlignedBoundingBox, Camera, Vec3};
 
 use super::{
-    Input, RenderError, RenderResult, Style,
+    Input, LayerId, RenderError, RenderResult, Style,
     bounds::bounds,
     guides::Guides,
     mesh::Mesh,
     points::{self, Edl, Points},
 };
-use crate::{file_id::FileId, math::Camera};
 
 // }}}
 
@@ -38,11 +35,11 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// The i-th input as the layer of `FileId(i)`. With `axes`, the triad
+    /// The i-th input as the layer `LayerId(i)`. With `axes`, the triad
     /// sits at the min corner of the bounds (size 20% of the largest
     /// extent, like 1.0), its inputs' until `set_bounds` says otherwise.
     /// `ramp` and `scale` are the theme's.
-    pub fn new(
+    pub(super) fn new(
         ctx: &Context,
         inputs: Vec<Input<'_>>,
         axes: bool,
@@ -65,7 +62,7 @@ impl Scene {
             guides: Guides::new(ctx, axes, up),
         };
         let mut bb = AxisAlignedBoundingBox::EMPTY;
-        for (id, i) in (0..).map(FileId).zip(inputs) {
+        for (id, i) in (0..).map(LayerId).zip(inputs) {
             bb.expand_with_aabb(bounds(&i));
             scene.add(id, i)?;
         }
@@ -76,11 +73,11 @@ impl Scene {
         Ok(scene)
     }
 
-    /// The file `id`'s piece: a new layer at the end of the draw order; or,
-    /// to a mesh layer `id` has, a mesh as another piece of it (a STEP
-    /// file's solids, as they come); any other input to a layer `id` has
-    /// takes its place.
-    pub fn add(&mut self, id: FileId, input: Input<'_>) -> RenderResult<()> {
+    /// `input` into the layer `id`: a new one at the end of the draw order;
+    /// or, if it's there and a mesh, a mesh as another piece of it (a STEP
+    /// file's solids, as they come); any other input takes the place of what
+    /// it had.
+    pub fn add(&mut self, id: LayerId, input: Input<'_>) -> RenderResult<()> {
         let ctx = &self.ctx;
         match (self.layers.iter_mut().find(|l| l.id == id), input) {
             (
@@ -93,9 +90,9 @@ impl Scene {
         }
     }
 
-    /// `input` as the file `id`'s layer: in the place of the one it has,
-    /// else a new one at the end.
-    fn put(&mut self, id: FileId, input: Input<'_>) -> RenderResult<()> {
+    /// `input` as the layer `id`: in the place of the one there is, else a
+    /// new one at the end.
+    fn put(&mut self, id: LayerId, input: Input<'_>) -> RenderResult<()> {
         let kind = match input {
             Input::Points(input) => Kind::Points(Points::new(&self.ctx, input)?),
             Input::Mesh(m) => Kind::Mesh(RefCell::new(Mesh::new(&self.ctx, m)?)),
@@ -148,9 +145,9 @@ impl Scene {
         self.guides.grid_size(cam)
     }
 
-    /// Draws the layers in their order, each with its file's style in
-    /// `styles`, none whose file isn't there; then the triad and the grid.
-    pub fn render(&self, target: &RenderTarget, cam: &Camera, styles: &[(FileId, Style)]) {
+    /// Draws the layers in their order, each with its style in `styles`,
+    /// none that isn't there; then the triad and the grid.
+    pub(super) fn render(&self, target: &RenderTarget, cam: &Camera, styles: &[(LayerId, Style)]) {
         // headlight from above-left of the camera: faces turned different ways
         // get different shades (white parts would read flat with the light
         // straight from the eye), and nothing facing us is ever in the dark
@@ -193,9 +190,9 @@ fn gl_camera(cam: &Camera) -> GlCamera {
 
 // =========================================== Layer =========================================== {{{
 
-/// The layers drawn, in their order, each with its style: those whose file
-/// `styles` has one for.
-fn shown<'a>(layers: &'a [Layer], styles: &'a [(FileId, Style)]) -> impl Iterator<Item = (&'a Layer, Style)> {
+/// The layers drawn, in their order, each with its style: those `styles`
+/// has one for.
+fn shown<'a>(layers: &'a [Layer], styles: &'a [(LayerId, Style)]) -> impl Iterator<Item = (&'a Layer, Style)> {
     layers
         .iter()
         .filter_map(|l| styles.iter().find(|(id, _)| *id == l.id).map(|(_, s)| (l, *s)))
@@ -203,7 +200,7 @@ fn shown<'a>(layers: &'a [Layer], styles: &'a [(FileId, Style)]) -> impl Iterato
 
 /// A file's layer: what it draws.
 struct Layer {
-    id: FileId,
+    id: LayerId,
     kind: Kind,
 }
 
@@ -222,15 +219,14 @@ mod tests {
     #[cfg(feature = "thumbnail")]
     mod gl {
         use super::super::*;
-        use crate::render::{guides::grid_step, mesh::tests::red, view_height};
-        use crate::{
-            model::{Item, Purpose, load},
-            render::{PointsIn, headless, offscreen},
-            test_support::{framed, iso, llvmpipe},
+        use crate::render::{
+            Offscreen, PointsIn,
+            fixtures::{framed, iso, on_llvmpipe, the_box},
+            guides::grid_step,
+            mesh::tests::red,
+            view_height,
         };
-        use std::path::Path;
-        use three_d::{Viewport, vec3};
-        use three_d_asset::{Positions, TriMesh};
+        use three_d_asset::{Positions, TriMesh, Viewport, vec3};
 
         /// Pixels of `img` that aren't the white background.
         fn drawn(img: &[u8]) -> usize {
@@ -239,11 +235,11 @@ mod tests {
 
         /// A 0.5 × 0.5 square of points in `rgb` on the z = 0 plane, its
         /// low x at `x`.
-        fn square(x: f32, rgb: [f32; 3]) -> Input<'static> {
+        fn square(x: f32, rgb: [u8; 3]) -> Input<'static> {
             let points: Vec<[f32; 3]> = (0..40_u16)
                 .flat_map(|r| (0..40_u16).map(move |c| [x + f32::from(c) / 80.0, f32::from(r) / 80.0 - 0.25, 0.0]))
                 .collect();
-            let colors = Some(vec![rgb.map(tridi_formats::color_byte); points.len()]);
+            let colors = Some(vec![rgb; points.len()]);
             Input::Points(PointsIn {
                 points: points.into(),
                 colors,
@@ -252,72 +248,50 @@ mod tests {
             })
         }
 
-        const RED: [f32; 3] = [1.0, 0.0, 0.0];
-        const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+        const RED: [u8; 3] = [255, 0, 0];
+        const BLUE: [u8; 3] = [0, 0, 255];
 
-        /// A red square as `FileId(0)` and a blue one beside it as `FileId(1)`.
-        fn two_squares(ctx: &Context) -> Scene {
+        /// A red square as `LayerId(0)` and a blue one beside it as `LayerId(1)`.
+        fn two_squares(gl: &Offscreen) -> Scene {
             let inputs = vec![square(-1.0, RED), square(0.5, BLUE)];
-            Scene::new(ctx, inputs, false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap()
+            gl.scene(inputs, false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap()
         }
 
-        /// The scene as a thumbnail on white, its first two files in their own colors.
-        fn image(ctx: &Context, scene: &Scene) -> Vec<u8> {
-            offscreen(
-                ctx,
-                scene,
-                64,
-                Some([1.0; 3]),
-                &[Style::default(), Style::default()],
-                &framed(scene),
-            )
+        /// The scene as a thumbnail on white, its first two layers in their own colors.
+        fn image(gl: &Offscreen, scene: &Scene) -> Vec<u8> {
+            gl.draw(scene, 64, Some([1.0; 3]), &[Style::default(), Style::default()], &framed(scene))
         }
 
         /// The pixels of `img` whose color is mostly `rgb`'s channel.
-        fn of(img: &[u8], rgb: [f32; 3]) -> Vec<usize> {
-            let c = rgb.iter().position(|&v| v > 0.5).unwrap();
+        fn of(img: &[u8], rgb: [u8; 3]) -> Vec<usize> {
+            let c = rgb.iter().position(|&v| v > 0).unwrap();
             (img.as_chunks::<4>().0.iter().enumerate())
                 .filter(|(_, p)| (0..3).all(|o| o == c || i32::from(p[c]) > i32::from(p[o]) + 80))
                 .map(|(i, _)| i)
                 .collect()
         }
 
-        /// The box glb's meshes, as the thumbnailer reads them.
-        fn the_box() -> Vec<Input<'static>> {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/open3d_box.glb");
-            let mut inputs = vec![];
-            load(&path, [0.5; 3], Purpose::Thumbnail { size: 256 }, &|| false, &mut |item| {
-                if let Item::Mesh(m) = item {
-                    inputs.push(Input::Mesh(m));
-                }
-            })
-            .unwrap();
-            inputs
-        }
-
         // a window may open before any file: nothing but the background,
         // the triad included, until a file comes in and is drawn as any other
         #[test]
         fn an_empty_scene_draws_the_background() {
-            llvmpipe();
-            let (ctx, _keep) = headless().unwrap();
-            let mut scene = Scene::new(&ctx, vec![], true, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
+            let gl = on_llvmpipe();
+            let mut scene = gl.scene(vec![], true, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
             assert!(scene.bounds().is_empty());
-            assert_eq!(drawn(&image(&ctx, &scene)), 0, "only the clear color");
+            assert_eq!(drawn(&image(&gl, &scene)), 0, "only the clear color");
             let input = square(-0.25, RED);
             let bb = bounds(&input);
-            scene.add(FileId(0), input).unwrap();
+            scene.add(LayerId(0), input).unwrap();
             scene.set_bounds(bb);
-            assert_ne!(of(&image(&ctx, &scene), RED), Vec::<usize>::new());
+            assert_ne!(of(&image(&gl, &scene), RED), Vec::<usize>::new());
         }
 
-        // only the files the styles name are drawn
+        // only the layers the styles name are drawn
         #[test]
         fn ids_not_listed_are_not_drawn() {
-            llvmpipe();
-            let (ctx, _keep) = headless().unwrap();
-            let scene = two_squares(&ctx);
-            let img = offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene));
+            let gl = on_llvmpipe();
+            let scene = two_squares(&gl);
+            let img = gl.draw(&scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene));
             assert_ne!(of(&img, RED), Vec::<usize>::new());
             assert_eq!(of(&img, BLUE), Vec::<usize>::new());
         }
@@ -325,19 +299,20 @@ mod tests {
         // the box glb, wire draws its edges only: fewer pixels than its faces
         #[test]
         fn wireframe_on_llvmpipe() {
-            llvmpipe();
-            let (ctx, _keep) = headless().unwrap();
-            let scene = Scene::new(&ctx, the_box(), false, Vec3::unit_y(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
-            let filled = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
+            let gl = on_llvmpipe();
+            let scene = gl
+                .scene(vec![Input::Mesh(the_box())], false, Vec3::unit_y(), [[0.0; 3]; 2], [[0.0; 3]; 5])
+                .unwrap();
+            let filled = drawn(&gl.draw(&scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
             let wire = Style {
                 wire: true,
                 ..Style::default()
             };
-            let lines = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[wire], &framed(&scene)));
+            let lines = drawn(&gl.draw(&scene, 64, Some([1.0; 3]), &[wire], &framed(&scene)));
             assert!(lines > 50 && lines * 2 < filled, "wire {lines}, filled {filled}");
             // and back to filled for the next frame
             assert_eq!(
-                drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene))),
+                drawn(&gl.draw(&scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene))),
                 filled
             );
         }
@@ -345,61 +320,47 @@ mod tests {
         // one triangle facing down, seen from above: drawn, unless culled
         #[test]
         fn cull_hides_back_faces_on_llvmpipe() {
-            llvmpipe();
-            let (ctx, _keep) = headless().unwrap();
+            let gl = on_llvmpipe();
             // clockwise from +z: its front faces -z
             let mut tri = TriMesh {
                 positions: Positions::F32(vec![vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0)]),
                 ..Default::default()
             };
             tri.compute_normals();
-            let scene = Scene::new(
-                &ctx,
-                vec![Input::Mesh(red(tri))],
-                false,
-                Vec3::unit_z(),
-                [[0.0; 3]; 2],
-                [[0.0; 3]; 5],
-            )
-            .unwrap();
-            let both = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
+            let scene = gl
+                .scene(vec![Input::Mesh(red(tri))], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5])
+                .unwrap();
+            let both = drawn(&gl.draw(&scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
             let cull = Style {
                 cull: true,
                 ..Style::default()
             };
-            let front = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[cull], &framed(&scene)));
+            let front = drawn(&gl.draw(&scene, 64, Some([1.0; 3]), &[cull], &framed(&scene)));
             assert!(both > 200 && front == 0, "both sides {both}, front only {front}");
         }
 
         // the grid: off at the start, on with set_grid, at the bottom of the bbox
         #[test]
         fn grid_on_llvmpipe() {
-            llvmpipe();
-            let (ctx, _keep) = headless().unwrap();
+            let gl = on_llvmpipe();
             let mut tri = TriMesh {
                 positions: Positions::F32(vec![vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 1.0)]),
                 ..Default::default()
             };
             tri.compute_normals();
-            let mut scene = Scene::new(
-                &ctx,
-                vec![Input::Mesh(red(tri))],
-                false,
-                Vec3::unit_z(),
-                [[0.0; 3]; 2],
-                [[0.0; 3]; 5],
-            )
-            .unwrap();
-            let without = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
+            let mut scene = gl
+                .scene(vec![Input::Mesh(red(tri))], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5])
+                .unwrap();
+            let without = drawn(&gl.draw(&scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
             let cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(64, 64));
             assert_eq!(scene.grid_size(&cam), None);
             scene.set_grid(true);
             assert_eq!(scene.grid_size(&cam), Some(grid_step(view_height(&cam))));
-            let with = drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
+            let with = drawn(&gl.draw(&scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene)));
             assert!(with > without, "grid adds nothing: {with} vs {without}");
             scene.set_grid(false);
             assert_eq!(
-                drawn(&offscreen(&ctx, &scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene))),
+                drawn(&gl.draw(&scene, 64, Some([1.0; 3]), &[Style::default()], &framed(&scene))),
                 without
             );
         }

@@ -78,7 +78,7 @@ impl Screen {
             .with_title(format!("tridi — {}", names.join(", ")))
             // the app_id the dock groups the window by, matching the .desktop
             .with_name(app_id, app_id);
-        let (window, surface) = Surface::open(event_loop, attrs, up, theme.ramp, theme.scale(), theme.is_dark())?;
+        let (surface, window) = Surface::open(event_loop, attrs, up, theme.ramp, theme.scale(), theme.is_dark())?;
         Ok(Self { surface, window })
     }
 }

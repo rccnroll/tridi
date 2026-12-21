@@ -3,10 +3,13 @@
 
 // ======================================== Sub-modules ======================================== {{{
 
-pub(crate) mod bounds;
+mod bounds;
+#[cfg(all(test, feature = "thumbnail"))]
+mod fixtures;
 mod guides;
 #[cfg(feature = "thumbnail")]
 mod headless;
+mod layer;
 mod mesh;
 #[cfg(feature = "thumbnail")]
 mod offscreen;
@@ -15,20 +18,22 @@ mod readback;
 mod scene;
 mod smooth;
 mod surface;
-mod types;
 
 // }}}
 
 // ======================================== Re-exports ========================================= {{{
 
+pub use bounds::mesh_bounds;
 pub use guides::view_height;
 #[cfg(feature = "thumbnail")]
-pub use headless::headless;
+#[doc(hidden)]
+#[cfg_attr(not(test), expect(unused_imports, reason = "for the thumbnail tests"))]
+pub use headless::pin_llvmpipe;
+pub use layer::{Input, LayerId, PointsIn, Shade, Style};
 #[cfg(feature = "thumbnail")]
-pub use offscreen::offscreen;
+pub use offscreen::Offscreen;
 pub use scene::Scene;
 pub use surface::{Frame, Surface, UiEvent};
-pub use types::{Input, PointsIn, Shade, Style};
 
 // }}}
 
@@ -36,14 +41,12 @@ pub use types::{Input, PointsIn, Shade, Style};
 
 use std::{env, error::Error};
 
-use crate::count;
-
 // }}}
 
 // ========================================== Errors =========================================== {{{
 
 /// What went wrong as the backend tells it: its text and causes, its type hidden.
-pub type BoxError = Box<dyn Error + Send + Sync>;
+type BoxError = Box<dyn Error + Send + Sync>;
 
 /// Why drawing couldn't start, or a frame couldn't be shown.
 #[derive(Debug, thiserror::Error)]
@@ -70,7 +73,7 @@ pub enum RenderError {
     #[error("cannot upload a mesh")]
     Mesh(#[source] BoxError),
     /// GL counts vertices in an i32.
-    #[error("{} points are more than GL can draw at once", count::full(*.count))]
+    #[error("{count} points are more than GL can draw at once")]
     TooManyPoints { count: usize },
 }
 
@@ -95,7 +98,7 @@ fn px_f32(n: u32) -> f32 {
 /// (null)` for every GPU node it has no driver for (the NVIDIA one) while
 /// EGL starts, before any of its log settings apply. Real failures still come
 /// back through `f`'s result.
-pub fn quiet_stderr<T, F: FnOnce() -> T>(f: F) -> T {
+fn quiet_stderr<T, F: FnOnce() -> T>(f: F) -> T {
     if env::var_os("TRIDI_DEBUG").is_some() {
         return f();
     }
@@ -157,7 +160,7 @@ mod tests {
             ),
             (
                 RenderError::TooManyPoints { count: 2_147_483_648 },
-                "2,147,483,648 points are more than GL can draw at once",
+                "2147483648 points are more than GL can draw at once",
             ),
         ];
         for (e, want) in cases {

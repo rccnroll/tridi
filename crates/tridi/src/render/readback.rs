@@ -3,9 +3,9 @@
 // ========================================== Imports ========================================== {{{
 
 use three_d::{RenderTarget, ScissorBox};
+use three_d_asset::Viewport;
 
 use super::px_f32;
-use crate::math::Viewport;
 
 // }}}
 
@@ -89,15 +89,14 @@ mod tests {
     #[cfg(feature = "thumbnail")]
     #[test]
     fn depth_read_unprojects_on_llvmpipe() {
-        use crate::{
-            file_id::FileId,
-            math::{Vec3, Viewport},
-            render::{Input, PointsIn, Scene, Shade, Style, headless},
-            test_support::{FOV, iso, llvmpipe, set_ortho, unproject},
+        use crate::render::{
+            Input, LayerId, PointsIn, Shade, Style,
+            fixtures::{FOV, iso, on_llvmpipe, set_ortho, unproject},
         };
-        use three_d::{ClearState, DepthTexture2D, Interpolation, RenderTarget, Texture2D, Wrapping};
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
+        use three_d::{ClearState, DepthTexture2D, Interpolation, Texture2D, Wrapping};
+        use three_d_asset::Vec3;
+        let gl = on_llvmpipe();
+        let ctx = &gl.ctx;
         let points: Vec<[f32; 3]> = (0..21_u16)
             .flat_map(|row| (0..21_u16).map(move |col| [f32::from(col) / 20.0 - 0.5, f32::from(row) / 20.0 - 0.5, 0.0]))
             .collect();
@@ -107,7 +106,7 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let scene = gl.scene(vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
         let style = Style {
             shade: Shade::Tint,
             size: 3.0,
@@ -116,7 +115,7 @@ mod tests {
         let size = 256;
         let vp = Viewport::new_at_origo(size, size);
         let color = Texture2D::new_empty::<[u8; 4]>(
-            &ctx,
+            ctx,
             size,
             size,
             Interpolation::Nearest,
@@ -125,13 +124,13 @@ mod tests {
             Wrapping::ClampToEdge,
             Wrapping::ClampToEdge,
         );
-        let depth = DepthTexture2D::new::<f32>(&ctx, size, size, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
+        let depth = DepthTexture2D::new::<f32>(ctx, size, size, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
         let mut cam = iso(&scene.bounds(), scene.up(), vp);
         for ortho in [false, true] {
             set_ortho(&mut cam, ortho, FOV);
             let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
             target.clear(ClearState::color_and_depth(0.0, 0.0, 0.0, 1.0, 1.0));
-            scene.render(&target, &cam, &[(FileId(0), style)]);
+            scene.render(&target, &cam, &[(LayerId(0), style)]);
             let (px, d) = depth_near(&target, vp, (128.0, 128.0)).expect("no point around the center");
             let p = unproject(&cam, px, d).unwrap();
             assert!(p.z.abs() < 0.02 && p.x.abs() < 0.08 && p.y.abs() < 0.08, "ortho {ortho}: {p:?}");

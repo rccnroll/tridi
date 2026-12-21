@@ -14,17 +14,14 @@ use glutin::{
 use glutin_winit::{DisplayBuilder, GlWindow};
 use std::{num::NonZeroU32, sync::Arc, time::Instant};
 use three_d::{ClearState, Context, Event, GUI, HasContext, MouseButton, PhysicalPoint, RenderTarget, context};
+use three_d_asset::{Camera, Vec3, Viewport};
 use winit::{
     event_loop::ActiveEventLoop,
     raw_window_handle::HasWindowHandle,
     window::{Window, WindowAttributes},
 };
 
-use super::{RenderError, RenderResult, Scene, Style, px_f32, quiet_stderr, readback};
-use crate::{
-    file_id::FileId,
-    math::{Camera, Vec3, Viewport},
-};
+use super::{LayerId, RenderError, RenderResult, Scene, Style, px_f32, quiet_stderr, readback};
 
 // }}}
 
@@ -46,7 +43,8 @@ pub struct Surface {
 impl Surface {
     /// Opens the window `attrs` asks for and its surface, on an empty scene
     /// with `up` its up axis, `ramp` and `scale` its colors, the triad on;
-    /// `dark` panels or light ones.
+    /// `dark` panels or light ones. The pair kept whole drops the surface
+    /// first, as it must; taken apart, that's the caller's to see to.
     pub fn open(
         event_loop: &ActiveEventLoop,
         attrs: WindowAttributes,
@@ -54,7 +52,7 @@ impl Surface {
         ramp: [[f32; 3]; 2],
         scale: [[f32; 3]; 5],
         dark: bool,
-    ) -> RenderResult<(Window, Self)> {
+    ) -> RenderResult<(Self, Window)> {
         // 4x MSAA if there is one, as three-d's window had
         let tmpl = ConfigTemplateBuilder::new().with_depth_size(24);
         let (window, config) = quiet_stderr(|| {
@@ -86,7 +84,8 @@ impl Surface {
         let gl_err = |step| move |e: GlutinError| RenderError::Gl { step, source: e.into() };
         // SAFETY: the config, the window handle and the surface attributes
         // all come from this display and this window, which outlive them:
-        // the caller drops the surface before the window
+        // the window is dropped after both here, and the caller, given the
+        // surface first, drops it before the window
         let (ctx, surface) = unsafe {
             let ctx = display.create_context(&config, &attrs).map_err(gl_err("create the context"))?;
             let surface = display
@@ -116,7 +115,7 @@ impl Surface {
             ctx,
             egl: surface,
         };
-        Ok((window, surface))
+        Ok((surface, window))
     }
 
     pub fn scene(&self) -> &Scene {
@@ -138,8 +137,8 @@ impl Surface {
     }
 
     /// A new frame, `viewport` big: `bg`, and on it the scene through `cam`,
-    /// each file in its style of `styles`.
-    pub fn frame(&mut self, cam: &Camera, viewport: Viewport, bg: [f32; 3], styles: &[(FileId, Style)]) -> Frame<'_> {
+    /// each layer in its style of `styles`.
+    pub fn frame(&mut self, cam: &Camera, viewport: Viewport, bg: [f32; 3], styles: &[(LayerId, Style)]) -> Frame<'_> {
         let screen = RenderTarget::screen(&self.context, viewport.width, viewport.height);
         let [red, green, blue] = bg;
         screen.clear(ClearState::color_and_depth(red, green, blue, 1.0, 1.0));

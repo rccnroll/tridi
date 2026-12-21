@@ -23,7 +23,7 @@ use crate::{
     file_id::FileId,
     math::{SquareMatrix, Vec3},
     pick::list::{marks, panel_view},
-    render::{Frame, Style, Surface},
+    render::{Frame, LayerId, Style, Surface},
 };
 
 // }}}
@@ -210,12 +210,13 @@ pub(crate) fn fit_window(view: &mut View, w: &Window) {
 
 // ========================================== Helpers ========================================== {{{
 
-/// The style of each layer drawn this frame, by its file's id, sizes in
+/// The style of each layer drawn this frame, by its id, sizes in
 /// physical pixels at `dpr`.
-fn styles(m: &Model, dpr: f32) -> Vec<(FileId, Style)> {
+fn styles(m: &Model, dpr: f32) -> Vec<(LayerId, Style)> {
     let per_file = file_styles(&m.display, m.doc.entries(), m.theme, dpr);
     let files = m.doc.entries().iter().zip(per_file);
-    layer_styles(base_style(&m.display, dpr), files)
+    let styles = layer_styles(base_style(&m.display, dpr), files);
+    styles.into_iter().map(|(id, style)| (id.layer(), style)).collect()
 }
 
 /// What each file's legend row says of how it's drawn.
