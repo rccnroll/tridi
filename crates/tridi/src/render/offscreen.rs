@@ -15,8 +15,9 @@ use super::{
 
 // ========================================= Offscreen ========================================= {{{
 
-/// GL with no window and no display, to draw a thumbnail with. Its scenes
-/// must be dropped before it.
+/// GL with no window and no display, to draw a thumbnail with. One per
+/// thread: its context is the thread's current one, and another takes its
+/// place. Its scenes must be dropped before it.
 pub struct Offscreen {
     pub(super) ctx: Context,
     /// after `ctx`: fields drop in order, and GL's handles go before its context
@@ -24,7 +25,12 @@ pub struct Offscreen {
 }
 
 impl Offscreen {
-    /// GL on the right GPU: one that isn't NVIDIA's, else llvmpipe.
+    /// GL on the right GPU: the EGL device numbered `TRIDI_EGL_DEVICE` in the
+    /// environment, if set, else one that isn't NVIDIA's, else llvmpipe.
+    ///
+    /// While EGL starts, the process's stderr (fd 2) is pointed at /dev/null,
+    /// to silence what Mesa prints: what another thread writes there then is
+    /// lost. `TRIDI_DEBUG` in the environment, to any value, leaves it alone.
     pub fn new() -> RenderResult<Self> {
         let (ctx, keep) = headless()?;
         Ok(Self { ctx, _keep: keep })

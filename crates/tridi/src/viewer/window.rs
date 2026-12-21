@@ -62,25 +62,14 @@ pub(crate) fn with_event_loop<T, F: FnOnce(&mut EventLoop<UserEvent>) -> ViewRes
 
 // ========================================== Window =========================================== {{{
 
-/// The window and the surface drawn in it: made once the event loop starts,
-/// as winit 0.30 wants.
-pub(crate) struct Screen {
-    /// before `window`: fields drop in order, and the GL surface must go
-    /// before its window
-    pub(crate) surface: Surface,
-    pub(crate) window: Window,
-}
-
-impl Screen {
-    /// Opens the window on an empty scene, titled by the files' `names`.
-    pub(crate) fn open(event_loop: &ActiveEventLoop, names: &[&str], app_id: &str, theme: &Theme, up: Vec3) -> ViewResult<Self> {
-        let attrs = Window::default_attributes()
-            .with_title(format!("tridi — {}", names.join(", ")))
-            // the app_id the dock groups the window by, matching the .desktop
-            .with_name(app_id, app_id);
-        let (surface, window) = Surface::open(event_loop, attrs, up, theme.ramp, theme.scale(), theme.is_dark())?;
-        Ok(Self { surface, window })
-    }
+/// Opens the window on an empty scene, titled by the files' `names`: once
+/// the event loop starts, as winit 0.30 wants.
+pub(crate) fn open(event_loop: &ActiveEventLoop, names: &[&str], app_id: &str, theme: &Theme, up: Vec3) -> ViewResult<Surface> {
+    let attrs = Window::default_attributes()
+        .with_title(format!("tridi — {}", names.join(", ")))
+        // the app_id the dock groups the window by, matching the .desktop
+        .with_name(app_id, app_id);
+    Ok(Surface::open(event_loop, attrs, up, theme.ramp, theme.scale(), theme.is_dark())?)
 }
 
 // }}}

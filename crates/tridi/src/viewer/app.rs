@@ -31,7 +31,7 @@ use super::{
     load::{Generation, Ready, Source, Upload, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
-    window::{Screen, scale, with_event_loop},
+    window::{self, scale, with_event_loop},
 };
 use crate::{
     LoadError, Theme,
@@ -40,7 +40,7 @@ use crate::{
     file_id::FileId,
     model::{LoadResult, is_gltf, up_for},
     pick::{PickAction, Picks},
-    render::Input,
+    render::{Input, Surface},
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
 };
 
@@ -99,7 +99,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         follow: forced.is_none(),
         app_id,
         out,
-        screen: None,
+        surface: None,
         err: None,
         failed: vec![],
         services: Services::default(),
@@ -154,7 +154,7 @@ struct App {
     app_id: String,
     /// stdout: the files turned off and on, the points picked and removed
     out: Box<dyn Write>,
-    screen: Option<Screen>,
+    surface: Option<Surface>,
     /// what closed the window, if not the user
     err: Option<ViewError>,
     /// the files that failed, and why
@@ -184,7 +184,7 @@ impl App {
             }
             None => {}
         }
-        if self.model.doc.all_in() && self.screen.is_none() {
+        if self.model.doc.all_in() && self.surface.is_none() {
             self.err = Some(ViewError::NothingOpened {
                 failed: mem::take(&mut self.failed),
             });
@@ -199,15 +199,15 @@ impl App {
     /// view follow the document's, the piece's already in. A cloud goes up
     /// from the points the document keeps.
     fn show(&mut self, event_loop: &ActiveEventLoop, id: FileId, upload: Upload) -> ViewResult<()> {
-        if self.screen.is_none() {
+        if self.surface.is_none() {
             let names: Vec<&str> = self.model.doc.entries().iter().map(|f| f.name.as_str()).collect();
-            let screen = Screen::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up())?;
-            fit_window(&mut self.model.view, &screen.window);
+            let surface = window::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up())?;
+            fit_window(&mut self.model.view, surface.window());
             self.mirror = Mirror::opened(self.model.theme);
-            self.screen = Some(screen);
+            self.surface = Some(surface);
         }
         let bounds = self.model.doc.bounds();
-        if let Some(screen) = self.screen.as_mut() {
+        if let Some(surface) = self.surface.as_mut() {
             let input = match upload {
                 Upload::Mesh(m) => Some(Input::Mesh(m)),
                 Upload::Cloud { colors, fields } => {
@@ -216,9 +216,9 @@ impl App {
                 }
             };
             if let Some(input) = input {
-                screen.surface.scene_mut().add(id.layer(), input)?;
+                surface.scene_mut().add(id.layer(), input)?;
             }
-            screen.surface.scene_mut().set_bounds(bounds);
+            surface.scene_mut().set_bounds(bounds);
         }
         self.model.view.scene_grew(&bounds);
         Ok(())
@@ -250,8 +250,8 @@ impl App {
         if paste {
             self.paste(event_loop);
         }
-        if let Some(screen) = self.screen.as_ref().filter(|_| fullscreen) {
-            toggle_fullscreen(&screen.window);
+        if let Some(surface) = self.surface.as_ref().filter(|_| fullscreen) {
+            toggle_fullscreen(surface.window());
         }
         if quit {
             event_loop.exit();
@@ -263,7 +263,7 @@ impl App {
     /// else leaves the view as it is and the note says so.
     fn paste(&mut self, event_loop: &ActiveEventLoop) {
         let Some(text) = self.services.paste() else { return };
-        if self.screen.is_none() {
+        if self.surface.is_none() {
             return;
         }
         match parse_view(&text) {
@@ -276,22 +276,22 @@ impl App {
     /// a hand on a legend or pick row.
     fn set_icon(&self, was: CursorIcon) {
         let now = self.input.icon();
-        if let Some(screen) = self.screen.as_ref().filter(|_| now != was) {
-            screen.window.set_cursor(now);
+        if let Some(surface) = self.surface.as_ref().filter(|_| now != was) {
+            surface.window().set_cursor(now);
         }
     }
 
     fn request_redraw(&self) {
-        if let Some(screen) = &self.screen {
-            screen.window.request_redraw();
+        if let Some(surface) = &self.surface {
+            surface.window().request_redraw();
         }
     }
 
     /// Draws the frame, then does what it read back: the picker's color,
     /// a surface pick, F12's file, a double click's orbit.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(screen) = self.screen.as_mut() else { return };
-        self.mirror.mirror(&mut screen.surface, &self.model);
+        let Some(surface) = self.surface.as_mut() else { return };
+        self.mirror.mirror(surface, &self.model);
         // the note stays a while, then a timer redraws without it
         let note = self.services.current();
         if let Some((until, _)) = note {
@@ -299,7 +299,7 @@ impl App {
         }
         let reads = mem::take(&mut self.reads);
         let note = note.map(|(_, s)| s);
-        let drawn = match frame::redraw(screen, &mut self.model, &mut self.input, &mut self.normal_lines, note, reads) {
+        let drawn = match frame::redraw(surface, &mut self.model, &mut self.input, &mut self.normal_lines, note, reads) {
             Ok(d) => d,
             Err(e) => {
                 self.err = Some(e);
@@ -355,12 +355,12 @@ impl ApplicationHandler<UserEvent> for App {
 
     // run_app_on_demand returns with the loop alive: the window must go now
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.screen = None;
+        self.surface = None;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
-        let Some(screen) = self.screen.as_ref() else { return };
-        let dpr = scale(&screen.window);
+        let Some(surface) = self.surface.as_mut() else { return };
+        let dpr = scale(surface.window());
         let icon = self.input.icon();
         // the picker open: the mouse is egui's
         if let Some(a) = self.input.picker_event(&event, &self.model.panels, dpr) {
@@ -375,13 +375,13 @@ impl ApplicationHandler<UserEvent> for App {
         let a = match event {
             WindowEvent::CloseRequested => Some(Action::Quit),
             WindowEvent::Resized(_) => {
-                screen.surface.resize(&screen.window);
-                fit_window(&mut self.model.view, &screen.window);
+                surface.resize();
+                fit_window(&mut self.model.view, surface.window());
                 None
             }
             // the logical size and the scale follow it, before any click reads them
             WindowEvent::ScaleFactorChanged { .. } => {
-                return fit_window(&mut self.model.view, &screen.window);
+                return fit_window(&mut self.model.view, surface.window());
             }
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();

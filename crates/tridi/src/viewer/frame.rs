@@ -14,7 +14,7 @@ use super::{
     load::State,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Look, draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
-    window::{Screen, scale, viewport},
+    window::{scale, viewport},
 };
 use crate::{
     Theme,
@@ -106,14 +106,14 @@ impl Mirror {
 /// status note, if one is up. The panels' hit areas go back into `input`,
 /// the picker closes if its row is gone.
 pub(crate) fn redraw(
-    screen: &mut Screen,
+    surface: &mut Surface,
     m: &mut Model,
     input: &mut Input,
     lines: &mut NormalLines,
     note: Option<&str>,
     reads: Reads,
 ) -> ViewResult<Drawn> {
-    fit_window(&mut m.view, &screen.window);
+    fit_window(&mut m.view, surface.window());
     let files = pickables(&m.doc, &m.display);
     let (marks, panel) = (marks(&m.picks, &files, &aim(&m.view)), panel_view(&m.picks, &files));
     let normals_on = normals_on(m);
@@ -127,19 +127,19 @@ pub(crate) fn redraw(
     let tint = m.panels.picker.and_then(|id| m.doc.get(id).and_then(file_tint));
     let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
     let styles = styles(m, dpr);
-    let grid_size = screen.surface.scene().grid_size(m.view.cam());
-    let mut frame = screen.surface.frame(m.view.cam(), vp, m.theme.bg, &styles);
+    let grid_size = surface.scene().grid_size(m.view.cam());
+    let mut frame = surface.frame(m.view.cam(), vp, m.theme.bg, &styles);
     // F12: the scene alone, the panels not drawn yet
     let shot = reads.shot.then(|| frame.color());
     // a double click's point, from the depth the scene left (the panels
     // come next); Some(None) on the background
-    let surface = |px| {
+    let hit = |px| {
         let (px, depth) = frame.depth_near(px)?;
         unproject(m.view.cam(), px, depth)
     };
-    let orbit = reads.orbit_at.map(surface);
+    let orbit = reads.orbit_at.map(hit);
     // a Shift click on no cloud point: the surface under it, if any
-    let picked = reads.pick_at.and_then(surface);
+    let picked = reads.pick_at.and_then(hit);
     // N's lines, now that the scene's depth hides what it covers; a
     // moving view's are a stride of the points: the next frame, all
     let files: Vec<FileNormals> = (normals_on.iter())

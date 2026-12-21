@@ -10,11 +10,22 @@ use glutin::{
 };
 use std::{
     env, ptr,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use three_d::{Context, context};
 
 use super::{RenderError, RenderResult, quiet_stderr};
+
+// }}}
+
+// ========================================= Constants ========================================= {{{
+
+/// Set by `pin_llvmpipe`: headless GL is on llvmpipe, whatever the
+/// environment says.
+static LLVMPIPE: AtomicBool = AtomicBool::new(false);
 
 // }}}
 
@@ -38,9 +49,14 @@ fn open_headless() -> RenderResult<(Context, KeepAlive)> {
             && !software(d)
             && !d.extensions().contains("EGL_NV_device_cuda")
     };
-    let dev = match env::var("TRIDI_EGL_DEVICE").ok().and_then(|s| s.parse::<usize>().ok()) {
-        Some(i) => devs.get(i),
-        None => devs.iter().find(|d| gpu(d)).or(devs.iter().find(|d| software(d))),
+    let llvmpipe = || devs.iter().find(|d| software(d));
+    let dev = if LLVMPIPE.load(Ordering::Relaxed) {
+        llvmpipe()
+    } else {
+        match env::var("TRIDI_EGL_DEVICE").ok().and_then(|s| s.parse::<usize>().ok()) {
+            Some(i) => devs.get(i),
+            None => devs.iter().find(|d| gpu(d)).or_else(llvmpipe),
+        }
     }
     .ok_or(RenderError::NoDevice)?;
     for (i, d) in devs.iter().enumerate() {
@@ -102,18 +118,16 @@ fn software(d: &Device) -> bool {
 // ========================================= llvmpipe ========================================== {{{
 
 /// For tests: headless GL on Mesa's llvmpipe from here on, GPU or not, the
-/// same pixels everywhere, as in CI; `NoDevice` without it. To be called
-/// before anything opens EGL, which reads the environment from C.
+/// same pixels everywhere, as in CI; `NoDevice` without it.
 #[cfg_attr(not(test), expect(dead_code, reason = "the thumbnail tests'"))]
 pub fn pin_llvmpipe() -> RenderResult<()> {
-    static PINNED: Mutex<Option<usize>> = Mutex::new(None);
-    let mut pinned = PINNED.lock().unwrap_or_else(PoisonError::into_inner);
-    if pinned.is_none() {
-        let i = quiet_stderr(|| devices()?.position(|d| software(&d)).ok_or(RenderError::NoDevice))?;
-        // SAFETY: once, under the lock, before the tests that read it start EGL
-        unsafe { env::set_var("TRIDI_EGL_DEVICE", i.to_string()) };
-        *pinned = Some(i);
+    if LLVMPIPE.load(Ordering::Relaxed) {
+        return Ok(());
     }
+    if !quiet_stderr(|| Ok(devices()?.any(|d| software(&d))))? {
+        return Err(RenderError::NoDevice);
+    }
+    LLVMPIPE.store(true, Ordering::Relaxed);
     Ok(())
 }
 

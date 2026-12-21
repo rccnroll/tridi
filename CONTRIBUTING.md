@@ -77,8 +77,8 @@ way, down this list, and nothing depends on `tridi-cli`:
   `scene.rs` the layers by id, `points.rs` clouds with eye-dome lighting
   and the color ranges (`shaders/`), `mesh.rs`, `guides.rs` the triad and
   grid, `bounds.rs` a file's box (pure math), `readback.rs` the depth
-  read back from a drawn frame, `surface.rs` a window's GL surface and a
-  frame on it, panels included. Behind the `thumbnail` feature, for
+  read back from a drawn frame, `surface.rs` a window, its GL surface and
+  a frame on it, panels included. Behind the `thumbnail` feature, for
   `tridi-cli` only and outside the semver promise: `thumbnail.rs`, with
   `render/headless.rs`, the headless EGL context on the right GPU, and
   `render/offscreen.rs`, `Offscreen`, which owns it and draws on it. The

@@ -1,5 +1,5 @@
-//! A window's GL surface: the context, the scene and the panels drawn on it,
-//! and a frame of them, with what it can read back.
+//! A window and its GL surface: the context, the scene and the panels drawn
+//! on it, and a frame of them, with what it can read back.
 
 // ========================================== Imports ========================================== {{{
 
@@ -27,8 +27,7 @@ use super::{LayerId, RenderError, RenderResult, Scene, Style, px_f32, quiet_stde
 
 // ========================================== Surface ========================================== {{{
 
-/// A window's GL surface and what's drawn on it. It must be dropped before
-/// its window.
+/// A window, its GL surface and what's drawn on it.
 pub struct Surface {
     scene: Scene,
     /// draws the legend and the keys
@@ -38,13 +37,19 @@ pub struct Surface {
     context: Context,
     ctx: PossiblyCurrentContext,
     egl: EglSurface<WindowSurface>,
+    /// last: fields drop in order, and all that's GL must go before the
+    /// window it's on
+    window: Window,
 }
 
 impl Surface {
     /// Opens the window `attrs` asks for and its surface, on an empty scene
     /// with `up` its up axis, `ramp` and `scale` its colors, the triad on;
-    /// `dark` panels or light ones. The pair kept whole drops the surface
-    /// first, as it must; taken apart, that's the caller's to see to.
+    /// `dark` panels or light ones.
+    ///
+    /// While EGL starts, the process's stderr (fd 2) is pointed at /dev/null,
+    /// to silence what Mesa prints: what another thread writes there then is
+    /// lost. `TRIDI_DEBUG` in the environment, to any value, leaves it alone.
     pub fn open(
         event_loop: &ActiveEventLoop,
         attrs: WindowAttributes,
@@ -52,7 +57,7 @@ impl Surface {
         ramp: [[f32; 3]; 2],
         scale: [[f32; 3]; 5],
         dark: bool,
-    ) -> RenderResult<(Self, Window)> {
+    ) -> RenderResult<Self> {
         // 4x MSAA if there is one, as three-d's window had
         let tmpl = ConfigTemplateBuilder::new().with_depth_size(24);
         let (window, config) = quiet_stderr(|| {
@@ -84,8 +89,8 @@ impl Surface {
         let gl_err = |step| move |e: GlutinError| RenderError::Gl { step, source: e.into() };
         // SAFETY: the config, the window handle and the surface attributes
         // all come from this display and this window, which outlive them:
-        // the window is dropped after both here, and the caller, given the
-        // surface first, drops it before the window
+        // the window is declared before both here, and is the last field of
+        // the `Surface` they end up in, so it's dropped after them
         let (ctx, surface) = unsafe {
             let ctx = display.create_context(&config, &attrs).map_err(gl_err("create the context"))?;
             let surface = display
@@ -107,15 +112,15 @@ impl Surface {
         let scene = Scene::new(&context, vec![], true, up, ramp, scale)?;
         let gui = GUI::new(&context);
         gui.context().set_visuals(visuals(dark));
-        let surface = Self {
+        Ok(Self {
             scene,
             gui,
             start: Instant::now(),
             context,
             ctx,
             egl: surface,
-        };
-        Ok((surface, window))
+            window,
+        })
     }
 
     pub fn scene(&self) -> &Scene {
@@ -126,9 +131,13 @@ impl Surface {
         &mut self.scene
     }
 
-    /// The surface as big as `window`, its own, is now.
-    pub fn resize(&self, window: &Window) {
-        window.resize_surface(&self.egl, &self.ctx);
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
+    /// The surface as big as its window is now.
+    pub fn resize(&mut self) {
+        self.window.resize_surface(&self.egl, &self.ctx);
     }
 
     /// Dark panels or light ones, from the next frame on.

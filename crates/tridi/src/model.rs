@@ -813,7 +813,16 @@ mod tests {
     fn stl_normals(name: &str, stl: &str) -> (usize, Vec<Vec3>) {
         match load(&tmp(name, stl.as_bytes()), LIGHT.mesh) {
             Ok(Item::Mesh(m)) => match &m.geometries[0].geometry {
-                Geometry::Triangles(t) => (t.vertex_count(), t.normals.clone().unwrap_or_default()),
+                Geometry::Triangles(t) => {
+                    let normals = t.normals.clone().unwrap_or_default();
+                    let facets = normals.as_chunks::<3>().0;
+                    assert!(
+                        matches!(t.indices, Indices::None) && facets.iter().all(|[a, b, c]| a == b && b == c),
+                        "a soup, one normal a facet: {:?} {normals:?}",
+                        t.indices
+                    );
+                    (t.vertex_count(), normals)
+                }
                 Geometry::Points(_) => (0, vec![]),
             },
             _ => (0, vec![]),
