@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use tridi_render::{Input, Surface};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, StartCause, WindowEvent},
@@ -40,7 +41,6 @@ use crate::{
     file_id::FileId,
     model::{LoadResult, is_gltf, up_for},
     pick::{PickAction, Picks},
-    render::{Input, Surface},
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
 };
 
@@ -130,7 +130,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
 /// Our own window (winit 0.30) instead of three-d's, which pins winit 0.28:
 /// on GNOME, where winit draws the title bar itself, at scale 2 that one
 /// sends a 45 px high buffer and the compositor kills the window. three-d
-/// only gets the GL context (`render::Surface`).
+/// only gets the GL context (`tridi_render::Surface`).
 struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,

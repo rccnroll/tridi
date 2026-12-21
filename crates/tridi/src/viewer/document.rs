@@ -11,9 +11,9 @@ use crate::{
     file_id::FileId,
     math::AxisAlignedBoundingBox,
     model::LoadResult,
-    render::PointsIn,
 };
 use std::borrow::Cow;
+use tridi_render::PointsIn;
 
 // }}}
 

@@ -127,8 +127,8 @@ mod tests {
     use crate::{
         camera::fixtures::{cam, close, shown_height},
         math::{ProjectionType, Zero},
-        render::view_height,
     };
+    use tridi_render::view_height;
 
     #[test]
     fn views_look_where_they_say() {

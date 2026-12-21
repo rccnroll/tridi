@@ -209,9 +209,9 @@ pub(super) mod tests {
     use super::*;
     use three_d::vec3;
     use three_d_asset::{Positions, TriMesh};
-    #[cfg(feature = "thumbnail")]
+    #[cfg(feature = "headless")]
     /// One primitive of `mesh`, in a red material.
-    pub(in crate::render) fn red(mesh: TriMesh) -> CpuModel {
+    pub(crate) fn red(mesh: TriMesh) -> CpuModel {
         use three_d::CpuMaterial;
         use three_d_asset::Primitive;
         CpuModel {
@@ -262,7 +262,7 @@ pub(super) mod tests {
     // its vertices as they were
     #[test]
     fn an_stl_turns_smooth() {
-        use crate::render::smooth::tests::{rod, soup};
+        use crate::smooth::tests::{rod, soup};
         let t = &mut soup(&rod(24));
         let flat = t.normals.clone().unwrap();
         assert!(matches!(other_shading(t), Saved::Normals(_)));

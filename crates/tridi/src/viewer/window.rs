@@ -6,6 +6,7 @@ use std::{
     cell::RefCell,
     sync::atomic::{AtomicBool, Ordering},
 };
+use tridi_render::Surface;
 use winit::{
     error::EventLoopError,
     event_loop::{ActiveEventLoop, EventLoop},
@@ -17,7 +18,6 @@ use super::{ViewError, ViewResult, load::UserEvent};
 use crate::{
     Theme,
     math::{Vec3, Viewport},
-    render::Surface,
 };
 
 // }}}

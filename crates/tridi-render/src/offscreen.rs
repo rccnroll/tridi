@@ -134,7 +134,7 @@ fn mean_2x2(quad: [[u8; 4]; 4]) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{
+    use crate::{
         PointsIn, Shade,
         fixtures::{FOV, framed, iso, on_llvmpipe},
     };

@@ -4,6 +4,7 @@
 // ========================================== Imports ========================================== {{{
 
 use std::mem;
+use tridi_render::{Frame, LayerId, Style, Surface};
 use winit::window::Window;
 
 use super::{
@@ -23,7 +24,6 @@ use crate::{
     file_id::FileId,
     math::{SquareMatrix, Vec3},
     pick::list::{marks, panel_view},
-    render::{Frame, LayerId, Style, Surface},
 };
 
 // }}}

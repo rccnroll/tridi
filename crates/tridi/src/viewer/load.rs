@@ -13,6 +13,7 @@ use std::{
     },
     thread,
 };
+use tridi_render::mesh_bounds;
 use winit::event_loop::EventLoopProxy;
 
 use super::merge::merged;
@@ -23,7 +24,6 @@ use crate::{
     file_id::FileId,
     math::{AxisAlignedBoundingBox, CpuModel, Geometry, InnerSpace, Matrix, SquareMatrix, Vec3},
     model::{Item, LoadResult, Purpose, load, triangles},
-    render::mesh_bounds,
 };
 
 // }}}

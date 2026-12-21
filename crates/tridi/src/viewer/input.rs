@@ -6,6 +6,7 @@
 
 use egui::{Modifiers, PointerButton};
 use std::time::Instant;
+use tridi_render::UiEvent;
 use winit::{
     event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent},
     keyboard::{Key, NamedKey},
@@ -21,7 +22,6 @@ use crate::{
     camera::{ViewAction, navigate::Gesture, views::Preset},
     file_id::FileId,
     pick::PickAction,
-    render::UiEvent,
 };
 
 // }}}

@@ -2521,17 +2521,15 @@ dependencies = [
  "egui",
  "futures-lite",
  "gltf",
- "glutin",
- "glutin-winit",
  "image",
  "jpeg-decoder",
  "libc",
  "png",
  "thiserror 2.0.21",
- "three-d",
  "three-d-asset",
  "tracing",
  "tridi-formats",
+ "tridi-render",
  "tridi-step",
  "wavefront_obj",
  "winit",
@@ -2560,6 +2558,21 @@ version = "3.3.0"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tridi-render"
+version = "3.3.0"
+dependencies = [
+ "egui",
+ "glutin",
+ "glutin-winit",
+ "libc",
+ "thiserror 2.0.21",
+ "three-d",
+ "three-d-asset",
+ "tracing",
+ "winit",
 ]
 
 [[package]]

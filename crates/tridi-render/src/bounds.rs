@@ -29,6 +29,7 @@ pub(super) fn bounds(input: &Input<'_>) -> AxisAlignedBoundingBox {
 
 /// The box `m` takes in the scene: each part's own box with its corners
 /// placed, not the tight one of its placed vertices.
+#[must_use]
 pub fn mesh_bounds(m: &CpuModel) -> AxisAlignedBoundingBox {
     let mut bb = AxisAlignedBoundingBox::EMPTY;
     for g in &m.geometries {
@@ -48,7 +49,7 @@ pub fn mesh_bounds(m: &CpuModel) -> AxisAlignedBoundingBox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::PointsIn;
+    use crate::PointsIn;
     use three_d::Deg;
     use three_d_asset::{Positions, Primitive, TriMesh, vec3};
 
@@ -94,10 +95,10 @@ mod tests {
         assert_eq!((bb.min(), bb.max()), (vec3(-1.0, -2.0, 0.0), vec3(1.0, 3.0, 0.5)));
     }
 
-    #[cfg(feature = "thumbnail")]
+    #[cfg(feature = "headless")]
     mod gl {
         use super::*;
-        use crate::render::fixtures::{on_llvmpipe, the_box};
+        use crate::fixtures::{on_llvmpipe, the_box};
         use three_d::{Geometry as _, Model, PhysicalMaterial};
 
         /// The box's corners as bits: equal only if equal to the bit.

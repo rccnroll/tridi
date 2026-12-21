@@ -4,6 +4,8 @@
 
 // ========================================== Imports ========================================== {{{
 
+use tridi_render::Style;
+
 use super::{
     document::{Document, Entry},
     load::State,
@@ -14,7 +16,6 @@ use crate::{
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     file_id::FileId,
     pick::{self, Aim, PickAction, PickEffects, Pickable, Picks},
-    render::Style,
 };
 
 // }}}
@@ -450,9 +451,10 @@ mod tests {
         views::{Preset, view_dir},
     };
     use crate::math::{AxisAlignedBoundingBox, InnerSpace, Vec3, Viewport, vec3};
-    use crate::{DARK, LIGHT, display::POINT_STEP, render::Shade, test_support::cloud, viewer::input::Input};
+    use crate::{DARK, LIGHT, display::POINT_STEP, test_support::cloud, viewer::input::Input};
     use egui::PointerButton;
     use std::iter;
+    use tridi_render::Shade;
 
     #[test]
     fn esc_closes_the_picker_before_it_quits() {

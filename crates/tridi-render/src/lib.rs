@@ -1,17 +1,31 @@
-//! Drawing: the scene, a window's surface and its frames, and for
+//! tridi's renderer: the scene, a window's surface and its frames, and for
 //! thumbnails the headless GL context and the offscreen render.
+
+// ======================================= Lint Settings ======================================= {{{
+
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "a test may panic: that is its failure"
+    )
+)]
+
+// }}}
 
 // ======================================== Sub-modules ======================================== {{{
 
 mod bounds;
-#[cfg(all(test, feature = "thumbnail"))]
+#[cfg(all(test, feature = "headless"))]
 mod fixtures;
 mod guides;
-#[cfg(feature = "thumbnail")]
+#[cfg(feature = "headless")]
 mod headless;
 mod layer;
 mod mesh;
-#[cfg(feature = "thumbnail")]
+#[cfg(feature = "headless")]
 mod offscreen;
 mod points;
 mod readback;
@@ -25,12 +39,11 @@ mod surface;
 
 pub use bounds::mesh_bounds;
 pub use guides::view_height;
-#[cfg(feature = "thumbnail")]
+#[cfg(feature = "headless")]
 #[doc(hidden)]
-#[cfg_attr(not(test), expect(unused_imports, reason = "for the thumbnail tests"))]
 pub use headless::pin_llvmpipe;
 pub use layer::{Input, LayerId, PointsIn, Shade, Style};
-#[cfg(feature = "thumbnail")]
+#[cfg(feature = "headless")]
 pub use offscreen::Offscreen;
 pub use scene::Scene;
 pub use surface::{Frame, Surface, UiEvent};
@@ -39,7 +52,14 @@ pub use surface::{Frame, Surface, UiEvent};
 
 // ========================================== Imports ========================================== {{{
 
-use std::{env, error::Error};
+#[macro_use]
+extern crate tracing;
+
+use std::{
+    env,
+    error::Error,
+    sync::{Mutex, PoisonError},
+};
 
 // }}}
 
@@ -94,6 +114,9 @@ fn px_f32(n: u32) -> f32 {
 
 // ======================================= Quiet stderr ======================================== {{{
 
+/// Held for the whole swap: a second one meanwhile would save /dev/null as the stderr to put back.
+static STDERR: Mutex<()> = Mutex::new(());
+
 /// Runs `f` with stderr closed. Mesa prints `pci id for fd N: 10de:…, driver
 /// (null)` for every GPU node it has no driver for (the NVIDIA one) while
 /// EGL starts, before any of its log settings apply. Real failures still come
@@ -102,6 +125,7 @@ fn quiet_stderr<T, F: FnOnce() -> T>(f: F) -> T {
     if env::var_os("TRIDI_DEBUG").is_some() {
         return f();
     }
+    let _swap = STDERR.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: plain fd juggling on 2; the saved copy is restored and closed
     unsafe {
         let saved = libc::dup(2);

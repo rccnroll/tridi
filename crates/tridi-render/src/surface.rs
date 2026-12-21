@@ -64,7 +64,11 @@ impl Surface {
             DisplayBuilder::new()
                 .with_window_attributes(Some(attrs))
                 .build(event_loop, tmpl, |cs| {
-                    #[expect(clippy::expect_used, reason = "glutin calls the picker with at least one config")]
+                    #[expect(
+                        clippy::expect_used,
+                        clippy::missing_panics_doc,
+                        reason = "glutin calls the picker with at least one config"
+                    )]
                     cs.max_by_key(|c| c.num_samples().min(4)).expect("no GL config")
                 })
         })
@@ -180,6 +184,7 @@ pub struct Frame<'a> {
 
 impl Frame<'_> {
     /// The frame's pixels, top row first, and its width and height.
+    #[must_use]
     pub fn color(&self) -> (Vec<[u8; 4]>, u32, u32) {
         // three-d's read_color gives the top row first
         (self.screen.read_color::<[u8; 4]>(), self.viewport.width, self.viewport.height)
@@ -188,12 +193,14 @@ impl Frame<'_> {
     /// The depth of the scene around `px` (physical pixels from the top
     /// left): the closest sample to it, a couple of pixels away at most,
     /// that isn't background, with its pixel's center. None if there is none.
+    #[must_use]
     pub fn depth_near(&self, px: (f32, f32)) -> Option<((f32, f32), f32)> {
         readback::depth_near(&self.screen, self.viewport, px)
     }
 
     /// The whole depth buffer, in rows from the bottom: slow, a read of
     /// every pixel.
+    #[must_use]
     pub fn depth(&self) -> Vec<f32> {
         self.screen.read_depth()
     }

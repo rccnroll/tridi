@@ -111,13 +111,11 @@ impl Scene {
     }
 
     /// The files' box, as `set_bounds` last said.
-    #[cfg_attr(not(feature = "thumbnail"), expect(dead_code, reason = "a thumbnail frames its scene by it"))]
     pub fn bounds(&self) -> AxisAlignedBoundingBox {
         self.guides.bounds()
     }
 
     /// The scene's up axis.
-    #[cfg_attr(not(feature = "thumbnail"), expect(dead_code, reason = "a thumbnail frames its scene by it"))]
     pub fn up(&self) -> Vec3 {
         self.guides.up()
     }
@@ -216,10 +214,10 @@ enum Kind {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "thumbnail")]
+    #[cfg(feature = "headless")]
     mod gl {
         use super::super::*;
-        use crate::render::{
+        use crate::{
             Offscreen, PointsIn,
             fixtures::{framed, iso, on_llvmpipe, the_box},
             guides::grid_step,

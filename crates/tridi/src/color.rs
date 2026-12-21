@@ -7,11 +7,9 @@
 
 use std::mem;
 use tridi_formats::{Cloud, ScalarField};
+use tridi_render::Shade;
 
-use crate::{
-    display::{ColorMode, shade},
-    render::Shade,
-};
+use crate::display::{ColorMode, shade};
 
 // }}}
 

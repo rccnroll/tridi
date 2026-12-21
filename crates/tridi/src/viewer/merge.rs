@@ -14,7 +14,7 @@
 //! A part's placement is baked into its positions and normals: one mesh has
 //! one. What the window does with a mesh keeps working on the merged one:
 //! picking and framing go by the placed box, which is the same; a tint
-//! replaces the colors (`render::mesh`); flat and smooth work per triangle.
+//! replaces the colors (tridi-render's `mesh.rs`); flat and smooth work per triangle.
 //! A group of one part is left as it is: there is nothing to draw fewer of,
 //! and a big part isn't copied. The thumbnail draws its model once, as read.
 

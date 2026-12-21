@@ -1,0 +1,31 @@
+[package]
+name = "tridi-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The OpenGL renderer behind tridi: point clouds with eye-dome lighting, meshes, axis triad and grid, an egui overlay, headless thumbnails"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["point-cloud", "mesh", "renderer", "opengl", "egui"]
+categories = ["graphics", "rendering"]
+
+[dependencies]
+three-d.workspace = true
+three-d-asset.workspace = true
+glutin.workspace = true
+glutin-winit.workspace = true
+winit.workspace = true
+egui.workspace = true
+libc.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+# GL with no window and no display, for thumbnails
+headless = []
+
+[lints]
+workspace = true

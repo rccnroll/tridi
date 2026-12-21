@@ -32,6 +32,7 @@ const GRID_REACH_MAX: i16 = 80;
 /// The height `cam` shows at its target, in the scene's units: what the
 /// grid's step follows as the view zooms, what a pixel of drag or a pan
 /// step moves.
+#[must_use]
 pub fn view_height(cam: &Camera) -> f32 {
     let d = (cam.position() - cam.target()).magnitude();
     match *cam.projection_type() {

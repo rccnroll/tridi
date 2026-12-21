@@ -3,10 +3,9 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::{
-    math::{Camera, InnerSpace, MetricSpace, ProjectionType, Vec3, px_f32},
-    render::view_height,
-};
+use tridi_render::view_height;
+
+use crate::math::{Camera, InnerSpace, MetricSpace, ProjectionType, Vec3, px_f32};
 
 // }}}
 

@@ -119,7 +119,6 @@ fn software(d: &Device) -> bool {
 
 /// For tests: headless GL on Mesa's llvmpipe from here on, GPU or not, the
 /// same pixels everywhere, as in CI; `NoDevice` without it.
-#[cfg_attr(not(test), expect(dead_code, reason = "the thumbnail tests'"))]
 pub fn pin_llvmpipe() -> RenderResult<()> {
     if LLVMPIPE.load(Ordering::Relaxed) {
         return Ok(());

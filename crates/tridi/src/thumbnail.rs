@@ -3,13 +3,13 @@
 // ========================================== Imports ========================================== {{{
 
 use std::path::Path;
+use tridi_render::{Input, Offscreen, PointsIn, Shade, Style};
 
 use crate::{
     LIGHT, LoadError, RenderError,
     camera::views::iso,
     color::{auto_shade, own_colors},
     model::{Item, Purpose, is_gltf, load, up_for},
-    render::{Input, Offscreen, PointsIn, Shade, Style},
     theme::THUMB_RAMP,
 };
 
@@ -82,8 +82,9 @@ pub fn thumbnail(path: &Path, size: u32) -> ThumbnailResult<Thumbnail> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{render::pin_llvmpipe, test_support::tmp};
+    use crate::test_support::tmp;
     use std::{env, fs, ops::Range, path::PathBuf};
+    use tridi_render::pin_llvmpipe;
 
     fn data(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data").join(name)

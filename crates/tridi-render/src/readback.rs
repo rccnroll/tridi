@@ -86,10 +86,10 @@ mod tests {
     // the depth a double click reads, on llvmpipe: a sparse grid of points
     // on z = 0, the view's center on its middle; the point read back lies on
     // the grid, near the middle, in perspective and in orthographic
-    #[cfg(feature = "thumbnail")]
+    #[cfg(feature = "headless")]
     #[test]
     fn depth_read_unprojects_on_llvmpipe() {
-        use crate::render::{
+        use crate::{
             Input, LayerId, PointsIn, Shade, Style,
             fixtures::{FOV, iso, on_llvmpipe, set_ortho, unproject},
         };
