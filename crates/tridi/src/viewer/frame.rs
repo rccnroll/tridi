@@ -116,9 +116,7 @@ pub(crate) fn redraw(
     reads: Reads,
 ) -> ViewResult<Drawn> {
     fit_window(&mut m.view, &gl.window);
-    // what the picks show; sizes in logical pixels, as a click's pick takes them
-    let sizes = file_styles(&m.display, m.doc.entries(), m.theme, 1.0);
-    let files = pickables(&m.doc, &sizes);
+    let files = pickables(&m.doc, &m.display);
     let (marks, panel) = (marks(&m.picks, &files, &aim(&m.view)), panel_view(&m.picks, &files));
     let normals_on = normals_on(m);
     // a line says its file: its tint, the one its swatch shows in tint mode

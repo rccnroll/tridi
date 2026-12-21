@@ -6,7 +6,7 @@
 
 // ======================================== Sub-modules ======================================== {{{
 
-pub(crate) mod find;
+mod find;
 pub(crate) mod list;
 
 // }}}
@@ -26,7 +26,7 @@ use list::PANEL_ROWS;
 
 /// How far from the cursor (logical px) a point can be and still be picked;
 /// [`act`] widens it to half the drawn point size.
-pub const PICK_RADIUS: f32 = 6.0;
+const PICK_RADIUS: f32 = 6.0;
 
 // }}}
 
@@ -71,10 +71,10 @@ pub(crate) struct PickEffects {
 /// mesh's surface has no record, and its file is None when the meshes' boxes
 /// there overlap.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pick {
-    pub file: Option<FileId>,
-    pub index: Option<usize>,
-    pub at: Vec3,
+struct Pick {
+    file: Option<FileId>,
+    index: Option<usize>,
+    at: Vec3,
 }
 
 /// The points picked, and the panel that lists them.
@@ -89,18 +89,6 @@ pub(crate) struct Picks {
 }
 
 impl Picks {
-    pub(crate) fn list(&self) -> &[Pick] {
-        &self.list
-    }
-
-    pub(crate) fn panel_open(&self) -> bool {
-        self.panel
-    }
-
-    pub(crate) fn top(&self) -> Option<usize> {
-        self.top
-    }
-
     /// A pick kept, told on stdout.
     fn keep(&mut self, p: Pick, files: &[Pickable], lines: &mut Vec<String>) {
         lines.push(list::line("picked", &p, list::path_of(&p, |id| given(files, id))));
@@ -251,7 +239,10 @@ fn pick_surface(picks: &mut Picks, at: Vec3, files: &[Pickable], lines: &mut Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{list::marks, *};
+    use super::{
+        list::{marks, panel_view},
+        *,
+    };
     use crate::{
         camera::{View, WindowMetrics},
         math::{AxisAlignedBoundingBox, Viewport, vec3},
@@ -396,6 +387,73 @@ mod tests {
             ["removed #7 2 0 0 a.pcd", "removed #4 1 0 0 a.pcd"]
         );
         assert_eq!(picks.list, []);
+    }
+
+    /// The panel's rows as shown: each pick's number and its distance from
+    /// the one before.
+    fn rows(picks: &Picks, files: &[Pickable]) -> Vec<(String, String)> {
+        let view = panel_view(picks, files);
+        (view.rows.into_iter()).map(|(_, [n, _, _, _, _, delta], ..)| (n, delta)).collect()
+    }
+
+    // only a pick into an empty list opens the panel: P's word holds after it
+    #[test]
+    fn the_first_pick_opens_the_panel_and_p_closes_it() {
+        let files = [Pickable {
+            mesh: Some((vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0))),
+            ..file(0, "part.stl")
+        }];
+        let mut picks = Picks::default();
+        // the rows shown after each action
+        let mut after = |a| {
+            act(&mut picks, a, &files, &aim());
+            rows(&picks, &files).len()
+        };
+        let pick = PickAction::Surface(vec3(1.0, 2.0, 3.0));
+        assert_eq!(after(pick), 1, "the first pick opens it");
+        assert_eq!(after(PickAction::Panel), 0, "P closes it");
+        assert_eq!(after(pick), 0, "a second pick leaves it closed");
+        assert_eq!(after(PickAction::Clear), 0);
+        assert_eq!(after(pick), 1, "a pick into an emptied list opens it again");
+    }
+
+    // more picks than the panel's rows, each a step further from the one
+    // before: the k-th is k from the (k-1)-th
+    #[test]
+    fn a_pick_shows_the_newest_and_a_removal_keeps_the_scroll() {
+        let files = [Pickable {
+            mesh: Some((vec3(0.0, 0.0, 0.0), vec3(100.0, 1.0, 1.0))),
+            ..file(0, "part.stl")
+        }];
+        let mut picks = Picks::default();
+        let mut x = 0.0;
+        for k in 1..=11_u8 {
+            x += f32::from(k);
+            act(&mut picks, PickAction::Surface(vec3(x, 0.0, 0.0)), &files, &aim());
+        }
+        // rows `from` to `to`, by number and distance
+        let expected =
+            |from: usize, to: usize| -> Vec<(String, String)> { (from..=to).map(|n| (n.to_string(), format!("Δ {n}.000"))).collect() };
+        let out_of_view = |picks: &Picks| {
+            let v = panel_view(picks, &files);
+            (v.above, v.below)
+        };
+        // the newest eight; the first in view still has its distance
+        assert_eq!(rows(&picks, &files), expected(4, 11));
+        assert_eq!(out_of_view(&picks), (3, 0));
+        for _ in 0..2 {
+            act(&mut picks, PickAction::Scroll { up: true }, &files, &aim());
+        }
+        assert_eq!(rows(&picks, &files), expected(2, 9));
+        assert_eq!(out_of_view(&picks), (1, 2));
+        // Shift + right click: the last pick goes, not the last in view
+        act(&mut picks, PickAction::Unpick(None), &files, &aim());
+        assert_eq!(rows(&picks, &files), expected(2, 9));
+        assert_eq!(out_of_view(&picks), (1, 1));
+        // a pick: back to the newest
+        act(&mut picks, PickAction::Surface(vec3(x, 0.0, 0.0)), &files, &aim());
+        assert_eq!(rows(&picks, &files), expected(4, 11));
+        assert_eq!(out_of_view(&picks), (3, 0));
     }
 }
 

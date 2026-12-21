@@ -12,10 +12,10 @@ use std::ops::Range;
 // ========================================= Constants ========================================= {{{
 
 /// The picks panel's rows at most: the wheel scrolls the rest.
-pub(crate) const PANEL_ROWS: usize = 8;
+pub(super) const PANEL_ROWS: usize = 8;
 
 /// A file's name in the picks panel, characters at most.
-pub(crate) const NAME_MAX: usize = 28;
+const NAME_MAX: usize = 28;
 
 // }}}
 
@@ -25,7 +25,7 @@ pub(crate) const NAME_MAX: usize = 28;
 /// the path last so spaces in it don't split it. A point with no record in
 /// a file (a mesh's surface, a point of a sample) is `#-`; no path, no
 /// trailing space.
-pub fn line(event: &str, p: &Pick, path: &str) -> String {
+pub(super) fn line(event: &str, p: &Pick, path: &str) -> String {
     let index = p.index.map_or_else(|| "-".to_owned(), |i| i.to_string());
     let l = format!("{event} #{index} {} {} {}", p.at.x, p.at.y, p.at.z);
     if path.is_empty() { l } else { format!("{l} {path}") }
@@ -33,13 +33,13 @@ pub fn line(event: &str, p: &Pick, path: &str) -> String {
 
 /// The path a pick's line names: its file's, as `given` says (the path as
 /// given on the command line); empty without a file, or one `given` doesn't know.
-pub fn path_of<'a, F: Fn(FileId) -> Option<&'a str>>(p: &Pick, given: F) -> &'a str {
+pub(super) fn path_of<'a, F: Fn(FileId) -> Option<&'a str>>(p: &Pick, given: F) -> &'a str {
     p.file.and_then(given).unwrap_or("")
 }
 
 /// What the clipboard gets: each pick's stdout line, in pick order, `given`
 /// each file's path as given on the command line.
-pub fn copy<'a, F: Fn(FileId) -> Option<&'a str>>(picks: &[Pick], given: F) -> String {
+pub(super) fn copy<'a, F: Fn(FileId) -> Option<&'a str>>(picks: &[Pick], given: F) -> String {
     picks.iter().map(|p| line("picked", p, path_of(p, &given)) + "\n").collect()
 }
 
@@ -50,7 +50,7 @@ pub fn copy<'a, F: Fn(FileId) -> Option<&'a str>>(picks: &[Pick], given: F) -> S
 /// Where the picks are on screen, numbered from 1: those of shown files,
 /// in view.
 pub(crate) fn marks(picks: &Picks, files: &[Pickable], aim: &Aim) -> Vec<(usize, (f32, f32))> {
-    (picks.list().iter().enumerate())
+    (picks.list.iter().enumerate())
         .filter(|(_, p)| is_on(p.file, files))
         .filter_map(|(n, p)| Some((n + 1, project::screen(p.at, aim.mvp, aim.logical)?)))
         .collect()
@@ -81,11 +81,11 @@ pub(crate) struct PanelView {
 /// several files, and whether that file is shown.
 pub(crate) fn panel_view(picks: &Picks, files: &[Pickable]) -> PanelView {
     let mut view = PanelView::default();
-    if !picks.panel_open() {
+    if !picks.panel {
         return view;
     }
-    let list = picks.list();
-    let range = shown(list.len(), picks.top(), PANEL_ROWS);
+    let list = &picks.list;
+    let range = shown(list.len(), picks.top, PANEL_ROWS);
     (view.above, view.below) = (range.start, list.len() - range.end);
     for (n, p) in list.iter().enumerate().take(range.end).skip(range.start) {
         let name = (files.len() > 1).then(|| {
@@ -102,7 +102,7 @@ pub(crate) fn panel_view(picks: &Picks, files: &[Pickable]) -> PanelView {
 /// A pick as the picks panel shows it, numbered `n` like its marker: the
 /// number, the index in the file, x, y and z, and how far it is from the
 /// pick before it (`prev`), in the file's units, a column each.
-pub fn row(n: usize, p: &Pick, prev: Option<&Pick>) -> [String; 6] {
+fn row(n: usize, p: &Pick, prev: Option<&Pick>) -> [String; 6] {
     let delta = prev.map_or_else(String::new, |q| format!("Δ {:.3}", (p.at - q.at).magnitude()));
     [
         n.to_string(),
@@ -116,7 +116,7 @@ pub fn row(n: usize, p: &Pick, prev: Option<&Pick>) -> [String; 6] {
 
 /// The picks the panel shows out of `len`, at most `max` from `top`, or the
 /// last `max` when `top` is None (it follows the newest).
-pub fn shown(len: usize, top: Option<usize>, max: usize) -> Range<usize> {
+fn shown(len: usize, top: Option<usize>, max: usize) -> Range<usize> {
     let last = len.saturating_sub(max);
     let start = top.map_or(last, |t| t.min(last));
     start..len.min(start + max)
@@ -124,7 +124,7 @@ pub fn shown(len: usize, top: Option<usize>, max: usize) -> Range<usize> {
 
 /// `top` moved a row `up` (to older picks) or down; None once it's back at
 /// the end, so the next pick shows.
-pub fn scroll(len: usize, top: Option<usize>, max: usize, up: bool) -> Option<usize> {
+pub(super) fn scroll(len: usize, top: Option<usize>, max: usize, up: bool) -> Option<usize> {
     let last = len.saturating_sub(max);
     let start = shown(len, top, max).start;
     let start = if up { start.saturating_sub(1) } else { (start + 1).min(last) };
@@ -133,7 +133,7 @@ pub fn scroll(len: usize, top: Option<usize>, max: usize, up: bool) -> Option<us
 
 /// `name` cut to `max` characters by taking out its middle, where a file's
 /// name is least telling (its start and its extension stay).
-pub fn short_name(name: &str, max: usize) -> String {
+fn short_name(name: &str, max: usize) -> String {
     let n = name.chars().count();
     if n <= max {
         return name.to_owned();

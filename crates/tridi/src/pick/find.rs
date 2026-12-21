@@ -24,7 +24,7 @@ const BOX_SLACK: f32 = 1e-3;
 /// The point under `cursor` among several files' clouds, each with its
 /// pick radius: the closest to the eye wins. Returns the file and the
 /// point's place in its cloud.
-pub fn under<'a, I: IntoIterator<Item = (FileId, &'a [[f32; 3]], f32)>>(
+pub(super) fn under<'a, I: IntoIterator<Item = (FileId, &'a [[f32; 3]], f32)>>(
     clouds: I,
     mvp: Mat4,
     size: (f32, f32),
@@ -40,7 +40,7 @@ pub fn under<'a, I: IntoIterator<Item = (FileId, &'a [[f32; 3]], f32)>>(
 /// The point under `cursor`: among those within `radius` of it on screen,
 /// the one closest to the eye. Returns its place in `points` and its depth
 /// (to compare with other files' picks; smaller is closer).
-pub fn nearest(points: &[[f32; 3]], mvp: Mat4, size: (f32, f32), cursor: (f32, f32), radius: f32) -> Option<(usize, f32)> {
+fn nearest(points: &[[f32; 3]], mvp: Mat4, size: (f32, f32), cursor: (f32, f32), radius: f32) -> Option<(usize, f32)> {
     let r2 = radius * radius;
     points
         .iter()
@@ -59,7 +59,7 @@ pub fn nearest(points: &[[f32; 3]], mvp: Mat4, size: (f32, f32), cursor: (f32, f
 /// a pick without an index, its file the mesh whose box holds it when only
 /// one does. `meshes` are the shown meshes, each file with its box's min
 /// and max corners.
-pub fn surface<I: IntoIterator<Item = (FileId, Vec3, Vec3)>>(at: Vec3, meshes: I) -> Option<Pick> {
+pub(super) fn surface<I: IntoIterator<Item = (FileId, Vec3, Vec3)>>(at: Vec3, meshes: I) -> Option<Pick> {
     let mut holding = meshes.into_iter().filter(|(_, lo, hi)| {
         let slack = (hi - lo).magnitude() * BOX_SLACK + f32::EPSILON;
         (0..3).all(|k| at[k] >= lo[k] - slack && at[k] <= hi[k] + slack)

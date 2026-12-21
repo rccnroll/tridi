@@ -163,9 +163,7 @@ pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
         Action::Legend => m.panels.legend = !m.panels.legend,
         Action::Help => m.panels.help = !m.panels.help,
         Action::Pick(a) => {
-            // sizes in logical pixels, as the cursor is
-            let styles = file_styles(&m.display, m.doc.entries(), m.theme, 1.0);
-            let files = pickables(&m.doc, &styles);
+            let files = pickables(&m.doc, &m.display);
             let PickEffects {
                 lines,
                 surface_at,
@@ -198,17 +196,19 @@ fn toggle(doc: &mut Document, id: FileId, lines: &mut Vec<String>) {
     }
 }
 
-/// Every file as picking sees it, in legend order, `styles` each one's,
-/// sizes in logical pixels. The points are lent.
-pub(crate) fn pickables<'a>(doc: &'a Document, styles: &[Option<Style>]) -> Vec<Pickable<'a>> {
-    (doc.entries().iter().zip(styles))
-        .map(|(f, style)| Pickable {
+/// Every file as picking sees it, in legend order, drawn as `all` and its
+/// own settings say. The points are lent.
+pub(crate) fn pickables<'a>(doc: &'a Document, all: &Display) -> Vec<Pickable<'a>> {
+    // in logical pixels, as the cursor is; the tint changes no size
+    let size = |f: &Entry| caps(f).map_or(0.0, |c| settings(all, &f.overrides, c, [0.0; 3]).size);
+    (doc.entries().iter())
+        .map(|f| Pickable {
             id: f.id,
             name: &f.name,
             given: &f.given,
             in_scene: f.in_scene,
             on: on(f),
-            cloud: f.cloud.as_ref().map(|c| (c, style.map_or(0.0, |s| s.size))),
+            cloud: f.cloud.as_ref().map(|c| (c, size(f))),
             mesh: match &f.state {
                 State::Shown { caps, bb, .. } if caps.mesh => Some((bb.min(), bb.max())),
                 State::Shown { .. } | State::Loading | State::Failed => None,
@@ -447,7 +447,7 @@ mod tests {
         Framing,
         copied::{ViewSpec, view_text},
         navigate::Gesture,
-        views::Preset,
+        views::{Preset, view_dir},
     };
     use crate::math::{AxisAlignedBoundingBox, InnerSpace, Vec3, Viewport, vec3};
     use crate::{DARK, LIGHT, display::POINT_STEP, render::Shade, test_support::cloud, viewer::input::Input};
@@ -960,15 +960,6 @@ mod tests {
         assert_eq!(m.view.framing(), Framing::Moved);
     }
 
-    /// The view's state in one letter: framed, moved, or orbiting a point.
-    fn state(v: &View) -> char {
-        match v.framing() {
-            Framing::Preset(_) => 'F',
-            Framing::Moved => 'M',
-            Framing::OrbitPoint => 'O',
-        }
-    }
-
     /// The action of a drag on the view with `button` down.
     fn drag(button: PointerButton, shift: bool) -> Action {
         let mut i = Input::default();
@@ -982,6 +973,10 @@ mod tests {
     // scene and after, and what a file read later does to it
     #[test]
     fn view_actions_leave_it_framed_moved_or_on_a_point() {
+        use Preset::{Front, Iso, Right, Top};
+        const F: Framing = Framing::Preset(Front);
+        const M: Framing = Framing::Moved;
+        const O: Framing = Framing::OrbitPoint;
         let wheel = Input::default().wheel(24.0, 24.0, &Panels::default()).unwrap();
         let spec = ViewSpec {
             eye: vec3(9.0, 8.0, 7.0),
@@ -990,34 +985,36 @@ mod tests {
             fov: 30.0,
             ortho: false,
         };
+        let view = Action::View;
+        let framed = |p| [Framing::Preset(p); 3];
         // the state left from F, M and O and whether the camera changed,
         // with nothing in the scene, then with a file in
         let cases = [
-            (drag(PointerButton::Primary, false), ("FMO", false), ("MMO", true)),
-            (drag(PointerButton::Primary, true), ("FMM", false), ("MMM", true)),
-            (drag(PointerButton::Secondary, false), ("FMM", false), ("MMM", true)),
-            (drag(PointerButton::Middle, false), ("FMM", false), ("MMM", true)),
-            (wheel, ("FMO", false), ("MMO", true)),
-            (Action::View(ViewAction::Orbit { dx: 1.0, dy: 0.0 }), ("MMO", true), ("MMO", true)),
-            (Action::View(ViewAction::Pan { dx: 1.0, dy: 0.0 }), ("MMM", true), ("MMM", true)),
+            (drag(PointerButton::Primary, false), ([F, M, O], false), ([M, M, O], true)),
+            (drag(PointerButton::Primary, true), ([F, M, M], false), ([M, M, M], true)),
+            (drag(PointerButton::Secondary, false), ([F, M, M], false), ([M, M, M], true)),
+            (drag(PointerButton::Middle, false), ([F, M, M], false), ([M, M, M], true)),
+            (wheel, ([F, M, O], false), ([M, M, O], true)),
+            (view(ViewAction::Orbit { dx: 1.0, dy: 0.0 }), ([M, M, O], true), ([M, M, O], true)),
+            (view(ViewAction::Pan { dx: 1.0, dy: 0.0 }), ([M, M, M], true), ([M, M, M], true)),
             (
-                Action::View(ViewAction::OrbitAround(Some(vec3(0.5, 0.0, 0.0)))),
-                ("OOO", true),
-                ("OOO", true),
+                view(ViewAction::OrbitAround(Some(vec3(0.5, 0.0, 0.0)))),
+                ([O, O, O], true),
+                ([O, O, O], true),
             ),
-            (Action::View(ViewAction::OrbitAround(None)), ("FFF", false), ("FFF", true)),
-            (Action::View(ViewAction::SetCamera(spec)), ("FMO", false), ("MMM", true)),
-            (Action::View(ViewAction::Reset), ("FFF", false), ("FFF", true)),
-            (Action::View(ViewAction::SetView(Preset::Right)), ("FFF", false), ("FFF", true)),
-            (Action::View(ViewAction::SetView(Preset::Top)), ("FFF", false), ("FFF", true)),
-            (Action::View(ViewAction::SetView(Preset::Iso)), ("FFF", false), ("FFF", true)),
-            (Action::View(ViewAction::Ortho), ("FMO", true), ("FMO", true)),
-            (Action::View(ViewAction::Fov(1)), ("FMO", true), ("FMO", true)),
-            (Action::View(ViewAction::OrbitAt((3.0, 4.0))), ("FMO", false), ("FMO", false)),
-            (Action::View(ViewAction::CopyView), ("FMO", false), ("FMO", false)),
-            (Action::View(ViewAction::Paste), ("FMO", false), ("FMO", false)),
-            (Action::View(ViewAction::Axes), ("FMO", false), ("FMO", false)),
-            (Action::View(ViewAction::Grid), ("FMO", false), ("FMO", false)),
+            (view(ViewAction::OrbitAround(None)), (framed(Iso), false), (framed(Iso), true)),
+            (view(ViewAction::SetCamera(spec)), ([F, M, O], false), ([M, M, M], true)),
+            (view(ViewAction::Reset), (framed(Iso), false), (framed(Iso), true)),
+            (view(ViewAction::SetView(Right)), (framed(Right), false), (framed(Right), true)),
+            (view(ViewAction::SetView(Top)), (framed(Top), false), (framed(Top), true)),
+            (view(ViewAction::SetView(Iso)), (framed(Iso), false), (framed(Iso), true)),
+            (view(ViewAction::Ortho), ([F, M, O], true), ([F, M, O], true)),
+            (view(ViewAction::Fov(1)), ([F, M, O], true), ([F, M, O], true)),
+            (view(ViewAction::OrbitAt((3.0, 4.0))), ([F, M, O], false), ([F, M, O], false)),
+            (view(ViewAction::CopyView), ([F, M, O], false), ([F, M, O], false)),
+            (view(ViewAction::Paste), ([F, M, O], false), ([F, M, O], false)),
+            (view(ViewAction::Axes), ([F, M, O], false), ([F, M, O], false)),
+            (view(ViewAction::Grid), ([F, M, O], false), ([F, M, O], false)),
         ];
         let starts = [
             None,
@@ -1027,7 +1024,7 @@ mod tests {
         let seen = |m: &Model| m.view.mvp();
         for (a, empty, full) in cases {
             for (in_scene, (left, changed)) in [(false, empty), (true, full)] {
-                for (start, want) in starts.into_iter().zip(left.chars()) {
+                for (start, want) in starts.into_iter().zip(left) {
                     let what = format!("{a:?} after {start:?}, a file in the scene: {in_scene}");
                     let (mut m, ids) = model(&["a.pcd"], vec![None]);
                     if !in_scene {
@@ -1041,14 +1038,17 @@ mod tests {
                     }
                     let before = seen(&m);
                     apply(&mut m, a);
-                    assert_eq!(state(&m.view), want, "{what}");
+                    assert_eq!(m.view.framing(), want, "{what}");
                     let after = seen(&m);
                     assert_eq!(after != before, changed, "{what}: the camera");
                     // a file read later: a framed view shows it all, any other stays
                     let grown = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(20.0, 4.0, 6.0)]);
                     m.view.scene_grew(&grown);
-                    if want == 'F' {
+                    if let Framing::Preset(p) = want {
                         assert_eq!(m.view.cam().target(), vec3(10.0, 2.0, 3.0), "{what}: a file later");
+                        let (to_eye, _) = view_dir(p, m.view.up());
+                        let off = (m.view.cam().view_direction() + to_eye).magnitude();
+                        assert!(off < 1e-5, "{what}: a file later, seen from {p:?}, {off} off");
                     } else {
                         assert_eq!(seen(&m), after, "{what}: a file later");
                     }
