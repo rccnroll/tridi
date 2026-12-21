@@ -34,7 +34,9 @@ jobs:
       # only tridi-render links GL: three-d, glutin and egui's GL painter
       - run: |
           for c in three-d glutin glutin-winit glow egui_glow; do
-            if cargo tree --locked -i "$c" --depth 1 --prefix none | tail -n +2 | grep '^tridi' | grep -v '^tridi-render '; then
+            # captured first: a cargo tree that fails stops the step
+            tree=$(cargo tree --locked -i "$c" --depth 1 --prefix none)
+            if tail -n +2 <<<"$tree" | grep '^tridi' | grep -v '^tridi-render '; then
               echo "$c is used outside tridi-render"; exit 1
             fi
           done
