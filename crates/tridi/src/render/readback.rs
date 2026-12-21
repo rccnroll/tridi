@@ -24,7 +24,7 @@ const DEPTH_REACH: i32 = 2;
 /// in `target`, `vp` big: the sample closest to `px` within `DEPTH_REACH`
 /// that isn't background, with its pixel's center. None if the whole box
 /// is background.
-pub(crate) fn depth_near(target: &RenderTarget, vp: Viewport, px: (f32, f32)) -> Option<((f32, f32), f32)> {
+pub(super) fn depth_near(target: &RenderTarget, vp: Viewport, px: (f32, f32)) -> Option<((f32, f32), f32)> {
     let (w, h) = (i32::try_from(vp.width).ok()?, i32::try_from(vp.height).ok()?);
     #[expect(
         clippy::as_conversions,

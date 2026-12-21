@@ -122,7 +122,7 @@ impl Mesh {
 
 /// `m` on the GPU, with its parts' own albedo.
 fn upload(ctx: &Context, m: &CpuModel) -> RenderResult<Piece> {
-    let model = Model::<PhysicalMaterial>::new(ctx, m).map_err(RenderError::Mesh)?;
+    let model = Model::<PhysicalMaterial>::new(ctx, m).map_err(|e| RenderError::Mesh(e.into()))?;
     let albedo = model.iter().map(|part| part.material.albedo).collect();
     let parked = model.iter().map(|_| None).collect();
     Ok(Piece { model, albedo, parked })

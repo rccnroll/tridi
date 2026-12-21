@@ -280,8 +280,7 @@ fn times(color: Srgba, by: Srgba) -> Srgba {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{InnerSpace, vec3};
-    use three_d_asset::PointCloud;
+    use crate::math::{InnerSpace, PointCloud, vec3};
 
     /// A triangle placed by `place`, in material `material`, its vertices
     /// colored `colors` if given.

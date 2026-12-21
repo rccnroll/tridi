@@ -6,7 +6,6 @@
 
 use egui::{Modifiers, PointerButton};
 use std::time::Instant;
-use three_d::{Event, MouseButton, PhysicalPoint};
 use winit::{
     event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent},
     keyboard::{Key, NamedKey},
@@ -22,6 +21,7 @@ use crate::{
     camera::{ViewAction, navigate::Gesture, views::Preset},
     file_id::FileId,
     pick::PickAction,
+    render::UiEvent,
 };
 
 // }}}
@@ -62,7 +62,7 @@ pub(crate) struct Input {
     /// where the picker was last drawn, logical pixels: a click outside closes it
     pub(crate) picker_rect: Option<egui::Rect>,
     /// the mouse's events for egui while the picker is open, until the next frame
-    pub(crate) gui_events: Vec<Event>,
+    pub(crate) ui_events: Vec<UiEvent>,
 }
 
 impl Input {
@@ -213,30 +213,22 @@ impl Input {
         Some(Action::View(ViewAction::Navigate(Gesture::Zoom { y })))
     }
 
-    /// The mouse while the picker is open: egui's, as three-d's events for
-    /// the next frame, not the view's nor the legend's. Some if the picker
+    /// The mouse while the picker is open: egui's, as events for the
+    /// next frame, not the view's nor the legend's. Some if the picker
     /// took the event (None for any other event, or with the picker
     /// closed); `Some(Some(ClosePicker))` on a press outside it, which does
-    /// nothing else. `height` is the window's, physical pixels.
+    /// nothing else.
     #[expect(clippy::option_option, reason = "taken or not, and what taking it does")]
-    pub(crate) fn picker_event(&mut self, e: &WindowEvent, p: &Panels, dpr: f32, height: f32) -> Option<Option<Action>> {
+    pub(crate) fn picker_event(&mut self, e: &WindowEvent, p: &Panels, dpr: f32) -> Option<Option<Action>> {
         p.picker?;
-        let Modifiers {
-            alt, ctrl, shift, command, ..
-        } = self.mods;
-        let modifiers = three_d::Modifiers { alt, ctrl, shift, command };
+        let mods = self.mods;
         #[expect(clippy::wildcard_enum_match_arm, reason = "the mouse's events; the others go on as usual")]
-        let gui = match e {
+        let ui = match e {
             WindowEvent::CursorMoved { position, .. } => {
                 let at = position.to_logical::<f32>(f64::from(dpr));
-                self.cursor = Some((at.x, at.y));
-                Some(Event::MouseMotion {
-                    button: None,
-                    delta: (0.0, 0.0),
-                    position: gui_point((at.x, at.y), dpr, height),
-                    modifiers,
-                    handled: false,
-                })
+                let at = (at.x, at.y);
+                self.cursor = Some(at);
+                Some(UiEvent::Moved { at, mods })
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = *state == ElementState::Pressed;
@@ -244,34 +236,16 @@ impl Input {
                 if pressed && !inside {
                     return Some(Some(Action::ClosePicker));
                 }
-                let at = self.cursor.map(|c| gui_point(c, dpr, height));
-                mouse_button(*button).and_then(gui_button).zip(at).map(|(button, position)| {
-                    if pressed {
-                        Event::MousePress {
-                            button,
-                            position,
-                            modifiers,
-                            handled: false,
-                        }
-                    } else {
-                        Event::MouseRelease {
-                            button,
-                            position,
-                            modifiers,
-                            handled: false,
-                        }
-                    }
-                })
+                (mouse_button(*button).zip(self.cursor)).map(|(button, at)| UiEvent::Button { button, pressed, at, mods })
             }
-            WindowEvent::MouseWheel { delta, .. } => self.cursor.map(|c| Event::MouseWheel {
-                delta: (0.0, wheel(*delta, dpr)),
-                position: gui_point(c, dpr, height),
-                modifiers,
-                handled: false,
+            WindowEvent::MouseWheel { delta, .. } => self.cursor.map(|at| UiEvent::Wheel {
+                at,
+                dy: wheel(*delta, dpr),
+                mods,
             }),
             _ => return None,
         };
-        self.gui_events.extend(gui);
+        self.ui_events.extend(ui);
         Some(None)
     }
 
@@ -402,26 +376,6 @@ fn key_name(key: &Key) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// A point in logical pixels from the top, as the cursor is, where three-d's
-/// egui reads it: physical pixels from the bottom of a window `height`
-/// physical pixels high.
-fn gui_point((x, y): (f32, f32), dpr: f32, height: f32) -> PhysicalPoint {
-    PhysicalPoint {
-        x: x * dpr,
-        y: height - y * dpr,
-    }
-}
-
-/// A button as three-d's egui reads it.
-fn gui_button(b: PointerButton) -> Option<MouseButton> {
-    match b {
-        PointerButton::Primary => Some(MouseButton::Left),
-        PointerButton::Secondary => Some(MouseButton::Right),
-        PointerButton::Middle => Some(MouseButton::Middle),
-        PointerButton::Extra1 | PointerButton::Extra2 => None,
-    }
-}
-
 /// A wheel turn in three-d's wheel units, up positive.
 pub(crate) fn wheel(delta: MouseScrollDelta, dpr: f32) -> f32 {
     wheel_xy(delta, dpr).1
@@ -467,7 +421,10 @@ mod tests {
         viewer::KEYS,
     };
     use std::iter;
-    use winit::{event::DeviceId, keyboard::SmolStr};
+    use winit::{
+        event::{DeviceId, TouchPhase},
+        keyboard::SmolStr,
+    };
 
     /// Every key the window answers, by `key_name`, and its label in `KEYS`;
     /// a test checks that `Input::key` answers no other.
@@ -801,36 +758,82 @@ mod tests {
             picker: Some(a),
             ..legend()
         };
-        let (dpr, height) = (2.0, 600.0);
+        let dpr = 2.0;
         let moved = WindowEvent::CursorMoved {
             device_id: DeviceId::dummy(),
             position: (500.0, 100.0).into(),
         };
-        assert_eq!(i.picker_event(&moved, &Panels::default(), dpr, height), None, "closed");
-        assert_eq!(i.picker_event(&moved, &open, dpr, height), Some(None));
+        assert_eq!(i.picker_event(&moved, &Panels::default(), dpr), None, "closed");
+        assert_eq!(i.picker_event(&moved, &open, dpr), Some(None));
         assert_eq!(i.cursor, Some((250.0, 50.0)));
         let press = WindowEvent::MouseInput {
             device_id: DeviceId::dummy(),
             state: ElementState::Pressed,
             button: WinitButton::Left,
         };
-        assert_eq!(i.picker_event(&press, &open, dpr, height), Some(None), "inside");
-        assert_eq!(i.gui_events.len(), 2);
+        assert_eq!(i.picker_event(&press, &open, dpr), Some(None), "inside");
+        assert_eq!(i.ui_events.len(), 2);
         i.cursor = Some((50.0, 5.0));
-        assert_eq!(
-            i.picker_event(&press, &open, dpr, height),
-            Some(Some(Action::ClosePicker)),
-            "outside"
-        );
-        assert_eq!(i.picker_event(&WindowEvent::Focused(true), &open, dpr, height), None);
+        assert_eq!(i.picker_event(&press, &open, dpr), Some(Some(Action::ClosePicker)), "outside");
+        assert_eq!(i.picker_event(&WindowEvent::Focused(true), &open, dpr), None);
     }
 
-    // egui reads three-d's points from the bottom, in physical pixels
     #[test]
-    fn gui_points_land_on_the_cursor() {
-        let (dpr, height) = (2.0, 600.0);
-        let p = gui_point((30.0, 40.0), dpr, height);
-        assert_eq!((p.x / dpr, (height - p.y) / dpr), (30.0, 40.0));
+    fn the_pickers_events_are_eguis() {
+        let (mut i, a, _) = laid_out();
+        i.picker_rect = Some(rect(200.0, 0.0, 100.0, 100.0));
+        i.mods = Modifiers {
+            alt: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let open = Panels {
+            picker: Some(a),
+            ..legend()
+        };
+        let dpr = 2.0;
+        let device_id = DeviceId::dummy();
+        let button = |state, button| WindowEvent::MouseInput { device_id, state, button };
+        let wheel = |delta| WindowEvent::MouseWheel {
+            device_id,
+            delta,
+            phase: TouchPhase::Moved,
+        };
+        let (down, up) = (ElementState::Pressed, ElementState::Released);
+        let events = [
+            WindowEvent::CursorMoved {
+                device_id,
+                position: (500.0, 120.0).into(),
+            },
+            button(down, WinitButton::Left),
+            button(up, WinitButton::Left),
+            button(down, WinitButton::Right),
+            button(up, WinitButton::Right),
+            button(down, WinitButton::Middle),
+            button(up, WinitButton::Middle),
+            // egui has no use for it: taken, and nothing kept
+            button(down, WinitButton::Back),
+            wheel(MouseScrollDelta::LineDelta(1.0, -2.0)),
+            wheel(MouseScrollDelta::PixelDelta((3.0, 20.0).into())),
+        ];
+        for e in &events {
+            assert_eq!(i.picker_event(e, &open, dpr), Some(None), "{e:?}");
+        }
+        // surface.rs pins what each becomes for three-d's egui
+        let (at, mods) = ((250.0, 60.0), i.mods);
+        let button = |button, pressed| UiEvent::Button { button, pressed, at, mods };
+        let want = [
+            UiEvent::Moved { at, mods },
+            button(PointerButton::Primary, true),
+            button(PointerButton::Primary, false),
+            button(PointerButton::Secondary, true),
+            button(PointerButton::Secondary, false),
+            button(PointerButton::Middle, true),
+            button(PointerButton::Middle, false),
+            UiEvent::Wheel { at, dy: -48.0, mods },
+            UiEvent::Wheel { at, dy: 2.399_999_9, mods },
+        ];
+        assert_eq!(i.ui_events, want);
     }
 
     #[test]

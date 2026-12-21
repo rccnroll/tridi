@@ -1,5 +1,5 @@
-//! Drawing: the scene, and for thumbnails the headless GL context and the
-//! offscreen render.
+//! Drawing: the scene, a window's surface and its frames, and for
+//! thumbnails the headless GL context and the offscreen render.
 
 // ======================================== Sub-modules ======================================== {{{
 
@@ -11,9 +11,10 @@ mod mesh;
 #[cfg(feature = "thumbnail")]
 mod offscreen;
 mod points;
-pub(crate) mod readback;
+mod readback;
 mod scene;
 mod smooth;
+mod surface;
 mod types;
 
 // }}}
@@ -26,14 +27,14 @@ pub use headless::headless;
 #[cfg(feature = "thumbnail")]
 pub use offscreen::offscreen;
 pub use scene::Scene;
+pub use surface::{Frame, Surface, UiEvent};
 pub use types::{Input, PointsIn, Shade, Style};
 
 // }}}
 
 // ========================================== Imports ========================================== {{{
 
-use glutin::error;
-use std::env;
+use std::{env, error::Error};
 
 use crate::count;
 
@@ -41,7 +42,10 @@ use crate::count;
 
 // ========================================== Errors =========================================== {{{
 
-/// Why drawing couldn't start.
+/// What went wrong as the backend tells it: its text and causes, its type hidden.
+pub type BoxError = Box<dyn Error + Send + Sync>;
+
+/// Why drawing couldn't start, or a frame couldn't be shown.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum RenderError {
@@ -49,20 +53,22 @@ pub enum RenderError {
     NoDevice,
     #[error("no EGL config")]
     NoConfig,
+    #[error("cannot open the window: {message}")]
+    Window { message: String },
     #[error("EGL: cannot {step}")]
     Egl {
         step: &'static str,
         #[source]
-        source: error::Error,
+        source: BoxError,
     },
     #[error("GL: cannot {step}")]
     Gl {
         step: &'static str,
         #[source]
-        source: three_d::CoreError,
+        source: BoxError,
     },
     #[error("cannot upload a mesh")]
-    Mesh(#[source] three_d::RendererError),
+    Mesh(#[source] BoxError),
     /// GL counts vertices in an i32.
     #[error("{} points are more than GL can draw at once", count::full(*.count))]
     TooManyPoints { count: usize },
@@ -106,6 +112,59 @@ pub fn quiet_stderr<T, F: FnOnce() -> T>(f: F) -> T {
         libc::dup2(saved, 2);
         libc::close(saved);
         r
+    }
+}
+
+// }}}
+
+// =========================================== Tests =========================================== {{{
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glutin::error::{Error as GlutinError, ErrorKind};
+    use std::iter;
+
+    // the binary prints the whole chain, "a: b: c"
+    #[test]
+    fn messages_and_their_causes() {
+        let cases = [
+            (RenderError::NoDevice, "no usable EGL device"),
+            (RenderError::NoConfig, "no EGL config"),
+            (
+                RenderError::Window {
+                    message: "no window was made".to_owned(),
+                },
+                "cannot open the window: no window was made",
+            ),
+            (
+                RenderError::Egl {
+                    step: "open the display",
+                    source: GlutinError::from(ErrorKind::BadDisplay).into(),
+                },
+                "EGL: cannot open the display: argument does not name a valid display",
+            ),
+            (
+                RenderError::Gl {
+                    step: "load GL",
+                    source: three_d::CoreError::ContextCreation("too old".to_owned()).into(),
+                },
+                "GL: cannot load GL: failed creating context with error: too old",
+            ),
+            (
+                RenderError::Mesh(three_d::RendererError::CoreError(three_d::CoreError::ShaderLink("log".to_owned())).into()),
+                "cannot upload a mesh: CoreError: failed to link shader program: log: failed to link shader program: log",
+            ),
+            (
+                RenderError::TooManyPoints { count: 2_147_483_648 },
+                "2,147,483,648 points are more than GL can draw at once",
+            ),
+        ];
+        for (e, want) in cases {
+            let first: &dyn Error = &e;
+            let chain: Vec<String> = iter::successors(Some(first), |&e| e.source()).map(ToString::to_string).collect();
+            assert_eq!(chain.join(": "), want);
+        }
     }
 }
 

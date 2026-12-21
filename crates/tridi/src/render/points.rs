@@ -164,9 +164,9 @@ impl Edl {
     pub(super) fn new(ctx: &Context) -> RenderResult<Self> {
         Ok(Self {
             ctx: ctx.clone(),
-            program: Program::from_source(ctx, EDL_VS, EDL_FS).map_err(|source| RenderError::Gl {
+            program: Program::from_source(ctx, EDL_VS, EDL_FS).map_err(|e| RenderError::Gl {
                 step: "build the eye-dome shader",
-                source,
+                source: e.into(),
             })?,
             targets: RefCell::default(),
             tri: VertexBuffer::new_with_data(ctx, &[vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(0.0, 2.0)]),

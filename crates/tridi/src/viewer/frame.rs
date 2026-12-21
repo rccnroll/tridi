@@ -3,20 +3,18 @@
 
 // ========================================== Imports ========================================== {{{
 
-use glutin::prelude::*;
 use std::mem;
-use three_d::{ClearState, RenderTarget};
 use winit::window::Window;
 
 use super::{
-    ViewError, ViewResult,
+    ViewResult,
     action::{Model, aim, base_style, caps, file_styles, file_tint, layer_styles, legend_mode, legend_size, on, pickables},
     document::Entry,
     input::Input,
     load::State,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Look, draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
-    window::{Gl, scale, viewport, visuals},
+    window::{Screen, scale, viewport},
 };
 use crate::{
     Theme,
@@ -25,7 +23,7 @@ use crate::{
     file_id::FileId,
     math::{SquareMatrix, Vec3},
     pick::list::{marks, panel_view},
-    render::{Style, readback::depth_near},
+    render::{Frame, Style, Surface},
 };
 
 // }}}
@@ -67,7 +65,7 @@ pub(crate) struct Drawn {
     pub(crate) again: bool,
 }
 
-/// The guides and the theme the GL scene and egui were last set to: the
+/// The guides and the theme the scene and egui were last set to: the
 /// frame sets them again where the model differs.
 pub(crate) struct Mirror {
     axes: bool,
@@ -86,19 +84,19 @@ impl Mirror {
     }
 
     /// The scene's guides and ramp and egui's look set to the model's, where they differ.
-    pub(crate) fn mirror(&mut self, gl: &mut Gl, m: &Model) {
+    pub(crate) fn mirror(&mut self, surface: &mut Surface, m: &Model) {
         let Guides { axes, grid } = m.view.guides();
         if self.axes != axes {
-            gl.scene.set_axes(axes);
+            surface.scene_mut().set_axes(axes);
             self.axes = axes;
         }
         if self.grid != grid {
-            gl.scene.set_grid(grid);
+            surface.scene_mut().set_grid(grid);
             self.grid = grid;
         }
         if self.theme.name != m.theme.name {
-            gl.scene.set_ramp(m.theme.ramp, m.theme.scale());
-            gl.gui.context().set_visuals(visuals(m.theme));
+            surface.scene_mut().set_ramp(m.theme.ramp, m.theme.scale());
+            surface.set_dark(m.theme.is_dark());
             self.theme = m.theme;
         }
     }
@@ -108,14 +106,14 @@ impl Mirror {
 /// status note, if one is up. The panels' hit areas go back into `input`,
 /// the picker closes if its row is gone.
 pub(crate) fn redraw(
-    gl: &mut Gl,
+    screen: &mut Screen,
     m: &mut Model,
     input: &mut Input,
     lines: &mut NormalLines,
     note: Option<&str>,
     reads: Reads,
 ) -> ViewResult<Drawn> {
-    fit_window(&mut m.view, &gl.window);
+    fit_window(&mut m.view, &screen.window);
     let files = pickables(&m.doc, &m.display);
     let (marks, panel) = (marks(&m.picks, &files, &aim(&m.view)), panel_view(&m.picks, &files));
     let normals_on = normals_on(m);
@@ -129,17 +127,14 @@ pub(crate) fn redraw(
     let tint = m.panels.picker.and_then(|id| m.doc.get(id).and_then(file_tint));
     let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
     let styles = styles(m, dpr);
-    let screen = RenderTarget::screen(&gl.context, vp.width, vp.height);
-    let [red, green, blue] = m.theme.bg;
-    screen.clear(ClearState::color_and_depth(red, green, blue, 1.0, 1.0));
-    gl.scene.render(&screen, m.view.cam(), &styles);
-    // F12: the scene alone, the panels not drawn yet; three-d's
-    // read_color gives the top row first
-    let shot = reads.shot.then(|| (screen.read_color::<[u8; 4]>(), vp.width, vp.height));
+    let grid_size = screen.surface.scene().grid_size(m.view.cam());
+    let mut frame = screen.surface.frame(m.view.cam(), vp, m.theme.bg, &styles);
+    // F12: the scene alone, the panels not drawn yet
+    let shot = reads.shot.then(|| frame.color());
     // a double click's point, from the depth the scene left (the panels
     // come next); Some(None) on the background
     let surface = |px| {
-        let (px, depth) = depth_near(&screen, vp, px)?;
+        let (px, depth) = frame.depth_near(px)?;
         unproject(m.view.cam(), px, depth)
     };
     let orbit = reads.orbit_at.map(surface);
@@ -153,7 +148,7 @@ pub(crate) fn redraw(
     // each file's switch, once it's in the scene: one turned on or off,
     // or a new one, changes what covers the points
     let visible: Vec<Option<bool>> = m.doc.entries().iter().map(|f| f.in_scene.then_some(f.visible)).collect();
-    let normal_lines = normal_lines(lines, &files, &m.view, &visible, &screen);
+    let normal_lines = normal_lines(lines, &files, &m.view, &visible, &frame);
     let mut again = !files.is_empty() && !lines.complete();
     let (legend, help) = (m.panels.legend, m.panels.help);
     let view = &m.view;
@@ -162,17 +157,16 @@ pub(crate) fn redraw(
         view.fov(),
         m.display.size_step,
         view.framing() == Framing::OrbitPoint,
-        gl.scene.grid_size(view.cam()),
+        grid_size,
     );
-    let ms = gl.start.elapsed().as_secs_f64() * 1000.0;
     let (hover, over) = (row(&input.rows, input.cursor), row(&input.panel_rows, input.cursor));
     let (rows, swatches) = (&mut input.rows, &mut input.swatches);
     let (panel_rows, panel_rect) = (&mut input.panel_rows, &mut input.panel_rect);
-    let mut events = mem::take(&mut input.gui_events);
+    let events = mem::take(&mut input.ui_events);
     let (open, mut color) = (m.panels.picker, tint);
     let mut shown = None;
     let entries = m.doc.entries();
-    gl.gui.update(&mut events, ms, vp, dpr, |ui| {
+    again |= frame.ui(events, dpr, |ui| {
         (*rows, *swatches) = overlay(ui, entries, &looks, hover, legend, help);
         hint(ui, entries, help, &state);
         if let (Some(id), Some(c)) = (open, color.as_mut()) {
@@ -185,18 +179,10 @@ pub(crate) fn redraw(
         draw_normals(ui, &normal_lines, &line_colors, away);
         draw_marks(ui, &marks, over);
     });
-    if let Err(e) = screen.write(|| gl.gui.render()) {
-        warn!("cannot draw the panels: {e}");
-    }
-    // egui sizes a new area on one frame and shows it on the next
-    again |= gl.gui.context().has_requested_repaint();
     // no row for the picker's file (the legend hidden): it closes
     m.panels.picker = m.panels.picker.filter(|_| shown.is_some());
     input.picker_rect = shown.map(|(r, _)| r);
-    gl.surface.swap_buffers(&gl.ctx).map_err(|source| ViewError::Gl {
-        step: "show the frame",
-        source,
-    })?;
+    frame.present()?;
     // the scene was drawn before the picker: again, with the new color
     let color = match (m.panels.picker, shown, color) {
         (Some(id), Some((_, true)), Some(tint)) => Some((id, tint)),
@@ -269,9 +255,9 @@ fn file_normals(i: usize, f: &Entry) -> FileNormals<'_> {
 }
 
 /// N's lines of `files` as the view's camera sees them, `visible` each
-/// file's switch once it has a layer, the depth buffer read from `screen`
+/// file's switch once it has a layer, the depth buffer read from `frame`
 /// (the scene drawn) only when they're recomputed.
-fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], view: &View, visible: &[Option<bool>], screen: &RenderTarget) -> Vec<Line> {
+fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], view: &View, visible: &[Option<bool>], frame: &Frame) -> Vec<Line> {
     if files.is_empty() {
         return vec![];
     }
@@ -291,7 +277,7 @@ fn normal_lines(cache: &mut NormalLines, files: &[FileNormals], view: &View, vis
     };
     let depth = || {
         Some(DepthBuffer {
-            values: screen.read_depth(),
+            values: frame.depth(),
             width: usize::try_from(vp.width).ok()?,
             height: usize::try_from(vp.height).ok()?,
             unproject: cam.projection().invert()?,

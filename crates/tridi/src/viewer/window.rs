@@ -1,38 +1,23 @@
-//! The window, its GL surface and what's drawn in it.
+//! The event loop and the window, with the surface drawn in it.
 
 // ========================================== Imports ========================================== {{{
 
-use glutin::{
-    config::ConfigTemplateBuilder,
-    context::{ContextAttributesBuilder, PossiblyCurrentContext},
-    display::GetGlDisplay,
-    prelude::*,
-    surface::{Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface},
-};
-use glutin_winit::{DisplayBuilder, GlWindow};
 use std::{
     cell::RefCell,
-    num::NonZeroU32,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Instant,
+    sync::atomic::{AtomicBool, Ordering},
 };
-use three_d::{Context, GUI, HasContext, context};
 use winit::{
     error::EventLoopError,
     event_loop::{ActiveEventLoop, EventLoop},
     platform::wayland::{EventLoopBuilderExtWayland, WindowAttributesExtWayland},
-    raw_window_handle::HasWindowHandle,
     window::Window,
 };
 
 use super::{ViewError, ViewResult, load::UserEvent};
 use crate::{
-    RenderError, Theme,
+    Theme,
     math::{Vec3, Viewport},
-    render::{Scene, quiet_stderr},
+    render::Surface,
 };
 
 // }}}
@@ -77,85 +62,24 @@ pub(crate) fn with_event_loop<T, F: FnOnce(&mut EventLoop<UserEvent>) -> ViewRes
 
 // ========================================== Window =========================================== {{{
 
-/// The window, its GL surface and what's drawn in it: made once the event
-/// loop starts, as winit 0.30 wants.
-pub(crate) struct Gl {
-    pub(crate) scene: Scene,
-    /// draws the legend and the keys
-    pub(crate) gui: GUI,
-    /// egui's clock, for its fade-in
-    pub(crate) start: Instant,
-    pub(crate) context: Context,
-    pub(crate) ctx: PossiblyCurrentContext,
-    pub(crate) surface: Surface<WindowSurface>,
+/// The window and the surface drawn in it: made once the event loop starts,
+/// as winit 0.30 wants.
+pub(crate) struct Screen {
+    /// before `window`: fields drop in order, and the GL surface must go
+    /// before its window
+    pub(crate) surface: Surface,
     pub(crate) window: Window,
 }
 
-impl Gl {
+impl Screen {
     /// Opens the window on an empty scene, titled by the files' `names`.
     pub(crate) fn open(event_loop: &ActiveEventLoop, names: &[&str], app_id: &str, theme: &Theme, up: Vec3) -> ViewResult<Self> {
         let attrs = Window::default_attributes()
             .with_title(format!("tridi — {}", names.join(", ")))
             // the app_id the dock groups the window by, matching the .desktop
             .with_name(app_id, app_id);
-        // 4x MSAA if there is one, as three-d's window had
-        let tmpl = ConfigTemplateBuilder::new().with_depth_size(24);
-        let (window, config) = quiet_stderr(|| {
-            DisplayBuilder::new()
-                .with_window_attributes(Some(attrs))
-                .build(event_loop, tmpl, |cs| {
-                    #[expect(clippy::expect_used, reason = "glutin calls the picker with at least one config")]
-                    cs.max_by_key(|c| c.num_samples().min(4)).expect("no GL config")
-                })
-        })
-        // glutin-winit's error is a Box<dyn Error> without Send: keep its text
-        .map_err(|e| ViewError::Window { message: e.to_string() })?;
-        let window = window.ok_or_else(|| ViewError::Window {
-            message: "no window was made".to_owned(),
-        })?;
-        let display = config.display();
-        let handle = window
-            .window_handle()
-            .map_err(|e| ViewError::Window {
-                message: format!("no window handle: {e}"),
-            })?
-            .as_raw();
-        let attrs = ContextAttributesBuilder::new().build(Some(handle));
-        let sattrs = window
-            .build_surface_attributes(SurfaceAttributesBuilder::default())
-            .map_err(|e| ViewError::Window {
-                message: format!("no surface: {e}"),
-            })?;
-        let gl_err = |step| move |source| ViewError::Gl { step, source };
-        // SAFETY: the config, the window handle and the surface attributes
-        // all come from this display and this window, which outlive them
-        let (ctx, surface) = unsafe {
-            let ctx = display.create_context(&config, &attrs).map_err(gl_err("create the context"))?;
-            let surface = display
-                .create_window_surface(&config, &sattrs)
-                .map_err(gl_err("create the surface"))?;
-            (ctx.make_current(&surface).map_err(gl_err("make the context current"))?, surface)
-        };
-        if let Err(e) = surface.set_swap_interval(&ctx, SwapInterval::Wait(NonZeroU32::MIN)) {
-            debug!("no vsync: {e}");
-        }
-        // SAFETY: the context made current above, whose functions EGL returns
-        let gl = unsafe { context::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
-        let context = Context::from_gl_context(Arc::new(gl)).map_err(|source| RenderError::Gl { step: "load GL", source })?;
-        // SAFETY: a plain query on the current context
-        debug!(renderer = unsafe { context.get_parameter_string(context::RENDERER) }, "GL");
-        let scene = Scene::new(&context, vec![], true, up, theme.ramp, theme.scale())?;
-        let gui = GUI::new(&context);
-        gui.context().set_visuals(visuals(theme));
-        Ok(Self {
-            scene,
-            gui,
-            start: Instant::now(),
-            context,
-            ctx,
-            surface,
-            window,
-        })
+        let (window, surface) = Surface::open(event_loop, attrs, up, theme.ramp, theme.scale(), theme.is_dark())?;
+        Ok(Self { surface, window })
     }
 }
 
@@ -172,15 +96,6 @@ pub(crate) fn scale(w: &Window) -> f32 {
     )]
     let s = w.scale_factor() as f32;
     s
-}
-
-/// egui's look for the theme: dark panels on a dark background.
-pub(crate) fn visuals(theme: &Theme) -> egui::Visuals {
-    if theme.is_dark() {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    }
 }
 
 pub(crate) fn viewport(w: &Window) -> Viewport {

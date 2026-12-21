@@ -58,7 +58,7 @@ way, down this list, and nothing depends on `tridi-cli`:
   and mouse into `Action`s; `action.rs` `apply`, the one place the model
   changes, and the display rules; `frame.rs` a frame and what it reads
   back; `services.rs` the clipboard and screenshots; `app.rs` the event
-  loop; `load.rs` the loader threads; `window.rs` the window and its GL;
+  loop; `load.rs` the loader threads; `window.rs` opens the window;
   `gestures.rs` the click and double click, which drag pans and the
   wheel's units; `overlay.rs` the legend and keys; `normals.rs` the
   normals lines. The view, no GL, in `src/camera/`: `mod.rs` its state
@@ -77,10 +77,12 @@ way, down this list, and nothing depends on `tridi-cli`:
   layers by file id, `points.rs` clouds with eye-dome lighting
   (`shaders/`), `mesh.rs`, `guides.rs` the triad and grid, `bounds.rs` a
   file's box (pure math), `readback.rs` the depth read back from a drawn
-  frame. Behind the `thumbnail` feature, for `tridi-cli` only and outside
-  the semver promise: `thumbnail.rs`, with `render/headless.rs`, the
-  headless EGL context on the right GPU, and `render/offscreen.rs`, the
-  offscreen render. The `step` feature (default) brings in `tridi-step`.
+  frame, `surface.rs` a window's GL surface and a frame on it, panels
+  included. Behind the `thumbnail` feature, for `tridi-cli` only and
+  outside the semver promise: `thumbnail.rs`, with `render/headless.rs`,
+  the headless EGL context on the right GPU, and `render/offscreen.rs`,
+  the offscreen render. The `step` feature (default) brings in
+  `tridi-step`.
 - `crates/tridi-step/` — STEP through OpenCASCADE, in a helper process
   embedded in the crate: `helper/occt.cpp` reads, heals and meshes the
   parts, `helper/main.cpp` writes them to the parent, both built by

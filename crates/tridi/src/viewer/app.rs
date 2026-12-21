@@ -4,7 +4,6 @@
 // ========================================== Imports ========================================== {{{
 
 use egui::Modifiers;
-use glutin_winit::GlWindow;
 use std::{
     error::Error,
     fmt,
@@ -32,7 +31,7 @@ use super::{
     load::{Generation, Ready, Source, Upload, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
-    window::{Gl, scale, with_event_loop},
+    window::{Screen, scale, with_event_loop},
 };
 use crate::{
     LoadError, Theme,
@@ -100,7 +99,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         follow: forced.is_none(),
         app_id,
         out,
-        gl: None,
+        screen: None,
         err: None,
         failed: vec![],
         services: Services::default(),
@@ -128,10 +127,10 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     app.err.map_or(Ok(Shown { failed: app.failed }), Err)
 }
 
-/// Our own window (winit 0.30 + glutin) instead of three-d's, which pins
-/// winit 0.28: on GNOME, where winit draws the title bar itself, at scale 2
-/// that one sends a 45 px high buffer and the compositor kills the window.
-/// three-d only gets the GL context.
+/// Our own window (winit 0.30) instead of three-d's, which pins winit 0.28:
+/// on GNOME, where winit draws the title bar itself, at scale 2 that one
+/// sends a 45 px high buffer and the compositor kills the window. three-d
+/// only gets the GL context (`render::Surface`).
 struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,
@@ -155,7 +154,7 @@ struct App {
     app_id: String,
     /// stdout: the files turned off and on, the points picked and removed
     out: Box<dyn Write>,
-    gl: Option<Gl>,
+    screen: Option<Screen>,
     /// what closed the window, if not the user
     err: Option<ViewError>,
     /// the files that failed, and why
@@ -185,7 +184,7 @@ impl App {
             }
             None => {}
         }
-        if self.model.doc.all_in() && self.gl.is_none() {
+        if self.model.doc.all_in() && self.screen.is_none() {
             self.err = Some(ViewError::NothingOpened {
                 failed: mem::take(&mut self.failed),
             });
@@ -200,15 +199,15 @@ impl App {
     /// view follow the document's, the piece's already in. A cloud goes up
     /// from the points the document keeps.
     fn show(&mut self, event_loop: &ActiveEventLoop, id: FileId, upload: Upload) -> ViewResult<()> {
-        if self.gl.is_none() {
+        if self.screen.is_none() {
             let names: Vec<&str> = self.model.doc.entries().iter().map(|f| f.name.as_str()).collect();
-            let gl = Gl::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up())?;
-            fit_window(&mut self.model.view, &gl.window);
+            let screen = Screen::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up())?;
+            fit_window(&mut self.model.view, &screen.window);
             self.mirror = Mirror::opened(self.model.theme);
-            self.gl = Some(gl);
+            self.screen = Some(screen);
         }
         let bounds = self.model.doc.bounds();
-        if let Some(gl) = self.gl.as_mut() {
+        if let Some(screen) = self.screen.as_mut() {
             let input = match upload {
                 Upload::Mesh(m) => Some(Input::Mesh(m)),
                 Upload::Cloud { colors, fields } => {
@@ -217,9 +216,9 @@ impl App {
                 }
             };
             if let Some(input) = input {
-                gl.scene.add(id, input)?;
+                screen.surface.scene_mut().add(id, input)?;
             }
-            gl.scene.set_bounds(bounds);
+            screen.surface.scene_mut().set_bounds(bounds);
         }
         self.model.view.scene_grew(&bounds);
         Ok(())
@@ -251,8 +250,8 @@ impl App {
         if paste {
             self.paste(event_loop);
         }
-        if let Some(gl) = self.gl.as_ref().filter(|_| fullscreen) {
-            toggle_fullscreen(&gl.window);
+        if let Some(screen) = self.screen.as_ref().filter(|_| fullscreen) {
+            toggle_fullscreen(&screen.window);
         }
         if quit {
             event_loop.exit();
@@ -264,7 +263,7 @@ impl App {
     /// else leaves the view as it is and the note says so.
     fn paste(&mut self, event_loop: &ActiveEventLoop) {
         let Some(text) = self.services.paste() else { return };
-        if self.gl.is_none() {
+        if self.screen.is_none() {
             return;
         }
         match parse_view(&text) {
@@ -277,22 +276,22 @@ impl App {
     /// a hand on a legend or pick row.
     fn set_icon(&self, was: CursorIcon) {
         let now = self.input.icon();
-        if let Some(gl) = self.gl.as_ref().filter(|_| now != was) {
-            gl.window.set_cursor(now);
+        if let Some(screen) = self.screen.as_ref().filter(|_| now != was) {
+            screen.window.set_cursor(now);
         }
     }
 
     fn request_redraw(&self) {
-        if let Some(gl) = &self.gl {
-            gl.window.request_redraw();
+        if let Some(screen) = &self.screen {
+            screen.window.request_redraw();
         }
     }
 
     /// Draws the frame, then does what it read back: the picker's color,
     /// a surface pick, F12's file, a double click's orbit.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(gl) = self.gl.as_mut() else { return };
-        self.mirror.mirror(gl, &self.model);
+        let Some(screen) = self.screen.as_mut() else { return };
+        self.mirror.mirror(&mut screen.surface, &self.model);
         // the note stays a while, then a timer redraws without it
         let note = self.services.current();
         if let Some((until, _)) = note {
@@ -300,7 +299,7 @@ impl App {
         }
         let reads = mem::take(&mut self.reads);
         let note = note.map(|(_, s)| s);
-        let drawn = match frame::redraw(gl, &mut self.model, &mut self.input, &mut self.normal_lines, note, reads) {
+        let drawn = match frame::redraw(screen, &mut self.model, &mut self.input, &mut self.normal_lines, note, reads) {
             Ok(d) => d,
             Err(e) => {
                 self.err = Some(e);
@@ -356,16 +355,15 @@ impl ApplicationHandler<UserEvent> for App {
 
     // run_app_on_demand returns with the loop alive: the window must go now
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.gl = None;
+        self.screen = None;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
-        let Some(gl) = self.gl.as_ref() else { return };
-        let dpr = scale(&gl.window);
-        let height = gl.window.inner_size().cast::<f32>().height;
+        let Some(screen) = self.screen.as_ref() else { return };
+        let dpr = scale(&screen.window);
         let icon = self.input.icon();
         // the picker open: the mouse is egui's
-        if let Some(a) = self.input.picker_event(&event, &self.model.panels, dpr, height) {
+        if let Some(a) = self.input.picker_event(&event, &self.model.panels, dpr) {
             // the pointer kept right for when the picker closes
             self.set_icon(icon);
             return match a {
@@ -377,13 +375,13 @@ impl ApplicationHandler<UserEvent> for App {
         let a = match event {
             WindowEvent::CloseRequested => Some(Action::Quit),
             WindowEvent::Resized(_) => {
-                gl.window.resize_surface(&gl.surface, &gl.ctx);
-                fit_window(&mut self.model.view, &gl.window);
+                screen.surface.resize(&screen.window);
+                fit_window(&mut self.model.view, &screen.window);
                 None
             }
             // the logical size and the scale follow it, before any click reads them
             WindowEvent::ScaleFactorChanged { .. } => {
-                return fit_window(&mut self.model.view, &gl.window);
+                return fit_window(&mut self.model.view, &screen.window);
             }
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();

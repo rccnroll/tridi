@@ -54,9 +54,9 @@ impl Scene {
         unsafe { ctx.enable(context::PROGRAM_POINT_SIZE) };
         let mut scene = Scene {
             ctx: ctx.clone(),
-            program: Program::from_source(ctx, points::VS, points::FS).map_err(|source| RenderError::Gl {
+            program: Program::from_source(ctx, points::VS, points::FS).map_err(|e| RenderError::Gl {
                 step: "build the point shader",
-                source,
+                source: e.into(),
             })?,
             edl: Edl::new(ctx)?,
             layers: vec![],

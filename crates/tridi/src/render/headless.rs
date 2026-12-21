@@ -23,9 +23,9 @@ fn open_headless() -> RenderResult<(Context, impl Sized)> {
     use glutin::context::{ContextApi, ContextAttributesBuilder, Version};
     use glutin::prelude::*;
     let devs: Vec<Device> = Device::query_devices()
-        .map_err(|source| RenderError::Egl {
+        .map_err(|e| RenderError::Egl {
             step: "list the devices",
-            source,
+            source: e.into(),
         })?
         .collect();
     let software = |d: &Device| d.extensions().contains("EGL_MESA_device_software");
@@ -46,16 +46,16 @@ fn open_headless() -> RenderResult<(Context, impl Sized)> {
         debug!(used = ptr::eq(d, dev), software = software(d), "egl device {i}: {vendor} {name}");
     }
     // SAFETY: a device EGL itself listed, no native display
-    let display = unsafe { Display::with_device(dev, None) }.map_err(|source| RenderError::Egl {
+    let display = unsafe { Display::with_device(dev, None) }.map_err(|e| RenderError::Egl {
         step: "open the display",
-        source,
+        source: e.into(),
     })?;
     let tmpl = ConfigTemplateBuilder::new().with_surface_type(ConfigSurfaceTypes::empty()).build();
     // SAFETY: the display opened above
     let config = unsafe { display.find_configs(tmpl) }
-        .map_err(|source| RenderError::Egl {
+        .map_err(|e| RenderError::Egl {
             step: "list the configs",
-            source,
+            source: e.into(),
         })?
         .next()
         .ok_or(RenderError::NoConfig)?;
@@ -64,18 +64,21 @@ fn open_headless() -> RenderResult<(Context, impl Sized)> {
         .build(None);
     // SAFETY: a config of this display, no window
     let gl_ctx = unsafe { display.create_context(&config, &attrs) }
-        .map_err(|source| RenderError::Egl {
+        .map_err(|e| RenderError::Egl {
             step: "create a context",
-            source,
+            source: e.into(),
         })?
         .make_current_surfaceless()
-        .map_err(|source| RenderError::Egl {
+        .map_err(|e| RenderError::Egl {
             step: "make the context current",
-            source,
+            source: e.into(),
         })?;
     // SAFETY: the context made current above, whose functions EGL returns
     let gl = unsafe { context::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
-    let ctx = Context::from_gl_context(Arc::new(gl)).map_err(|source| RenderError::Gl { step: "load GL", source })?;
+    let ctx = Context::from_gl_context(Arc::new(gl)).map_err(|e| RenderError::Gl {
+        step: "load GL",
+        source: e.into(),
+    })?;
     Ok((ctx, (gl_ctx, display)))
 }
 
