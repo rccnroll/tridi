@@ -40,6 +40,7 @@ use crate::{
     display::Display,
     file_id::FileId,
     model::{LoadResult, is_gltf, up_for},
+    pick::{PickAction, Picks},
     render::Input,
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
 };
@@ -87,6 +88,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
                 ..Panels::default()
             },
             doc,
+            picks: Picks::default(),
             view: View::new(up),
             display: Display::default(),
             theme,
@@ -312,7 +314,7 @@ impl App {
             self.act(event_loop, Action::PickColor(id, c));
         }
         if let Some(p) = drawn.surface {
-            self.act(event_loop, Action::PickSurface(p));
+            self.act(event_loop, Action::Pick(PickAction::Surface(p)));
         }
         if let Some((pixels, width, height)) = drawn.shot {
             if let Some(path) = self.services.save_shot(&pixels, width, height) {

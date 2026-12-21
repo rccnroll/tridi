@@ -15,13 +15,13 @@ use winit::{
 
 use super::{
     action::{Action, Panels, Switch},
-    gestures::{WHEEL_NOTCH, WHEEL_PIXEL, is_double, pans},
+    gestures::{WHEEL_NOTCH, WHEEL_PIXEL, is_click, is_double, pans},
     overlay::{Click, click, row},
 };
 use crate::{
     camera::{ViewAction, navigate::Gesture, views::Preset},
     file_id::FileId,
-    pick,
+    pick::PickAction,
 };
 
 // }}}
@@ -103,12 +103,12 @@ impl Input {
             "f11" => Action::Fullscreen,
             "enter" if alt => Action::Fullscreen,
             "f12" => Action::Screenshot,
-            "p" => Action::PicksPanel,
-            "delete" => Action::ClearPicks,
+            "p" => Action::Pick(PickAction::Panel),
+            "delete" => Action::Pick(PickAction::Clear),
             // on the picks panel the picks, anywhere else the view
             "c" if ctrl => {
                 if (self.panel_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y))) {
-                    Action::CopyPicks(None)
+                    Action::Pick(PickAction::Copy(None))
                 } else {
                     Action::View(ViewAction::CopyView)
                 }
@@ -138,8 +138,8 @@ impl Input {
     pub(crate) fn button(&mut self, b: Option<PointerButton>, pressed: bool, dpr: f32) -> Option<Action> {
         if let Some(n) = row(&self.panel_rows, self.cursor).filter(|_| pressed) {
             return match b {
-                Some(PointerButton::Primary) => Some(Action::CopyPicks(Some(n))),
-                Some(PointerButton::Secondary) => Some(Action::Unpick(Some(n))),
+                Some(PointerButton::Primary) => Some(Action::Pick(PickAction::Copy(Some(n)))),
+                Some(PointerButton::Secondary) => Some(Action::Pick(PickAction::Unpick(Some(n)))),
                 _ => None,
             };
         }
@@ -156,9 +156,9 @@ impl Input {
         self.button = b.filter(|_| pressed);
         let picked = shift_click(&mut self.press, self.cursor, self.mods.shift, b, pressed).map(|(b, at)| {
             if b == PointerButton::Primary {
-                Action::Pick(at)
+                Action::Pick(PickAction::At(at))
             } else {
-                Action::Unpick(None)
+                Action::Pick(PickAction::Unpick(None))
             }
         });
         // a Shift click is no plain one: at most one of the two
@@ -198,7 +198,7 @@ impl Input {
     /// else it zooms.
     pub(crate) fn wheel(&mut self, y: f32, either: f32, p: &Panels) -> Option<Action> {
         if row(&self.panel_rows, self.cursor).is_some() {
-            return Some(Action::ScrollPicks { up: y > 0.0 });
+            return Some(Action::Pick(PickAction::Scroll { up: y > 0.0 }));
         }
         if self.mods.alt || (p.legend && row(&self.rows, self.cursor).is_some()) {
             let target = self.target(p);
@@ -362,7 +362,7 @@ fn shift_click(
     }
     let (down, from) = press.take()?;
     let to = cursor?;
-    (shift && b == Some(down) && pick::is_click(from, to)).then_some((down, to))
+    (shift && b == Some(down) && is_click(from, to)).then_some((down, to))
 }
 
 /// A plain left click from the buttons' events, as `shift_click` without
@@ -382,7 +382,7 @@ fn left_click(
     }
     let from = press.take()?;
     let to = cursor?;
-    (left && pick::is_click(from, to)).then_some(to)
+    (left && is_click(from, to)).then_some(to)
 }
 
 /// A key as `Input::key` matches it: a character in lower case, a named key
@@ -578,8 +578,8 @@ mod tests {
             (named(NamedKey::Enter), alt, Some(Action::Fullscreen)),
             (named(NamedKey::Enter), none, None),
             (named(NamedKey::F12), none, Some(Action::Screenshot)),
-            (ch("p"), none, Some(Action::PicksPanel)),
-            (named(NamedKey::Delete), none, Some(Action::ClearPicks)),
+            (ch("p"), none, Some(Action::Pick(PickAction::Panel))),
+            (named(NamedKey::Delete), none, Some(Action::Pick(PickAction::Clear))),
             (ch("c"), ctrl, Some(Action::View(ViewAction::CopyView))),
             (ch("v"), ctrl, Some(Action::View(ViewAction::Paste))),
             (ch("v"), none, None),
@@ -630,7 +630,7 @@ mod tests {
         let (mut i, ..) = laid_out();
         i.mods = ctrl;
         i.cursor = Some((50.0, 105.0));
-        assert_eq!(i.key(&ch("c"), &p), Some(Action::CopyPicks(None)));
+        assert_eq!(i.key(&ch("c"), &p), Some(Action::Pick(PickAction::Copy(None))));
         i.cursor = Some((50.0, 300.0));
         assert_eq!(i.key(&ch("c"), &p), Some(Action::View(ViewAction::CopyView)));
     }
@@ -713,15 +713,15 @@ mod tests {
         assert_eq!(i.button(right, true, dpr), Some(Action::ResetFile(b)));
         // picks panel: left copies the row's pick, right takes it off
         i.cursor = Some((50.0, 115.0));
-        assert_eq!(i.button(left, true, dpr), Some(Action::CopyPicks(Some(1))));
-        assert_eq!(i.button(right, true, dpr), Some(Action::Unpick(Some(1))));
+        assert_eq!(i.button(left, true, dpr), Some(Action::Pick(PickAction::Copy(Some(1)))));
+        assert_eq!(i.button(right, true, dpr), Some(Action::Pick(PickAction::Unpick(Some(1)))));
         // on the scene: Shift + click picks, Shift + right click unpicks
         i.cursor = Some((300.0, 300.0));
         i.mods.shift = true;
         assert_eq!(i.button(left, true, dpr), None);
-        assert_eq!(i.button(left, false, dpr), Some(Action::Pick((300.0, 300.0))));
+        assert_eq!(i.button(left, false, dpr), Some(Action::Pick(PickAction::At((300.0, 300.0)))));
         assert_eq!(i.button(right, true, dpr), None);
-        assert_eq!(i.button(right, false, dpr), Some(Action::Unpick(None)));
+        assert_eq!(i.button(right, false, dpr), Some(Action::Pick(PickAction::Unpick(None))));
         // a double click: the second one orbits there, in physical pixels
         let mut i = Input {
             cursor: Some((300.0, 300.0)),
@@ -743,8 +743,14 @@ mod tests {
         let (mut i, a, _) = laid_out();
         let notch = WHEEL_NOTCH;
         i.cursor = Some((50.0, 105.0));
-        assert_eq!(i.wheel(notch, notch, &legend()), Some(Action::ScrollPicks { up: true }));
-        assert_eq!(i.wheel(-notch, -notch, &legend()), Some(Action::ScrollPicks { up: false }));
+        assert_eq!(
+            i.wheel(notch, notch, &legend()),
+            Some(Action::Pick(PickAction::Scroll { up: true }))
+        );
+        assert_eq!(
+            i.wheel(-notch, -notch, &legend()),
+            Some(Action::Pick(PickAction::Scroll { up: false }))
+        );
         i.cursor = Some((300.0, 300.0));
         i.mods.alt = true;
         assert_eq!(

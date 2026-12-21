@@ -10,24 +10,21 @@ use winit::window::Window;
 
 use super::{
     ViewError, ViewResult,
-    action::{Model, PANEL_ROWS, base_style, caps, file_styles, file_tint, layer_styles, legend_mode, legend_size, on},
+    action::{Model, aim, base_style, caps, file_styles, file_tint, layer_styles, legend_mode, legend_size, on, pickables},
     document::Entry,
     input::Input,
     load::State,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    overlay::{Look, PanelView, draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
+    overlay::{Look, draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
     window::{Gl, scale, viewport, visuals},
 };
 use crate::{
     Theme,
-    camera::{
-        Framing, Guides, View, WindowMetrics,
-        project::{self, unproject},
-    },
+    camera::{Framing, Guides, View, WindowMetrics, project::unproject},
     display::{ColorMode, settings},
     file_id::FileId,
     math::{SquareMatrix, Vec3},
-    pick,
+    pick::list::{marks, panel_view},
     render::{Style, readback::depth_near},
 };
 
@@ -37,9 +34,6 @@ use crate::{
 
 /// The theme's palette color normals facing away from the eye are drawn in: its orange.
 const WARNING: usize = 4;
-
-/// A file's name in the picks panel, characters at most.
-const NAME_MAX: usize = 28;
 
 // }}}
 
@@ -122,7 +116,10 @@ pub(crate) fn redraw(
     reads: Reads,
 ) -> ViewResult<Drawn> {
     fit_window(&mut m.view, &gl.window);
-    let marks = marks(m);
+    // what the picks show; sizes in logical pixels, as a click's pick takes them
+    let sizes = file_styles(&m.display, m.doc.entries(), m.theme, 1.0);
+    let files = pickables(&m.doc, &sizes);
+    let (marks, panel) = (marks(&m.picks, &files, &aim(&m.view)), panel_view(&m.picks, &files));
     let normals_on = normals_on(m);
     // a line says its file: its tint, the one its swatch shows in tint mode
     let line_colors: Vec<[f32; 3]> = (m.doc.entries().iter())
@@ -130,7 +127,6 @@ pub(crate) fn redraw(
         .collect();
     // the palette has six colors: always there
     let away = m.theme.palette.get(WARNING).copied().unwrap_or_default();
-    let panel = panel_view(m);
     let looks = looks(m);
     let tint = m.panels.picker.and_then(|id| m.doc.get(id).and_then(file_tint));
     let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
@@ -229,43 +225,6 @@ pub(crate) fn fit_window(view: &mut View, w: &Window) {
 // }}}
 
 // ========================================== Helpers ========================================== {{{
-
-/// Where the picks are on screen, numbered from 1: those of shown files,
-/// in view.
-fn marks(m: &Model) -> Vec<(usize, (f32, f32))> {
-    let mvp = m.view.mvp();
-    let size = m.view.window().logical;
-    // a surface pick of no one file always shows
-    let shown = |file: Option<FileId>| file.is_none_or(|f| m.doc.get(f).is_some_and(on));
-    (m.doc.picks.iter().enumerate())
-        .filter(|(_, p)| shown(p.file))
-        .filter_map(|(n, p)| Some((n + 1, project::screen(p.at, mvp, size)?)))
-        .collect()
-}
-
-/// What the picks panel shows, if it's open: the picks in view, each
-/// with its place in `picks`, its row, its file's name when there are
-/// several files, and whether that file is shown.
-fn panel_view(m: &Model) -> PanelView {
-    let mut view = PanelView::default();
-    if !m.panels.picks {
-        return view;
-    }
-    let shown = |file: Option<FileId>| file.is_none_or(|f| m.doc.get(f).is_some_and(on));
-    let picks = &m.doc.picks;
-    let range = pick::shown(picks.len(), m.panels.top, PANEL_ROWS);
-    (view.above, view.below) = (range.start, picks.len() - range.end);
-    for (n, p) in picks.iter().enumerate().take(range.end).skip(range.start) {
-        let name = (m.doc.entries().len() > 1).then(|| {
-            p.file
-                .and_then(|f| m.doc.get(f))
-                .map_or_else(String::new, |f| pick::short_name(&f.name, NAME_MAX))
-        });
-        let prev = n.checked_sub(1).and_then(|k| picks.get(k));
-        view.rows.push((n, pick::row(n + 1, p, prev), name, shown(p.file)));
-    }
-    view
-}
 
 /// The style of each layer drawn this frame, by its file's id, sizes in
 /// physical pixels at `dpr`.

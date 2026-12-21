@@ -10,12 +10,10 @@ use super::{
 };
 use crate::{
     Theme,
-    camera::{self, View, ViewAction, ViewRequest},
-    count,
+    camera::{self, View, ViewAction, ViewRequest, WindowMetrics},
     display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
     file_id::FileId,
-    math::Vec3,
-    pick::{self, Pick},
+    pick::{self, Aim, PickAction, PickEffects, Pickable, Picks},
     render::Style,
 };
 
@@ -60,20 +58,8 @@ pub(crate) enum Action {
     Legend,
     /// ? or F1: the keys
     Help,
-    /// Shift + click at this logical pixel
-    Pick((f32, f32)),
-    /// the mesh surface the frame found under a Shift click
-    PickSurface(Vec3),
-    /// pick `n` (0-based) taken off, or the last one
-    Unpick(Option<usize>),
-    /// Delete: every pick off
-    ClearPicks,
-    /// a click on pick row `n`, or Ctrl+C on the panel (None: all)
-    CopyPicks(Option<usize>),
-    /// the wheel on the picks panel
-    ScrollPicks { up: bool },
-    /// P: the picks panel
-    PicksPanel,
+    /// what the keys, the mouse and the frame do to the picks
+    Pick(PickAction),
     /// the desktop switched theme
     SetTheme(&'static Theme),
     /// F12
@@ -97,10 +83,6 @@ pub(crate) struct Panels {
     pub(crate) legend: bool,
     /// ? or F1: the keys
     pub(crate) help: bool,
-    /// P: the picks panel, opened by the first pick
-    pub(crate) picks: bool,
-    /// the first pick the panel shows, scrolled with the wheel; None follows the newest
-    pub(crate) top: Option<usize>,
     /// the file whose color picker is open: the mouse goes to egui, not to the view
     pub(crate) picker: Option<FileId>,
 }
@@ -114,13 +96,11 @@ pub(crate) fn close_picker(picker: &mut Option<FileId>) -> bool {
 
 // =========================================== Apply =========================================== {{{
 
-/// The picks panel's rows at most: the wheel scrolls the rest.
-pub(crate) const PANEL_ROWS: usize = 8;
-
-/// What an action changes: the files, the view, how every file is drawn,
-/// the panels, and the theme they're drawn in.
+/// What an action changes: the files, the points picked on them, the view,
+/// how every file is drawn, the panels, and the theme they're drawn in.
 pub(crate) struct Model {
     pub(crate) doc: Document,
+    pub(crate) picks: Picks,
     pub(crate) view: View,
     /// how every file is drawn, unless its own overrides say otherwise
     pub(crate) display: Display,
@@ -153,8 +133,8 @@ pub(crate) struct Effects {
     pub(crate) quit: bool,
 }
 
-/// Does what `a` says on the document, the view and the panels; what's
-/// left for the GL, the window and the OS comes back as effects.
+/// Does what `a` says on the document, the picks, the view and the panels;
+/// what's left for the GL, the window and the OS comes back as effects.
 pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
     let mut fx = Effects::default();
     match a {
@@ -182,19 +162,17 @@ pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
         Action::PickColor(id, tint) => picked(&mut m.doc, id, tint),
         Action::Legend => m.panels.legend = !m.panels.legend,
         Action::Help => m.panels.help = !m.panels.help,
-        Action::Pick(at) => pick_at(m, at, &mut fx),
-        Action::PickSurface(at) => pick_surface(m, at, &mut fx.lines),
-        Action::Unpick(n) => unpick(&mut m.doc, n, &mut fx.lines),
-        Action::ClearPicks => {
-            while !m.doc.picks.is_empty() {
-                unpick(&mut m.doc, None, &mut fx.lines);
-            }
+        Action::Pick(a) => {
+            // sizes in logical pixels, as the cursor is
+            let styles = file_styles(&m.display, m.doc.entries(), m.theme, 1.0);
+            let files = pickables(&m.doc, &styles);
+            let PickEffects {
+                lines,
+                surface_at,
+                clipboard,
+            } = pick::act(&mut m.picks, a, &files, &aim(&m.view));
+            (fx.lines, fx.pick_at, fx.clipboard) = (lines, surface_at, clipboard);
         }
-        Action::CopyPicks(n) => fx.clipboard = copy_picks(&m.doc, n),
-        Action::ScrollPicks { up } => {
-            m.panels.top = pick::scroll(m.doc.picks.len(), m.panels.top, PANEL_ROWS, up);
-        }
-        Action::PicksPanel => m.panels.picks = !m.panels.picks,
         Action::SetTheme(theme) => set_theme(m, theme),
         Action::Screenshot => fx.screenshot = true,
         Action::Fullscreen => fx.fullscreen = true,
@@ -220,89 +198,33 @@ fn toggle(doc: &mut Document, id: FileId, lines: &mut Vec<String>) {
     }
 }
 
-/// Shift + click at `at` (logical pixels): the point of a shown cloud
-/// under it, kept and told on stdout; none there, the next frame looks
-/// for a shown mesh's surface.
-fn pick_at(m: &mut Model, at: (f32, f32), fx: &mut Effects) {
-    if !in_scene(&m.doc) {
-        return;
-    }
-    let window = m.view.window();
-    // sizes in logical pixels, as the cursor is
-    let styles = file_styles(&m.display, m.doc.entries(), m.theme, 1.0);
-    let clouds = m.doc.entries().iter().zip(&styles).filter_map(|(f, style)| {
-        let c = f.cloud.as_ref().filter(|_| on(f))?;
-        // a big point is picked anywhere it's drawn
-        let size = style.map_or(0.0, |s| s.size);
-        let radius = pick::PICK_RADIUS.max(size / 2.0);
-        Some((f.id, c.points.as_slice(), radius))
-    });
-    let Some((file, i)) = pick::under(clouds, m.view.mvp(), window.logical, at) else {
-        fx.pick_at = Some((at.0 * window.dpr, at.1 * window.dpr));
-        return;
-    };
-    let Some(c) = m.doc.get(file).and_then(|f| f.cloud.as_ref()) else {
-        return;
-    };
-    let Some(&at) = c.points.get(i) else { return };
-    let p = Pick {
-        file: Some(file),
-        index: c.file_index(i),
-        at: at.into(),
-    };
-    keep(m, p, &mut fx.lines);
+/// Every file as picking sees it, in legend order, `styles` each one's,
+/// sizes in logical pixels. The points are lent.
+pub(crate) fn pickables<'a>(doc: &'a Document, styles: &[Option<Style>]) -> Vec<Pickable<'a>> {
+    (doc.entries().iter().zip(styles))
+        .map(|(f, style)| Pickable {
+            id: f.id,
+            name: &f.name,
+            given: &f.given,
+            in_scene: f.in_scene,
+            on: on(f),
+            cloud: f.cloud.as_ref().map(|c| (c, style.map_or(0.0, |s| s.size))),
+            mesh: match &f.state {
+                State::Shown { caps, bb, .. } if caps.mesh => Some((bb.min(), bb.max())),
+                State::Shown { .. } | State::Loading | State::Failed => None,
+            },
+        })
+        .collect()
 }
 
-/// The surface point a Shift click found at `at`: a pick if it's on a
-/// shown mesh, its file the one whose box holds it, if only one does.
-fn pick_surface(m: &mut Model, at: Vec3, lines: &mut Vec<String>) {
-    if !in_scene(&m.doc) {
-        return;
+/// Where the picks are looked for and marked: the view, in its window.
+pub(crate) fn aim(view: &View) -> Aim {
+    let WindowMetrics { dpr, logical, .. } = view.window();
+    Aim {
+        mvp: view.mvp(),
+        logical,
+        dpr,
     }
-    let meshes = m.doc.entries().iter().filter_map(|f| match &f.state {
-        State::Shown { caps, bb, .. } if caps.mesh && f.visible => Some((f.id, bb.min(), bb.max())),
-        State::Shown { .. } | State::Loading | State::Failed => None,
-    });
-    if let Some(p) = pick::surface(at, meshes) {
-        keep(m, p, lines);
-    }
-}
-
-/// A pick kept, told on stdout.
-fn keep(m: &mut Model, p: Pick, lines: &mut Vec<String>) {
-    lines.push(pick::line("picked", &p, pick::path_of(&p, |id| given(&m.doc, id))));
-    // the panel shows up with the first pick: no terminal, no stdout
-    m.panels.picks |= m.doc.picks.is_empty();
-    m.panels.top = None;
-    m.doc.picks.push(p);
-}
-
-/// Pick `n` (0-based) taken off, or the last one, told on stdout.
-fn unpick(doc: &mut Document, n: Option<usize>, lines: &mut Vec<String>) {
-    let n = n.unwrap_or(doc.picks.len().saturating_sub(1));
-    if n < doc.picks.len() {
-        let p = doc.picks.remove(n);
-        lines.push(pick::line("removed", &p, pick::path_of(&p, |id| given(doc, id))));
-    }
-}
-
-/// Pick `n` (0-based), or all of them, as their stdout lines, and the note
-/// once they're copied; None without any.
-fn copy_picks(doc: &Document, n: Option<usize>) -> Option<(String, String)> {
-    let picks = match n {
-        Some(n) => doc.picks.get(n..=n).unwrap_or_default(),
-        None => &doc.picks,
-    };
-    if picks.is_empty() {
-        return None;
-    }
-    let text = pick::copy(picks, |id| given(doc, id));
-    let what = if picks.len() == 1 {
-        "1 point".to_owned()
-    } else {
-        format!("{} points", count::short(picks.len()))
-    };
-    Some((text, format!("copied {what}")))
 }
 
 /// A color picked for the file `id`: its tint, and its points (or mesh) in tint mode.
@@ -320,11 +242,6 @@ fn set_theme(m: &mut Model, theme: &'static Theme) {
         m.theme = theme;
         retint(m.doc.entries_mut(), theme);
     }
-}
-
-/// What a pick's line names of the file `id`: its path as given.
-fn given(doc: &Document, id: FileId) -> Option<&str> {
-    doc.get(id).map(|f| f.given.as_str())
 }
 
 /// Whether a file is shown and turned on: what picks and N look at.
@@ -527,7 +444,7 @@ pub(crate) fn reset(doc: &mut Document, id: FileId) {
 mod tests {
     use super::*;
     use crate::camera::{
-        Framing, WindowMetrics,
+        Framing,
         copied::{ViewSpec, view_text},
         navigate::Gesture,
         views::Preset,
@@ -932,6 +849,7 @@ mod tests {
         (
             Model {
                 doc,
+                picks: Picks::default(),
                 view,
                 display: Display::default(),
                 panels,
@@ -969,49 +887,39 @@ mod tests {
         assert!(apply(&mut m, Action::Escape).quit);
     }
 
-    // the window's center is the camera's target, where the one point is
+    // a pick through the files as they are: the paths, the sizes drawn, the
+    // boxes and what's on; what it leaves goes on to the frame and the OS
     #[test]
-    fn pick_on_a_cloud_prints_its_line() {
-        let (mut m, _) = model(&["a.pcd"], vec![Some(vec![[1.0, 2.0, 3.0]])]);
-        assert_eq!(m.view.cam().target(), vec3(1.0, 2.0, 3.0));
-        let fx = apply(&mut m, Action::Pick((400.0, 300.0)));
-        assert_eq!(fx.lines, [pick::line("picked", &m.doc.picks[0], "a.pcd")]);
-        assert_eq!(fx.lines, ["picked #0 1 2 3 a.pcd"]);
-        assert_eq!(fx.pick_at, None);
-        assert!(m.panels.picks, "the first pick opens the panel");
-        // a miss: the next frame looks for a surface, at the physical pixel
-        let fx = apply(&mut m, Action::Pick((10.0, 20.0)));
-        assert_eq!(fx.lines, Vec::<String>::new());
-        assert_eq!(fx.pick_at, Some((20.0, 40.0)));
-        assert_eq!(m.doc.picks.len(), 1);
-    }
-
-    // a point of a sample has no record number in the file: `#-`, as a
-    // mesh's surface
-    #[test]
-    fn pick_on_a_sample_has_no_index() {
-        let (mut m, ids) = model(&["big.pcd"], vec![Some(vec![[1.0, 2.0, 3.0]])]);
-        if let Some(c) = m.doc.get_mut(ids[0]).unwrap().cloud.as_mut() {
-            c.sampled_from = Some(120_000_000);
+    fn a_pick_reaches_the_files_and_the_effects() {
+        let at = vec3(1.0, 2.0, 3.0);
+        let (mut m, ids) = model(&["a.pcd", "part.stl"], vec![Some(vec![at.into()]), None]);
+        m.doc.get_mut(ids[0]).unwrap().given = "scans/a.pcd".to_owned();
+        if let State::Shown { caps, bb, .. } = &mut m.doc.get_mut(ids[1]).unwrap().state {
+            caps.mesh = true;
+            *bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
         }
-        let fx = apply(&mut m, Action::Pick((400.0, 300.0)));
-        assert_eq!(fx.lines, ["picked #- 1 2 3 big.pcd"]);
-    }
-
-    #[test]
-    fn clear_picks_says_each_removed_last_first() {
-        let (mut m, ids) = model(&["a.pcd"], vec![None]);
-        let at = |i: usize, x: f32| Pick {
-            file: Some(ids[0]),
-            index: Some(i),
-            at: vec3(x, 0.0, 0.0),
-        };
-        m.doc.picks = vec![at(4, 1.0), at(7, 2.0)];
-        assert_eq!(
-            apply(&mut m, Action::ClearPicks).lines,
-            ["removed #7 2 0 0 a.pcd", "removed #4 1 0 0 a.pcd"]
-        );
-        assert_eq!(m.doc.picks, []);
+        let click = |px| Action::Pick(PickAction::At(px));
+        // 8 px off: past the pick radius, but on the point drawn that big
+        let off = click((408.0, 300.0));
+        assert_eq!(apply(&mut m, off).pick_at, Some((816.0, 600.0)));
+        m.display.size_step = STEP_MAX;
+        assert!(point_size(STEP_MAX) > 16.0);
+        assert_eq!(apply(&mut m, off).lines, ["picked #0 1 2 3 scans/a.pcd"]);
+        let surface = Action::Pick(PickAction::Surface(at));
+        assert_eq!(apply(&mut m, surface).lines, ["picked #- 1 2 3 part.stl"]);
+        let text = "picked #0 1 2 3 scans/a.pcd\n".to_owned();
+        let copied = apply(&mut m, Action::Pick(PickAction::Copy(Some(0)))).clipboard;
+        assert_eq!(copied, Some((text, "copied 1 point".to_owned())));
+        // turned off or failed: neither is picked
+        m.doc.get_mut(ids[0]).unwrap().visible = false;
+        m.doc.get_mut(ids[1]).unwrap().state = State::Failed;
+        assert_eq!(apply(&mut m, off).lines, Vec::<String>::new());
+        assert_eq!(apply(&mut m, surface).lines, Vec::<String>::new());
+        // nothing in the scene yet: not even a surface is looked for
+        for f in m.doc.entries_mut() {
+            f.in_scene = false;
+        }
+        assert_eq!(apply(&mut m, off), Effects::default());
     }
 
     #[test]

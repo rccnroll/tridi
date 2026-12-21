@@ -1,6 +1,6 @@
 //! The files a window shows, in legend order, each by an id that stays its
-//! own however the others come and go, the points picked on them, and what
-//! a loader's piece or end does to them.
+//! own however the others come and go, and what a loader's piece or end does
+//! to them.
 
 // ========================================== Imports ========================================== {{{
 
@@ -11,7 +11,6 @@ use crate::{
     file_id::FileId,
     math::AxisAlignedBoundingBox,
     model::LoadResult,
-    pick::Pick,
     render::PointsIn,
 };
 use std::borrow::Cow;
@@ -50,11 +49,9 @@ pub(crate) struct Entry {
     pub(crate) overrides: Overrides,
 }
 
-/// The files of a window, in legend order, and the points picked on them.
+/// The files of a window, in legend order.
 pub(crate) struct Document {
     entries: Vec<Entry>,
-    /// the points picked, in order: Shift + right click takes the last off
-    pub(crate) picks: Vec<Pick>,
     /// the next file's id: one more than the last, never one taken out
     next_id: u32,
     /// files not read yet
@@ -70,11 +67,10 @@ pub(crate) enum Finished {
 }
 
 impl Document {
-    /// No files, no picks.
+    /// No files.
     pub(crate) fn new() -> Self {
         Self {
             entries: vec![],
-            picks: vec![],
             next_id: 0,
             pending: 0,
         }

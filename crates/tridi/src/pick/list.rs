@@ -1,44 +1,25 @@
-//! Picking a cloud's point, or a mesh's surface, with the mouse: which point
-//! is under the cursor, which mesh a surface point is on, the line it prints
-//! on stdout, and what the picks panel shows and copies.
+//! The picks as text and on screen: their lines on stdout and the clipboard,
+//! their markers, and the rows the picks panel shows.
 
 // ========================================== Imports ========================================== {{{
 
-use crate::{
-    camera::project::{ndc, to_px},
-    file_id::FileId,
-    math::{InnerSpace, Mat4, Vec3},
-};
+use super::{Aim, Pick, Pickable, Picks};
+use crate::{camera::project, file_id::FileId, math::InnerSpace};
 use std::ops::Range;
 
 // }}}
 
 // ========================================= Constants ========================================= {{{
 
-/// A press and release closer than this (logical px) is a click, not a drag.
-pub const CLICK_SLOP: f32 = 4.0;
+/// The picks panel's rows at most: the wheel scrolls the rest.
+pub(crate) const PANEL_ROWS: usize = 8;
 
-/// How far from the cursor (logical px) a point can be and still be picked;
-/// the viewer widens it to half the drawn point size.
-pub const PICK_RADIUS: f32 = 6.0;
+/// A file's name in the picks panel, characters at most.
+pub(crate) const NAME_MAX: usize = 28;
 
 // }}}
 
-// =========================================== Pick ============================================ {{{
-
-/// How far past a mesh's bounding box (a share of its diagonal) a surface
-/// pick still lands on it: the depth buffer's precision.
-const BOX_SLACK: f32 = 1e-3;
-
-/// A picked point: its file, its record in that file, and where it is. A
-/// mesh's surface has no record, and its file is None when the meshes' boxes
-/// there overlap.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pick {
-    pub file: Option<FileId>,
-    pub index: Option<usize>,
-    pub at: Vec3,
-}
+// =========================================== Lines =========================================== {{{
 
 /// What a pick or a removal prints: `picked #48213 1.234 -0.45 2.1 path`,
 /// the path last so spaces in it don't split it. A point with no record in
@@ -62,22 +43,60 @@ pub fn copy<'a, F: Fn(FileId) -> Option<&'a str>>(picks: &[Pick], given: F) -> S
     picks.iter().map(|p| line("picked", p, path_of(p, &given)) + "\n").collect()
 }
 
-/// Shift + click on no cloud point, `at` the surface under the cursor: no
-/// pick if no shown mesh's box holds it (it's a cloud's, or nothing); else
-/// a pick without an index, its file the mesh whose box holds it when only
-/// one does. `meshes` are the shown meshes, each file with its box's min
-/// and max corners.
-pub fn surface<I: IntoIterator<Item = (FileId, Vec3, Vec3)>>(at: Vec3, meshes: I) -> Option<Pick> {
-    let mut holding = meshes.into_iter().filter(|(_, lo, hi)| {
-        let slack = (hi - lo).magnitude() * BOX_SLACK + f32::EPSILON;
-        (0..3).all(|k| at[k] >= lo[k] - slack && at[k] <= hi[k] + slack)
-    });
-    let (first, ..) = holding.next()?;
-    Some(Pick {
-        file: holding.next().is_none().then_some(first),
-        index: None,
-        at,
-    })
+// }}}
+
+// =========================================== Marks =========================================== {{{
+
+/// Where the picks are on screen, numbered from 1: those of shown files,
+/// in view.
+pub(crate) fn marks(picks: &Picks, files: &[Pickable], aim: &Aim) -> Vec<(usize, (f32, f32))> {
+    (picks.list().iter().enumerate())
+        .filter(|(_, p)| is_on(p.file, files))
+        .filter_map(|(n, p)| Some((n + 1, project::screen(p.at, aim.mvp, aim.logical)?)))
+        .collect()
+}
+
+/// Whether a pick's file is shown and turned on; a surface pick of no one
+/// file always is.
+fn is_on(file: Option<FileId>, files: &[Pickable]) -> bool {
+    file.is_none_or(|id| files.iter().any(|f| f.id == id && f.on))
+}
+
+// }}}
+
+// =========================================== Panel =========================================== {{{
+
+/// What the picks panel shows: its rows in view (place in the picks, the
+/// row's cells, the file's name if several, whether its file is shown) and
+/// how many picks are out of view above and below.
+#[derive(Default)]
+pub(crate) struct PanelView {
+    pub(crate) rows: Vec<(usize, [String; 6], Option<String>, bool)>,
+    pub(crate) above: usize,
+    pub(crate) below: usize,
+}
+
+/// What the picks panel shows, if it's open: the picks in view, each
+/// with its place in `picks`, its row, its file's name when there are
+/// several files, and whether that file is shown.
+pub(crate) fn panel_view(picks: &Picks, files: &[Pickable]) -> PanelView {
+    let mut view = PanelView::default();
+    if !picks.panel_open() {
+        return view;
+    }
+    let list = picks.list();
+    let range = shown(list.len(), picks.top(), PANEL_ROWS);
+    (view.above, view.below) = (range.start, list.len() - range.end);
+    for (n, p) in list.iter().enumerate().take(range.end).skip(range.start) {
+        let name = (files.len() > 1).then(|| {
+            p.file
+                .and_then(|id| files.iter().find(|f| f.id == id))
+                .map_or_else(String::new, |f| short_name(f.name, NAME_MAX))
+        });
+        let prev = n.checked_sub(1).and_then(|k| list.get(k));
+        view.rows.push((n, row(n + 1, p, prev), name, is_on(p.file, files)));
+    }
+    view
 }
 
 /// A pick as the picks panel shows it, numbered `n` like its marker: the
@@ -126,45 +145,6 @@ pub fn short_name(name: &str, max: usize) -> String {
     format!("{start}…{end}")
 }
 
-/// The point under `cursor`: among those within `radius` of it on screen,
-/// the one closest to the eye. Returns its place in `points` and its depth
-/// (to compare with other files' picks; smaller is closer).
-pub fn nearest(points: &[[f32; 3]], mvp: Mat4, size: (f32, f32), cursor: (f32, f32), radius: f32) -> Option<(usize, f32)> {
-    let r2 = radius * radius;
-    points
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| {
-            let n = ndc(Vec3::from(*p), mvp)?;
-            let (x, y) = to_px(n, size);
-            let (dx, dy) = (x - cursor.0, y - cursor.1);
-            (dx * dx + dy * dy <= r2).then_some((i, n.z))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-}
-
-/// The point under `cursor` among several files' clouds, each with its
-/// pick radius: the closest to the eye wins. Returns the file and the
-/// point's place in its cloud.
-pub fn under<'a, I: IntoIterator<Item = (FileId, &'a [[f32; 3]], f32)>>(
-    clouds: I,
-    mvp: Mat4,
-    size: (f32, f32),
-    cursor: (f32, f32),
-) -> Option<(FileId, usize)> {
-    clouds
-        .into_iter()
-        .filter_map(|(file, points, radius)| nearest(points, mvp, size, cursor, radius).map(|(i, z)| (file, i, z)))
-        .min_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(file, i, _)| (file, i))
-}
-
-/// A press at `from` released at `to` (logical px) is a click, not a drag.
-pub fn is_click(from: (f32, f32), to: (f32, f32)) -> bool {
-    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    dx * dx + dy * dy < CLICK_SLOP * CLICK_SLOP
-}
-
 // }}}
 
 // =========================================== Tests =========================================== {{{
@@ -172,50 +152,7 @@ pub fn is_click(from: (f32, f32), to: (f32, f32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        camera::views::FOV,
-        math::{Camera, Viewport, Zero, degrees, vec3},
-    };
-
-    const SIZE: (f32, f32) = (200.0, 100.0);
-    const CENTER: (f32, f32) = (100.0, 50.0);
-
-    /// Looking down -Z at the origin from z = 10.
-    fn mvp() -> Mat4 {
-        let cam = Camera::new_perspective(
-            Viewport::new_at_origo(200, 100),
-            vec3(0.0, 0.0, 10.0),
-            Vec3::zero(),
-            Vec3::unit_y(),
-            degrees(FOV),
-            0.1,
-            100.0,
-        );
-        cam.projection() * cam.view()
-    }
-
-    #[test]
-    fn picks_the_point_under_the_cursor() {
-        let pts = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
-        assert_eq!(nearest(&pts, mvp(), SIZE, CENTER, PICK_RADIUS).map(|(i, _)| i), Some(0));
-    }
-
-    #[test]
-    fn front_most_wins_within_the_radius() {
-        // both on the line of sight; the second is closer to the eye
-        let pts = [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0]];
-        assert_eq!(nearest(&pts, mvp(), SIZE, CENTER, PICK_RADIUS).map(|(i, _)| i), Some(1));
-    }
-
-    #[test]
-    fn nothing_in_range_picks_nothing() {
-        assert!(nearest(&[[0.0, 0.0, 0.0]], mvp(), SIZE, (10.0, 10.0), PICK_RADIUS).is_none());
-    }
-
-    #[test]
-    fn behind_the_camera_is_never_picked() {
-        assert!(nearest(&[[0.0, 0.0, 100.0]], mvp(), SIZE, CENTER, PICK_RADIUS).is_none());
-    }
+    use crate::math::vec3;
 
     /// What `path_of` and `copy` are given: each file's path, by id.
     fn named<'a>(paths: &'a [(FileId, &'a str)]) -> impl Fn(FileId) -> Option<&'a str> {
@@ -249,39 +186,6 @@ mod tests {
         let paths = [(FileId(0), "a.pcd"), (FileId(1), "part.stl")];
         let lost = Pick { file: None, ..p };
         assert_eq!(copy(&[p, lost], named(&paths)), "picked #- 1.5 0 -2 part.stl\npicked #- 1.5 0 -2\n");
-    }
-
-    // the surface's mesh: the one box that holds it; two that overlap
-    // there, no file; none, no pick
-    #[test]
-    fn surface_picks_the_mesh_whose_box_holds_it() {
-        let a = (FileId(2), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
-        let b = (FileId(5), vec3(0.5, 0.0, 0.0), vec3(2.0, 1.0, 1.0));
-        let file = |at, meshes: &[(FileId, Vec3, Vec3)]| surface(at, meshes.iter().copied()).map(|p| p.file);
-        assert_eq!(file(vec3(0.2, 0.5, 1.0), &[a, b]), Some(Some(FileId(2))));
-        // just past the top face, within the depth's precision
-        assert_eq!(file(vec3(1.8, 0.5, 1.0001), &[a, b]), Some(Some(FileId(5))));
-        assert_eq!(file(vec3(0.7, 0.5, 0.5), &[a, b]), Some(None));
-        assert_eq!(file(vec3(3.0, 0.5, 0.5), &[a, b]), None);
-        assert_eq!(file(vec3(0.2, 0.5, 0.5), &[]), None);
-        assert_eq!(
-            surface(vec3(0.2, 0.5, 1.0), [a]).map(|p| (p.index, p.at)),
-            Some((None, vec3(0.2, 0.5, 1.0)))
-        );
-    }
-
-    #[test]
-    fn across_files_the_front_most_wins() {
-        let back = [[0.0, 0.0, -1.0]];
-        let front = [[5.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
-        let clouds = [(FileId(0), &back[..], PICK_RADIUS), (FileId(3), &front[..], PICK_RADIUS)];
-        assert_eq!(under(clouds, mvp(), SIZE, CENTER), Some((FileId(3), 1)));
-    }
-
-    #[test]
-    fn a_click_moves_less_than_the_slop() {
-        assert!(is_click((10.0, 10.0), (12.0, 13.0)));
-        assert!(!is_click((10.0, 10.0), (10.0, 20.0)));
     }
 
     #[test]
