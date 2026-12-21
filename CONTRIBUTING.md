@@ -150,9 +150,10 @@ commit.
 1. Set the version in `Cargo.toml`, in `[workspace.package]` and in the
    `version = "..."` of the internal crates in `[workspace.dependencies]`
    (one sed changes both, and `python/pyproject.toml`'s, OLD being the
-   current version), and the PKGBUILD's `pkgver`:
+   current version; it keeps the `=` of `tridi-render`'s), and the
+   PKGBUILD's `pkgver`:
 
-       sed -i 's/version = "OLD"/version = "X.Y.Z"/' Cargo.toml python/pyproject.toml
+       sed -i 's/version = "\(=\{0,1\}\)OLD"/version = "\1X.Y.Z"/' Cargo.toml python/pyproject.toml
 
    then `cargo check` (for `Cargo.lock`), and add
    `<release version="X.Y.Z" date="YYYY-MM-DD"/>` on top of `<releases>` in
@@ -173,10 +174,14 @@ commit.
    the run, Review deployments): PyPI sends the wheel, crates.io publishes
    `tridi-formats`, `tridi-render`, `tridi-step`, `tridi` and `tridi-cli`,
    dependencies first. Both use trusted publishing, no tokens. A version
-   on crates.io can't be deleted, only yanked. If one fails, run it again by hand:
-   `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`). The Repo
-   workflow, which needs no approval, puts the packages in the APT, pacman
-   and dnf repositories on GitHub Pages.
+   on crates.io can't be deleted, only yanked. If one fails, run it again
+   by hand: `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`). Not
+   `crates.yml` once some crates are out: it publishes all five, and a
+   version there can't be published twice. The missing ones go one by one,
+   in the order above, from the tag's checkout and with a token
+   (`cargo login`): `cargo publish -p CRATE --locked`. The Repo workflow,
+   which needs no approval, puts the packages in the APT, pacman and dnf
+   repositories on GitHub Pages.
 6. The AUR package is the release's `PKGBUILD` and `tridi.install`
    assets, rendered from `packaging/arch/PKGBUILD` by
    `packaging/aur/render.sh` for the tag's tarball. Copy those two files

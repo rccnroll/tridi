@@ -52,7 +52,8 @@ futures-lite = { version = "2", default-features = false, features = ["std"] }
 cc = "1.2"
 # OpenCASCADE's source, for a STEP helper built without the system's (its version is OpenCASCADE's)
 occt-sys = "=7.8.1"
-tridi-render = { path = "crates/tridi-render", version = "3.3.0" }
+# exact: its API changes with tridi's in minor releases, and a published manifest can't be edited
+tridi-render = { path = "crates/tridi-render", version = "=3.3.0" }
 tridi-formats = { path = "crates/tridi-formats", version = "3.3.0" }
 tridi-step = { path = "crates/tridi-step", version = "3.3.0" }
 # each member names the features it wants
