@@ -58,7 +58,7 @@ extern crate tracing;
 use std::{
     env,
     error::Error,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 // }}}
@@ -125,20 +125,43 @@ fn quiet_stderr<T, F: FnOnce() -> T>(f: F) -> T {
     if env::var_os("TRIDI_DEBUG").is_some() {
         return f();
     }
-    let _swap = STDERR.lock().unwrap_or_else(PoisonError::into_inner);
-    // SAFETY: plain fd juggling on 2; the saved copy is restored and closed
-    unsafe {
-        let saved = libc::dup(2);
-        let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
-        if saved < 0 || null < 0 {
-            return f();
+    let _quiet = Quiet::new();
+    f()
+}
+
+/// Stderr on /dev/null until dropped, by a panic too.
+struct Quiet {
+    /// where stderr was
+    saved: libc::c_int,
+    /// a field, so let go only after `drop` has put stderr back
+    _swap: MutexGuard<'static, ()>,
+}
+
+impl Quiet {
+    /// None, and stderr as it was, without a free fd or a /dev/null.
+    fn new() -> Option<Self> {
+        let swap = STDERR.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: plain fd juggling on 2; `drop` restores and closes the saved copy
+        unsafe {
+            let saved = libc::dup(2);
+            let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+            if saved < 0 || null < 0 {
+                return None;
+            }
+            libc::dup2(null, 2);
+            libc::close(null);
+            Some(Self { saved, _swap: swap })
         }
-        libc::dup2(null, 2);
-        libc::close(null);
-        let r = f();
-        libc::dup2(saved, 2);
-        libc::close(saved);
-        r
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        // SAFETY: the copy `new` made, used nowhere else
+        unsafe {
+            libc::dup2(self.saved, 2);
+            libc::close(self.saved);
+        }
     }
 }
 
@@ -150,7 +173,20 @@ fn quiet_stderr<T, F: FnOnce() -> T>(f: F) -> T {
 mod tests {
     use super::*;
     use glutin::error::{Error as GlutinError, ErrorKind};
-    use std::iter;
+    use std::{fs, iter, panic, path::PathBuf};
+
+    // read under the lock: the GL tests swap fd 2 too
+    #[test]
+    fn stderr_comes_back_after_a_panic() {
+        let stderr = || -> PathBuf {
+            let _swap = STDERR.lock().unwrap_or_else(PoisonError::into_inner);
+            fs::read_link("/proc/self/fd/2").unwrap()
+        };
+        let before = stderr();
+        let r = panic::catch_unwind(|| quiet_stderr(|| panic::resume_unwind(Box::new(()))));
+        assert!(r.is_err(), "the panic goes on");
+        assert_eq!(stderr(), before);
+    }
 
     // the binary prints the whole chain, "a: b: c"
     #[test]
