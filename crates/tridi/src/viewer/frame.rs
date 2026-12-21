@@ -55,8 +55,8 @@ pub(crate) struct Drawn {
     /// the point a double click hit, `Some(None)` on the background
     #[expect(clippy::option_option, reason = "a double click or none, and what it hit or the background")]
     pub(crate) orbit: Option<Option<Vec3>>,
-    /// the surface a Shift click hit
-    pub(crate) surface: Option<Vec3>,
+    /// the point of a mesh's surface a Shift click hit
+    pub(crate) picked: Option<Vec3>,
     /// F12's picture, top row first, and its width and height
     pub(crate) shot: Option<(Vec<[u8; 4]>, u32, u32)>,
     /// the picker's new color for its file: the scene is drawn again with it
@@ -190,7 +190,7 @@ pub(crate) fn redraw(
     };
     Ok(Drawn {
         orbit,
-        surface: picked,
+        picked,
         shot,
         color,
         again,

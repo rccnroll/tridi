@@ -28,6 +28,11 @@ use super::{LayerId, RenderError, RenderResult, Scene, Style, px_f32, quiet_stde
 // ========================================== Surface ========================================== {{{
 
 /// A window, its GL surface and what's drawn on it.
+///
+/// The window is winit 0.30's, not three-d's, which pins winit 0.28: on GNOME,
+/// where winit draws the title bar itself, at scale 2 that one sends a 45 px
+/// high buffer and the compositor kills the window. three-d only gets the GL
+/// context.
 pub struct Surface {
     scene: Scene,
     /// draws the legend and the keys
@@ -193,13 +198,17 @@ impl Frame<'_> {
     /// The depth of the scene around `px` (physical pixels from the top
     /// left): the closest sample to it, a couple of pixels away at most,
     /// that isn't background, with its pixel's center. None if there is none.
+    /// The depth is from 0, near, to 1, far: `(ndc.z + 1) / 2` by the camera's
+    /// projection; never 1, which is where nothing wrote one.
     #[must_use]
     pub fn depth_near(&self, px: (f32, f32)) -> Option<((f32, f32), f32)> {
         readback::depth_near(&self.screen, self.viewport, px)
     }
 
     /// The whole depth buffer, in rows from the bottom: slow, a read of
-    /// every pixel.
+    /// every pixel. Each depth is from 0, near, to 1, far: `(ndc.z + 1) / 2`
+    /// by the camera's projection; 1 where nothing wrote one (the background,
+    /// and the grid or a see-through part over it).
     #[must_use]
     pub fn depth(&self) -> Vec<f32> {
         self.screen.read_depth()

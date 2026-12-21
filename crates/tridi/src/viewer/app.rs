@@ -127,10 +127,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     app.err.map_or(Ok(Shown { failed: app.failed }), Err)
 }
 
-/// Our own window (winit 0.30) instead of three-d's, which pins winit 0.28:
-/// on GNOME, where winit draws the title bar itself, at scale 2 that one
-/// sends a 45 px high buffer and the compositor kills the window. three-d
-/// only gets the GL context (`tridi_render::Surface`).
+/// A `show()` while it runs: what winit's event loop calls.
 struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,
@@ -312,7 +309,7 @@ impl App {
         if let Some((id, c)) = drawn.color {
             self.act(event_loop, Action::PickColor(id, c));
         }
-        if let Some(p) = drawn.surface {
+        if let Some(p) = drawn.picked {
             self.act(event_loop, Action::Pick(PickAction::Surface(p)));
         }
         if let Some((pixels, width, height)) = drawn.shot {
