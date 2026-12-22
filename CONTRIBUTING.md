@@ -60,12 +60,15 @@ way, down this list, and nothing depends on `tridi-cli`:
   changes, which hands each action to its concept's `act`; `frame.rs` a
   frame and what it reads back; `services.rs` the clipboard and
   screenshots; `app.rs` the event loop; `loader.rs` the loader threads;
-  `window.rs` opens the window; `overlay.rs` the legend and keys;
-  `normals.rs` the normals lines; `ui/mod.rs` which panels show,
-  `ui/picker.rs` the color picker, all of it: state, actions, widget and
-  its hold on the mouse. The view, no GL, in `src/camera/`: `mod.rs` its
-  state and `act`, the one place an action changes it; `views.rs` the
-  views and how a box is framed, the projection and field of view;
+  `window.rs` opens the window; `normals.rs` the normals lines. Its
+  panels, one a file, in `src/viewer/ui/`: `mod.rs` which show, `draw`,
+  which draws them all, and where a click can land; `legend.rs` the
+  legend; `help.rs` the keys and the lines at the bottom; `picks.rs` the
+  picks panel; `marks.rs` the picks' markers and the normals lines
+  drawn; `picker.rs` the color picker, all of it: state, actions, widget
+  and its hold on the mouse. The view, no GL, in `src/camera/`: `mod.rs`
+  its state and `act`, the one place an action changes it; `views.rs`
+  the views and how a box is framed, the projection and field of view;
   `navigate.rs` orbit, pan and zoom; `project.rs` points to screen
   pixels and back; `copied.rs` the view as text. Picking, no GL either,
   in `src/pick/`, which never imports `viewer/`: `mod.rs` the picks,

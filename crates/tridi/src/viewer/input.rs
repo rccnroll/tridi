@@ -13,8 +13,7 @@ use super::{
     action::Action,
     gestures::{fov_steps, is_double, left_click, pans, shift_click, size_notches},
     keymap::{self, KeyContext},
-    overlay::{Click, click, row},
-    ui::{Panels, picker::PickerAction},
+    ui::{Click, Hits, Panels, click, picker::PickerAction, row},
 };
 use crate::{
     camera::{ViewAction, navigate::Gesture},
@@ -50,15 +49,8 @@ pub(crate) struct Input {
     size_wheel: (Option<FileId>, f32),
     /// the field of view's wheel turned short of a notch, in notches
     fov_wheel: f32,
-    /// the legend's rows on screen, logical pixels, and their file: a click toggles it
-    pub(crate) rows: Vec<(egui::Rect, FileId)>,
-    /// the legend's swatches on screen, logical pixels, and their file: a click opens its picker
-    pub(crate) swatches: Vec<(egui::Rect, FileId)>,
-    /// the picks panel's rows on screen, logical pixels, and their pick: a click copies it
-    pub(crate) panel_rows: Vec<(egui::Rect, usize)>,
-    /// where the picks panel is, logical pixels, while it shows: Ctrl+C on
-    /// it copies the picks, anywhere else the view
-    pub(crate) panel_rect: Option<egui::Rect>,
+    /// where the last frame drew what a click can land on
+    pub(crate) hits: Hits,
 }
 
 impl Input {
@@ -67,7 +59,7 @@ impl Input {
         let cx = KeyContext {
             target: self.target(p),
             mods: self.mods,
-            on_picks_panel: (self.panel_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y))),
+            on_picks_panel: (self.hits.panel_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y))),
         };
         keymap::action(key, &cx)
     }
@@ -80,14 +72,14 @@ impl Input {
     /// off, and the second click of a double click orbits around the point
     /// under it.
     pub(crate) fn button(&mut self, b: Option<PointerButton>, pressed: bool, dpr: f32) -> Option<Action> {
-        if let Some(n) = row(&self.panel_rows, self.cursor).filter(|_| pressed) {
+        if let Some(n) = row(&self.hits.panel_rows, self.cursor).filter(|_| pressed) {
             return match b {
                 Some(PointerButton::Primary) => Some(Action::Pick(PickAction::Copy(Some(n)))),
                 Some(PointerButton::Secondary) => Some(Action::Pick(PickAction::Unpick(Some(n)))),
                 _ => None,
             };
         }
-        if let Some(c) = click(&self.rows, &self.swatches, self.cursor).filter(|_| pressed) {
+        if let Some(c) = click(&self.hits.rows, &self.hits.swatches, self.cursor).filter(|_| pressed) {
             self.button = None;
             return match (b, c) {
                 (Some(PointerButton::Primary), Click::Swatch(id)) => Some(Action::Picker(PickerAction::Open(id))),
@@ -141,10 +133,10 @@ impl Input {
     /// field of view, up narrowing it as a zoom in, by whole notches only;
     /// else it zooms.
     pub(crate) fn wheel(&mut self, y: f32, either: f32, p: &Panels) -> Option<Action> {
-        if row(&self.panel_rows, self.cursor).is_some() {
+        if row(&self.hits.panel_rows, self.cursor).is_some() {
             return Some(Action::Pick(PickAction::Scroll { up: y > 0.0 }));
         }
-        if self.mods.alt || (p.legend && row(&self.rows, self.cursor).is_some()) {
+        if self.mods.alt || (p.legend && row(&self.hits.rows, self.cursor).is_some()) {
             let target = self.target(p);
             // a turn short of a notch is a step of 0: as before, still a resize
             let by = size_notches(&mut self.size_wheel, target, y);
@@ -159,7 +151,7 @@ impl Input {
 
     /// The pointer for where the cursor is: a hand on a legend or pick row.
     pub(crate) fn icon(&self) -> CursorIcon {
-        if row(&self.rows, self.cursor).is_some() || row(&self.panel_rows, self.cursor).is_some() {
+        if row(&self.hits.rows, self.cursor).is_some() || row(&self.hits.panel_rows, self.cursor).is_some() {
             CursorIcon::Pointer
         } else {
             CursorIcon::Default
@@ -169,7 +161,7 @@ impl Input {
     /// The file a display key acts on: the one whose legend row is under
     /// the mouse; None, all files, anywhere else or with the legend hidden.
     fn target(&self, p: &Panels) -> Option<FileId> {
-        row(&self.rows, self.cursor).filter(|_| p.legend)
+        row(&self.hits.rows, self.cursor).filter(|_| p.legend)
     }
 }
 
@@ -204,10 +196,13 @@ mod tests {
     fn laid_out() -> (Input, FileId, FileId) {
         let (a, b) = (FileId(0), FileId(1));
         let input = Input {
-            rows: vec![(rect(0.0, 0.0, 100.0, 10.0), a), (rect(0.0, 10.0, 100.0, 10.0), b)],
-            swatches: vec![(rect(0.0, 0.0, 10.0, 10.0), a), (rect(0.0, 10.0, 10.0, 10.0), b)],
-            panel_rows: vec![(rect(0.0, 100.0, 100.0, 10.0), 0), (rect(0.0, 110.0, 100.0, 10.0), 1)],
-            panel_rect: Some(rect(0.0, 100.0, 100.0, 20.0)),
+            hits: Hits {
+                rows: vec![(rect(0.0, 0.0, 100.0, 10.0), a), (rect(0.0, 10.0, 100.0, 10.0), b)],
+                swatches: vec![(rect(0.0, 0.0, 10.0, 10.0), a), (rect(0.0, 10.0, 10.0, 10.0), b)],
+                panel_rows: vec![(rect(0.0, 100.0, 100.0, 10.0), 0), (rect(0.0, 110.0, 100.0, 10.0), 1)],
+                panel_rect: Some(rect(0.0, 100.0, 100.0, 20.0)),
+                ..Hits::default()
+            },
             ..Input::default()
         };
         (input, a, b)

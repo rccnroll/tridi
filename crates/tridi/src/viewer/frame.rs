@@ -12,8 +12,7 @@ use super::{
     action::{Model, aim, pickables},
     input::Input,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    overlay::{draw_marks, draw_normals, hint, note as draw_note, overlay, picks_panel, row, status_line},
-    ui::picker::picker,
+    ui::{self, UiFrame, help::status_line, row},
     window::{scale, viewport},
 };
 use crate::{
@@ -124,7 +123,7 @@ pub(crate) fn redraw(
     // the palette has six colors: always there
     let away = m.theme.palette.get(WARNING).copied().unwrap_or_default();
     let looks = looks(&m.display, &m.doc, m.theme);
-    let tint = m.picker.file.and_then(|id| file_tint(m.doc.get(id)?, m.theme));
+    let mut tint = m.picker.file.and_then(|id| file_tint(m.doc.get(id)?, m.theme));
     let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
     let styles = styles(&m.display, &m.doc, m.theme, dpr);
     let grid_size = surface.scene().grid_size(m.view.cam());
@@ -150,44 +149,38 @@ pub(crate) fn redraw(
     let visible: Vec<Option<bool>> = m.doc.entries().iter().map(|f| f.in_scene.then_some(f.visible)).collect();
     let normal_lines = normal_lines(lines, &files, &m.view, &visible, &frame);
     let mut again = !files.is_empty() && !lines.complete();
-    let (legend, help) = (m.panels.legend, m.panels.help);
     let view = &m.view;
-    let state = status_line(
+    let status = status_line(
         view.ortho(),
         view.fov(),
         m.display.size_step,
         view.framing() == Framing::OrbitPoint,
         grid_size,
     );
-    let (hover, over) = (row(&input.rows, input.cursor), row(&input.panel_rows, input.cursor));
-    let (rows, swatches) = (&mut input.rows, &mut input.swatches);
-    let (panel_rows, panel_rect) = (&mut input.panel_rows, &mut input.panel_rect);
+    let hits = &mut input.hits;
     let events = mem::take(&mut m.picker.events);
-    let (open, mut color) = (m.picker.file, tint);
-    let mut shown = None;
-    let entries = m.doc.entries();
-    again |= frame.ui(events, dpr, |ui| {
-        (*rows, *swatches) = overlay(ui, entries, &looks, hover, legend, help);
-        hint(ui, entries, help, &state);
-        if let (Some(id), Some(c)) = (open, color.as_mut()) {
-            shown = picker(ui, rows, id, c);
-        }
-        (*panel_rows, *panel_rect) = picks_panel(ui, &panel, over, note);
-        if let Some(s) = note.filter(|_| panel.rows.is_empty()) {
-            draw_note(ui, s);
-        }
-        draw_normals(ui, &normal_lines, &line_colors, away);
-        draw_marks(ui, &marks, over);
-    });
+    let panels = UiFrame {
+        entries: m.doc.entries(),
+        looks: &looks,
+        hover: row(&hits.rows, input.cursor),
+        over: row(&hits.panel_rows, input.cursor),
+        panels: &m.panels,
+        status: &status,
+        picker: m.picker.file,
+        panel_view: &panel,
+        note,
+        normal_lines: &normal_lines,
+        line_colors: &line_colors,
+        away,
+        marks: &marks,
+    };
+    let mut changed = false;
+    again |= frame.ui(events, dpr, |ui| changed = ui::draw(ui, &panels, hits, &mut tint));
     // no row for the picker's file (the legend hidden): it closes
-    m.picker.file = m.picker.file.filter(|_| shown.is_some());
-    m.picker.rect = shown.map(|(r, _)| r);
+    m.picker.file = m.picker.file.filter(|_| input.hits.picker_rect.is_some());
     frame.present()?;
     // the scene was drawn before the picker: again, with the new color
-    let color = match (m.picker.file, shown, color) {
-        (Some(id), Some((_, true)), Some(tint)) => Some((id, tint)),
-        _ => None,
-    };
+    let color = m.picker.file.zip(tint).filter(|_| changed);
     Ok(Drawn {
         orbit,
         picked,

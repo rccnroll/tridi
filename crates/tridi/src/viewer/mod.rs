@@ -12,7 +12,6 @@ mod input;
 mod keymap;
 mod loader;
 mod normals;
-mod overlay;
 mod services;
 mod ui;
 mod window;

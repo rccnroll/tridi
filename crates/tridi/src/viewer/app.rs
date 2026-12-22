@@ -362,7 +362,14 @@ impl ApplicationHandler<UserEvent> for App {
         let dpr = scale(surface.window());
         let icon = self.input.icon();
         // the picker open: the mouse is egui's
-        if let Some(a) = picker::capture(&mut self.model.picker, &event, &mut self.input.cursor, self.input.mods, dpr) {
+        if let Some(a) = picker::capture(
+            &mut self.model.picker,
+            &event,
+            self.input.hits.picker_rect,
+            &mut self.input.cursor,
+            self.input.mods,
+            dpr,
+        ) {
             // the pointer kept right for when the picker closes
             self.set_icon(icon);
             return match a {

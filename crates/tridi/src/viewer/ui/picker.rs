@@ -34,8 +34,6 @@ const PICKER_GAP: f32 = 20.0;
 pub(crate) struct Picker {
     /// the file whose picker is open: the mouse goes to egui, not to the view
     pub(crate) file: Option<FileId>,
-    /// where it was last drawn, logical pixels: a click outside closes it
-    pub(crate) rect: Option<egui::Rect>,
     /// the mouse's events for egui while it's open, until the next frame
     pub(crate) events: Vec<UiEvent>,
 }
@@ -72,7 +70,8 @@ pub(crate) fn act(picker: &mut Picker, doc: &mut Document, a: PickerAction) {
 // =========================================== Mouse =========================================== {{{
 
 /// The mouse while the picker is open: egui's, as events for the next frame
-/// with `mods` down, not the view's nor the legend's; `cursor` follows it.
+/// with `mods` down, not the view's nor the legend's; `cursor` follows it,
+/// `rect` is where the picker was last drawn, logical pixels.
 /// Some if the picker took the event (None for any other event, or with the
 /// picker closed); `Some(Some(Close))` on a press outside it, which does
 /// nothing else.
@@ -80,6 +79,7 @@ pub(crate) fn act(picker: &mut Picker, doc: &mut Document, a: PickerAction) {
 pub(crate) fn capture(
     picker: &mut Picker,
     e: &WindowEvent,
+    rect: Option<egui::Rect>,
     cursor: &mut Option<(f32, f32)>,
     mods: Modifiers,
     dpr: f32,
@@ -95,7 +95,7 @@ pub(crate) fn capture(
         }
         WindowEvent::MouseInput { state, button, .. } => {
             let pressed = *state == ElementState::Pressed;
-            let inside = (picker.rect.zip(*cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y)));
+            let inside = (rect.zip(*cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y)));
             if pressed && !inside {
                 return Some(Some(PickerAction::Close));
             }
@@ -121,7 +121,7 @@ pub(crate) fn capture(
 /// height of the file's row. Returns where it is, so a click outside closes
 /// it, and whether the color changed; None if the file has no row (the
 /// legend hidden).
-pub(crate) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, FileId)], id: FileId, color: &mut [f32; 3]) -> Option<(egui::Rect, bool)> {
+pub(super) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, FileId)], id: FileId, color: &mut [f32; 3]) -> Option<(egui::Rect, bool)> {
     let (row, _) = rows.iter().find(|(_, f)| *f == id)?;
     // past the legend's widest row and its frame
     let right = rows.iter().map(|(r, _)| r.max.x).fold(row.max.x, f32::max);
@@ -156,13 +156,17 @@ mod tests {
     use egui::PointerButton;
     use winit::event::{DeviceId, MouseButton as WinitButton, MouseScrollDelta, TouchPhase};
 
-    /// A file's picker, open and drawn at x 200..300, y 0..100.
+    /// A file's picker, open.
     fn opened() -> Picker {
         Picker {
             file: Some(FileId(0)),
-            rect: Some(egui::Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(100.0, 100.0))),
             ..Picker::default()
         }
+    }
+
+    /// Where it was drawn: x 200..300, y 0..100.
+    fn drawn() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(100.0, 100.0))
     }
 
     #[test]
@@ -184,23 +188,34 @@ mod tests {
             device_id: DeviceId::dummy(),
             position: (500.0, 100.0).into(),
         };
-        assert_eq!(capture(&mut Picker::default(), &moved, &mut cursor, mods, dpr), None, "closed");
-        assert_eq!(capture(&mut open, &moved, &mut cursor, mods, dpr), Some(None));
+        assert_eq!(
+            capture(&mut Picker::default(), &moved, Some(drawn()), &mut cursor, mods, dpr),
+            None,
+            "closed"
+        );
+        assert_eq!(capture(&mut open, &moved, Some(drawn()), &mut cursor, mods, dpr), Some(None));
         assert_eq!(cursor, Some((250.0, 50.0)));
         let press = WindowEvent::MouseInput {
             device_id: DeviceId::dummy(),
             state: ElementState::Pressed,
             button: WinitButton::Left,
         };
-        assert_eq!(capture(&mut open, &press, &mut cursor, mods, dpr), Some(None), "inside");
+        assert_eq!(
+            capture(&mut open, &press, Some(drawn()), &mut cursor, mods, dpr),
+            Some(None),
+            "inside"
+        );
         assert_eq!(open.events.len(), 2);
         cursor = Some((50.0, 5.0));
         assert_eq!(
-            capture(&mut open, &press, &mut cursor, mods, dpr),
+            capture(&mut open, &press, Some(drawn()), &mut cursor, mods, dpr),
             Some(Some(PickerAction::Close)),
             "outside"
         );
-        assert_eq!(capture(&mut open, &WindowEvent::Focused(true), &mut cursor, mods, dpr), None);
+        assert_eq!(
+            capture(&mut open, &WindowEvent::Focused(true), Some(drawn()), &mut cursor, mods, dpr),
+            None
+        );
     }
 
     #[test]
@@ -237,7 +252,7 @@ mod tests {
             wheel(MouseScrollDelta::PixelDelta((3.0, 20.0).into())),
         ];
         for e in &events {
-            assert_eq!(capture(&mut open, e, &mut cursor, mods, dpr), Some(None), "{e:?}");
+            assert_eq!(capture(&mut open, e, Some(drawn()), &mut cursor, mods, dpr), Some(None), "{e:?}");
         }
         // surface.rs pins what each becomes for three-d's egui
         let at = (250.0, 60.0);
