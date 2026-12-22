@@ -9,7 +9,7 @@ use crate::{
     Theme,
     color::ColorMode,
     display::{Display, Settings, point_size, settings, shade},
-    document::{Document, Entry, Geometry, Overrides},
+    document::{Document, Entry, Overrides},
     file_id::FileId,
 };
 
@@ -91,10 +91,7 @@ pub(crate) fn normals_on(all: &Display, doc: &Document) -> Vec<usize> {
 
 /// Whether it has normals to draw: a cloud's, or a mesh's vertices'.
 fn has_normals(f: &Entry) -> bool {
-    match &f.geometry {
-        Some(Geometry::Cloud { normals, .. } | Geometry::Mesh { normals, .. }) => !normals.is_empty(),
-        None => false,
-    }
+    f.geometry.as_ref().is_some_and(|g| !g.normals().is_empty())
 }
 
 // }}}

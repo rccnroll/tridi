@@ -213,11 +213,12 @@ pub(crate) fn fit_window(view: &mut View, w: &Window) {
 /// cloud's, kept for picking; a mesh's vertices) and their normals; None
 /// before its first piece.
 fn file_normals(i: usize, f: &Entry) -> Option<FileNormals<'_>> {
-    let (points, normals) = match f.geometry.as_ref()? {
-        Geometry::Cloud { cloud, normals } => (&cloud.points, normals),
-        Geometry::Mesh { vertices, normals } => (vertices, normals),
+    let geometry = f.geometry.as_ref()?;
+    let points = match geometry {
+        Geometry::Cloud { cloud, .. } => &cloud.points,
+        Geometry::Mesh { vertices, .. } => vertices,
     };
-    Some((i, points.as_slice(), normals.as_slice()))
+    Some((i, points.as_slice(), geometry.normals()))
 }
 
 /// N's lines of `files` as the view's camera sees them, `visible` each

@@ -124,6 +124,15 @@ pub(crate) enum Geometry {
     Mesh { vertices: Vec<[f32; 3]>, normals: Vec<[f32; 3]> },
 }
 
+impl Geometry {
+    /// Its normals to draw, a cloud's or a mesh's vertices'; empty if it has none.
+    pub(crate) fn normals(&self) -> &[[f32; 3]] {
+        match self {
+            Self::Cloud { normals, .. } | Self::Mesh { normals, .. } => normals,
+        }
+    }
+}
+
 /// A file read on a loader thread, or one of a STEP file's solids, made
 /// ready for the scene.
 pub(crate) struct Piece {
