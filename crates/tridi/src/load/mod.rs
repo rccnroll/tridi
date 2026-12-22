@@ -255,7 +255,7 @@ pub(crate) mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::{tests_support::load, *};
-    use crate::{test_support::tmp, theme::LIGHT};
+    use crate::{color::theme::LIGHT, test_support::tmp};
     use std::{env, ffi::CString, fs, os::unix::ffi::OsStrExt, process, sync::mpsc, thread, time::Duration};
     use tridi_formats::{ReadOptions, parse_cloud_with_fields};
 

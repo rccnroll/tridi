@@ -296,11 +296,11 @@ impl Budget {
 mod tests {
     use super::*;
     use crate::{
+        color::theme::LIGHT,
         load::{
             self, Item,
             tests_support::{base64, folder, glb, load, tris},
         },
-        theme::LIGHT,
     };
     use std::{
         env,

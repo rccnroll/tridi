@@ -201,13 +201,13 @@ pub(crate) fn bbox<I: Iterator<Item = Vec3>>(pts: I) -> AxisAlignedBoundingBox {
 mod tests {
     use super::*;
     use crate::{
+        color::theme::LIGHT,
         load::{
             self, streamed,
             tests_support::{folder, load, tris},
         },
         math,
         test_support::tmp,
-        theme::LIGHT,
     };
     use std::{
         fmt::Write as _,

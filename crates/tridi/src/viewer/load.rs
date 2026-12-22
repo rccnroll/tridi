@@ -18,8 +18,8 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::{
     Cloud,
-    color::{auto_mode, own_colors},
-    display::{Caps, ColorMode},
+    color::{ColorMode, auto_mode, own_colors},
+    display::Caps,
     file_id::FileId,
     load::{
         Item, LoadResult, Purpose, load,

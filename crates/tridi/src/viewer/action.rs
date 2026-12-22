@@ -13,7 +13,8 @@ use super::{
 use crate::{
     Theme,
     camera::{self, View, ViewAction, ViewRequest, WindowMetrics},
-    display::{Caps, ColorMode, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, next, point_size, settings, shade, union_modes},
+    color::{ColorMode, next},
+    display::{Caps, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, point_size, settings, shade, union_modes},
     file_id::FileId,
     pick::{self, Aim, PickAction, PickEffects, Pickable, Picks},
 };

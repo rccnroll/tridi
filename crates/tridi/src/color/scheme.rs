@@ -15,7 +15,7 @@ use futures_lite::StreamExt;
 use tracing::debug;
 use zbus::{Connection, Error as BusError, OwnedVariant, Proxy, Variant};
 
-use crate::theme::{DARK, LIGHT, Theme};
+use crate::color::theme::{DARK, LIGHT, Theme};
 
 // }}}
 
@@ -178,7 +178,7 @@ mod tests {
     fn no_bus_is_none_and_quick() {
         let exe = env::current_exe().unwrap();
         let out = Command::new(exe)
-            .args(["--exact", "scheme::tests::no_bus_child", "--ignored", "--nocapture"])
+            .args(["--exact", "color::scheme::tests::no_bus_child", "--ignored", "--nocapture"])
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
             .env(CHILD, "1")
             .output()

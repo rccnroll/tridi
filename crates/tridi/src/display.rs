@@ -6,6 +6,8 @@
 
 use tridi_render::Shade;
 
+use crate::color::ColorMode;
+
 // }}}
 
 // ========================================= Constants ========================================= {{{
@@ -24,26 +26,6 @@ pub(crate) const STEP_MAX: i32 = 10;
 // }}}
 
 // ============================================ Types ========================================== {{{
-
-/// How a layer's points are colored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ColorMode {
-    /// Today's rule for the file, see [`Caps::auto`].
-    Auto,
-    /// The file's own colors (a mesh's material).
-    Rgb,
-    /// One flat color per file.
-    Tint,
-    /// The normal's direction.
-    Normals,
-    /// The theme's scale along an axis: 0 x, 1 y, 2 z.
-    Axis(usize),
-    /// The theme's scale over a scalar field, by name.
-    Field(String),
-    /// The theme's two-color height ramp along Z: what `Auto` is for one
-    /// file without colors. Never a step of C: Z is the scale.
-    Height,
-}
 
 /// What a file can show, known once it's read.
 pub(crate) struct Caps {
@@ -162,12 +144,6 @@ pub(crate) fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<Co
         .collect()
 }
 
-/// The mode after `m` among `among`, wrapping; the first when `m` isn't there.
-pub(crate) fn next(m: &ColorMode, among: &[ColorMode]) -> ColorMode {
-    let i = among.iter().position(|x| x == m).map_or(0, |i| i + 1);
-    among.get(i).or_else(|| among.first()).cloned().unwrap_or(ColorMode::Auto)
-}
-
 /// A layer's effective settings: its overrides, else the all-files value.
 /// A mode the file lacks shows its auto; normals need normals, which a mesh
 /// always has.
@@ -211,6 +187,7 @@ pub(crate) fn shade(m: &ColorMode, fields: &[String]) -> Shade {
 mod tests {
     use super::ColorMode::{Auto, Axis, Field, Height, Rgb, Tint};
     use super::*;
+    use crate::color::next;
 
     fn cloud(rgb: bool, normals: bool, fields: &[&str]) -> Caps {
         Caps {
@@ -264,11 +241,6 @@ mod tests {
             m = next(&m, &among);
         }
         assert_eq!(m, Auto);
-    }
-
-    #[test]
-    fn next_from_a_mode_not_there_starts_over() {
-        assert_eq!(next(&Field("x".into()), &[Auto, Tint]), Auto);
     }
 
     #[test]

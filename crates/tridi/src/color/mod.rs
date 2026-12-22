@@ -2,12 +2,40 @@
 //! point shader: the file's own colors, else one tint per file when several
 //! are open, else the theme's height ramp.
 
+// ======================================== Sub-modules ======================================== {{{
+
+pub(crate) mod scheme;
+pub(crate) mod theme;
+
+// }}}
+
 // ========================================== Imports ========================================== {{{
 
 use tridi_formats::Cloud;
-use tridi_render::Shade;
 
-use crate::display::{ColorMode, shade};
+// }}}
+
+// =========================================== Types =========================================== {{{
+
+/// How a layer's points are colored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ColorMode {
+    /// Today's rule for the file, see `Caps::auto`.
+    Auto,
+    /// The file's own colors (a mesh's material).
+    Rgb,
+    /// One flat color per file.
+    Tint,
+    /// The normal's direction.
+    Normals,
+    /// The theme's scale along an axis: 0 x, 1 y, 2 z.
+    Axis(usize),
+    /// The theme's scale over a scalar field, by name.
+    Field(String),
+    /// The theme's two-color height ramp along Z: what `Auto` is for one
+    /// file without colors. Never a step of C: Z is the scale.
+    Height,
+}
 
 // }}}
 
@@ -35,11 +63,14 @@ pub(crate) fn auto_mode(own: bool, several: bool) -> ColorMode {
     }
 }
 
-/// `auto_mode` as the shader's shade, for a thumbnail.
-#[must_use]
-#[cfg_attr(not(any(test, feature = "thumbnail")), expect(dead_code, reason = "the thumbnailer's"))]
-pub(crate) fn auto_shade(own: bool, several: bool) -> Shade {
-    shade(&auto_mode(own, several), &[])
+// }}}
+
+// =========================================== Modes =========================================== {{{
+
+/// The mode after `m` among `among`, wrapping; the first when `m` isn't there.
+pub(crate) fn next(m: &ColorMode, among: &[ColorMode]) -> ColorMode {
+    let i = among.iter().position(|x| x == m).map_or(0, |i| i + 1);
+    among.get(i).or_else(|| among.first()).cloned().unwrap_or(ColorMode::Auto)
 }
 
 // }}}
@@ -48,10 +79,11 @@ pub(crate) fn auto_shade(own: bool, several: bool) -> Shade {
 
 #[cfg(test)]
 mod tests {
+    use super::ColorMode::{Auto, Field, Tint};
     use super::*;
     use crate::{
+        color::theme::LIGHT,
         test_support::{close, tmp},
-        theme::LIGHT,
     };
     use std::path::Path;
     use tridi_formats::load_cloud;
@@ -87,10 +119,15 @@ mod tests {
     // today's rule: own colors, else a tint among several files, else the height ramp
     #[test]
     fn auto_is_todays_rule() {
-        assert_eq!(auto_shade(true, true), Shade::Rgb);
-        assert_eq!(auto_shade(true, false), Shade::Rgb);
-        assert_eq!(auto_shade(false, true), Shade::Tint);
-        assert_eq!(auto_shade(false, false), Shade::Height);
+        assert_eq!(auto_mode(true, true), ColorMode::Rgb);
+        assert_eq!(auto_mode(true, false), ColorMode::Rgb);
+        assert_eq!(auto_mode(false, true), ColorMode::Tint);
+        assert_eq!(auto_mode(false, false), ColorMode::Height);
+    }
+
+    #[test]
+    fn next_from_a_mode_not_there_starts_over() {
+        assert_eq!(next(&Field("x".into()), &[Auto, Tint]), Auto);
     }
 }
 

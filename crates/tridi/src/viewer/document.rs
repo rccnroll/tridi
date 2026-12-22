@@ -6,11 +6,7 @@
 
 use super::load::{Ready, State, Upload};
 use crate::{
-    Cloud, LoadError, Theme, count,
-    display::{ColorMode, Overrides},
-    file_id::FileId,
-    load::LoadResult,
-    math::AxisAlignedBoundingBox,
+    Cloud, LoadError, Theme, color::ColorMode, count, display::Overrides, file_id::FileId, load::LoadResult, math::AxisAlignedBoundingBox,
 };
 use std::borrow::Cow;
 use tridi_render::PointsIn;

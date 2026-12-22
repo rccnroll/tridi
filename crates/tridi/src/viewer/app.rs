@@ -37,11 +37,11 @@ use super::{
 use crate::{
     LoadError, Theme,
     camera::{View, ViewAction, copied::parse_view},
+    color::scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
     display::Display,
     file_id::FileId,
     load::{LoadResult, is_gltf, up_for},
     pick::{PickAction, Picks},
-    scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
 };
 
 // }}}

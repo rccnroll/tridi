@@ -20,7 +20,8 @@ use super::{
 use crate::{
     Theme,
     camera::{Framing, Guides, View, WindowMetrics, project::unproject},
-    display::{ColorMode, settings},
+    color::ColorMode,
+    display::settings,
     file_id::FileId,
     math::{SquareMatrix, Vec3},
     pick::list::{marks, panel_view},

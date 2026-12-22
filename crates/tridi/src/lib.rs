@@ -27,10 +27,8 @@ mod file_id;
 mod load;
 mod math;
 mod pick;
-mod scheme;
 #[cfg(test)]
 mod test_support;
-mod theme;
 #[cfg(feature = "thumbnail")]
 mod thumbnail;
 mod viewer;
@@ -39,12 +37,14 @@ mod viewer;
 
 // ======================================== Re-exports ========================================= {{{
 
+pub use color::{
+    scheme::desktop_theme,
+    theme::{DARK, LIGHT, MESH, THEMES, Theme},
+};
 // for tridi-cli's thumbnail cache; not part of the semver promise
 #[doc(hidden)]
 pub use load::Folder;
 pub use load::LoadError;
-pub use scheme::desktop_theme;
-pub use theme::{DARK, LIGHT, MESH, THEMES, Theme};
 #[cfg(feature = "thumbnail")]
 #[doc(hidden)]
 pub use thumbnail::{Thumbnail, ThumbnailError, ThumbnailResult, thumbnail};
