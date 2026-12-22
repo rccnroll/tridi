@@ -3,12 +3,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use egui::{
-    self,
-    color_picker::{Alpha, color_picker_color32},
-};
-
-use super::{KEYS, normals::Line};
+use super::{KEYS, normals::Line, ui::picker::byte};
 use crate::{
     camera::views::FOV,
     color::ColorMode,
@@ -33,9 +28,6 @@ const SWATCH_SLACK: f32 = 2.0;
 
 /// The gap between the keys' hint and the status line, logical pixels.
 const STATUS_GAP: f32 = 24.0;
-
-/// The color picker's gap from the legend's rows, past the legend's frame.
-const PICKER_GAP: f32 = 20.0;
 
 /// N's lines see-through, so the cloud shows between and under them; the
 /// ones facing away are opaque.
@@ -285,31 +277,6 @@ fn keys_grid(ui: &mut egui::Ui, id: &str, lines: &[&str]) {
     });
 }
 
-/// The color picker of file `id`'s tint, `color` as on screen (sRGB, as the
-/// swatch draws it): egui's, without alpha, right of the legend at the
-/// height of the file's row. Returns where it is, so a click outside closes
-/// it, and whether the color changed; None if the file has no row (the
-/// legend hidden).
-pub(crate) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, FileId)], id: FileId, color: &mut [f32; 3]) -> Option<(egui::Rect, bool)> {
-    let (row, _) = rows.iter().find(|(_, f)| *f == id)?;
-    // past the legend's widest row and its frame
-    let right = rows.iter().map(|(r, _)| r.max.x).fold(row.max.x, f32::max);
-    let [r8, g8, b8] = color.map(byte);
-    let mut c = egui::Color32::from_rgb(r8, g8, b8);
-    let shown = egui::Area::new(egui::Id::new("picker"))
-        .fixed_pos(egui::pos2(right + PICKER_GAP, row.min.y))
-        .order(egui::Order::Foreground)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style())
-                .show(ui, |ui| color_picker_color32(ui, &mut c, Alpha::Opaque))
-                .inner
-        });
-    if shown.inner {
-        *color = [c.r(), c.g(), c.b()].map(unbyte);
-    }
-    Some((shown.response.rect, shown.inner))
-}
-
 /// What a click on the legend lands on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Click {
@@ -463,23 +430,6 @@ pub(crate) fn row<T: Copy>(rows: &[(egui::Rect, T)], cursor: Option<(f32, f32)>)
     rows.iter().find(|(r, _)| r.contains(egui::pos2(x, y))).map(|(_, i)| *i)
 }
 
-/// A 0..1 channel as a byte.
-fn byte(v: f32) -> u8 {
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped to 0..255 first"
-    )]
-    let b = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    b
-}
-
-/// A byte as a 0..1 channel: `byte`'s inverse.
-fn unbyte(b: u8) -> f32 {
-    f32::from(b) / 255.0
-}
-
 // }}}
 
 // =========================================== Tests =========================================== {{{
@@ -577,16 +527,6 @@ mod tests {
         assert_eq!(click(&rows, &swatches, Some((100.0, 18.0))), Some(Click::Row(a)));
         assert_eq!(click(&rows, &swatches, Some((300.0, 18.0))), None);
         assert_eq!(click(&rows, &swatches, None), None);
-    }
-
-    // a color picked shows on the cloud as in the picker: the byte it picked
-    // is the byte the swatch and the shader write
-    #[test]
-    fn picked_bytes_come_back() {
-        for b in 0..=u8::MAX {
-            assert_eq!(byte(unbyte(b)), b);
-        }
-        assert_eq!(unbyte(255), 1.0);
     }
 }
 

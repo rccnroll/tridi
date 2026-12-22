@@ -25,12 +25,17 @@ use winit::{
 
 use super::{
     Shown, ViewError, ViewResult, Viewer,
-    action::{Action, Effects, Model, Panels, apply},
+    action::{Action, Effects, Model, apply},
     frame::{self, Mirror, Reads, fit_window},
-    input::{self, mouse_button, wheel, wheel_either},
+    gestures::{mouse_button, wheel, wheel_either},
+    input,
     loader::{Generation, Source, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
+    ui::{
+        Panels,
+        picker::{self, Picker, PickerAction},
+    },
     window::{self, scale, with_event_loop},
 };
 use crate::{
@@ -82,6 +87,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
                 legend: doc.entries().len() > 1,
                 ..Panels::default()
             },
+            picker: Picker::default(),
             doc,
             picks: Picks::default(),
             view: View::new(up),
@@ -128,7 +134,7 @@ struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,
     /// the files and their picks, the view, the display settings, the
-    /// panels and the theme: what an action changes
+    /// panels, the color picker and the theme: what an action changes
     model: Model,
     /// the keyboard's and the mouse's state, and what the last frame drew
     /// that a click can land on
@@ -303,7 +309,7 @@ impl App {
             self.request_redraw();
         }
         if let Some((id, c)) = drawn.color {
-            self.act(event_loop, Action::PickColor(id, c));
+            self.act(event_loop, Action::Picker(PickerAction::Picked(id, c)));
         }
         if let Some(p) = drawn.picked {
             self.act(event_loop, Action::Pick(PickAction::Surface(p)));
@@ -356,11 +362,11 @@ impl ApplicationHandler<UserEvent> for App {
         let dpr = scale(surface.window());
         let icon = self.input.icon();
         // the picker open: the mouse is egui's
-        if let Some(a) = self.input.picker_event(&event, &self.model.panels, dpr) {
+        if let Some(a) = picker::capture(&mut self.model.picker, &event, &mut self.input.cursor, self.input.mods, dpr) {
             // the pointer kept right for when the picker closes
             self.set_icon(icon);
             return match a {
-                Some(a) => self.act(event_loop, a),
+                Some(a) => self.act(event_loop, Action::Picker(a)),
                 None => self.request_redraw(),
             };
         }

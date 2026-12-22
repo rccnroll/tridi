@@ -1,8 +1,12 @@
 //! What a user can do in the window, one `Action` each, whether it came
-//! from a key, the mouse or the frame, and the panels it opens and closes.
+//! from a key, the mouse or the frame: `apply` hands each to its concept.
 
 // ========================================== Imports ========================================== {{{
 
+use super::ui::{
+    self, PanelAction, Panels,
+    picker::{self, Picker, PickerAction},
+};
 use crate::{
     Theme,
     camera::{self, View, ViewAction, ViewRequest, WindowMetrics},
@@ -12,7 +16,6 @@ use crate::{
         settings,
     },
     document::{self, Document, Entry, FileAction, State},
-    file_id::FileId,
     pick::{self, Aim, PickAction, PickEffects, Pickable, Picks},
 };
 
@@ -29,18 +32,12 @@ pub(crate) enum Action {
     Display(DisplayAction),
     /// what the legend's rows and A do to the files
     File(FileAction),
-    /// a click on a legend swatch: its color picker
-    OpenPicker(FileId),
-    /// a press outside the color picker
-    ClosePicker,
-    /// a color the picker gave the file
-    PickColor(FileId, [f32; 3]),
-    /// I: the legend
-    Legend,
-    /// ? or F1: the keys
-    Help,
     /// what the keys, the mouse and the frame do to the picks
     Pick(PickAction),
+    /// what the mouse does to the color picker, and the color it gives
+    Picker(PickerAction),
+    /// what the keys do to the legend and the help
+    Panel(PanelAction),
     /// the desktop switched theme
     SetTheme(&'static Theme),
     /// F12
@@ -55,30 +52,11 @@ pub(crate) enum Action {
 
 // }}}
 
-// ========================================== Panels =========================================== {{{
-
-/// What shows over the scene.
-#[derive(Debug, Default)]
-pub(crate) struct Panels {
-    /// I: the legend, on from the start with several files
-    pub(crate) legend: bool,
-    /// ? or F1: the keys
-    pub(crate) help: bool,
-    /// the file whose color picker is open: the mouse goes to egui, not to the view
-    pub(crate) picker: Option<FileId>,
-}
-
-/// Esc: closes the color picker if it's open (true); else it quits.
-pub(crate) fn close_picker(picker: &mut Option<FileId>) -> bool {
-    picker.take().is_some()
-}
-
-// }}}
-
 // =========================================== Apply =========================================== {{{
 
 /// What an action changes: the files, the points picked on them, the view,
-/// how every file is drawn, the panels, and the theme they're drawn in.
+/// how every file is drawn, the panels, the color picker, and the theme
+/// they're drawn in.
 pub(crate) struct Model {
     pub(crate) doc: Document,
     pub(crate) picks: Picks,
@@ -86,6 +64,7 @@ pub(crate) struct Model {
     /// how every file is drawn, unless its own overrides say otherwise
     pub(crate) display: Display,
     pub(crate) panels: Panels,
+    pub(crate) picker: Picker,
     pub(crate) theme: &'static Theme,
 }
 
@@ -114,7 +93,7 @@ pub(crate) struct Effects {
     pub(crate) quit: bool,
 }
 
-/// Does what `a` says on the document, the picks, the view and the panels;
+/// Does what `a` says on the model, each concept's action by its own `act`;
 /// what's left for the GL, the window and the OS comes back as effects.
 pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
     let mut fx = Effects::default();
@@ -130,11 +109,6 @@ pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
         }
         Action::Display(a) => act::act(&mut m.display, &mut m.doc, a),
         Action::File(a) => fx.lines = document::act(&mut m.doc, a),
-        Action::OpenPicker(id) => m.panels.picker = Some(id),
-        Action::ClosePicker => m.panels.picker = None,
-        Action::PickColor(id, tint) => act::pick_tint(&mut m.doc, id, tint),
-        Action::Legend => m.panels.legend = !m.panels.legend,
-        Action::Help => m.panels.help = !m.panels.help,
         Action::Pick(a) => {
             let files = pickables(&m.doc, &m.display);
             let PickEffects {
@@ -144,10 +118,12 @@ pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
             } = pick::act(&mut m.picks, a, &files, &aim(&m.view));
             (fx.lines, fx.pick_at, fx.clipboard) = (lines, surface_at, clipboard);
         }
+        Action::Picker(a) => picker::act(&mut m.picker, &mut m.doc, a),
+        Action::Panel(a) => ui::act(&mut m.panels, a),
         Action::SetTheme(theme) => set_theme(m, theme),
         Action::Screenshot => fx.screenshot = true,
         Action::Fullscreen => fx.fullscreen = true,
-        Action::Escape if close_picker(&mut m.panels.picker) => {}
+        Action::Escape if m.picker.close() => {}
         Action::Escape | Action::Quit => fx.quit = true,
     }
     fx
@@ -223,20 +199,13 @@ mod tests {
             styles::{file_styles, file_tint},
         },
         document::{Finished, Geometry, Piece},
+        file_id::FileId,
         load::{Purpose, load},
         test_support::{cloud, own, shown, tinted, tmp},
         viewer::input::Input,
     };
     use egui::PointerButton;
     use tridi_render::Shade;
-
-    #[test]
-    fn esc_closes_the_picker_before_it_quits() {
-        let mut picker = Some(FileId(1));
-        assert!(close_picker(&mut picker), "the first Esc closes the picker");
-        assert_eq!(picker, None);
-        assert!(!close_picker(&mut picker), "the next one quits");
-    }
 
     /// An 800×600 logical window at scale 2.
     const WINDOW: WindowMetrics = WindowMetrics {
@@ -267,14 +236,14 @@ mod tests {
         let mut view = View::new(Vec3::unit_z());
         view.set_window(WINDOW);
         view.scene_grew(&doc.bounds());
-        let panels = Panels::default();
         (
             Model {
                 doc,
                 picks: Picks::default(),
                 view,
                 display: Display::default(),
-                panels,
+                panels: Panels::default(),
+                picker: Picker::default(),
                 theme: &LIGHT,
             },
             ids,
@@ -302,10 +271,10 @@ mod tests {
     #[test]
     fn escape_closes_the_picker_then_quits() {
         let (mut m, ids) = model(&["a.pcd"], vec![None]);
-        m.panels.picker = Some(ids[0]);
+        m.picker.file = Some(ids[0]);
         let fx = apply(&mut m, Action::Escape);
         assert!(!fx.quit);
-        assert_eq!(m.panels.picker, None);
+        assert_eq!(m.picker.file, None);
         assert!(apply(&mut m, Action::Escape).quit);
     }
 
@@ -567,7 +536,7 @@ mod tests {
         apply(&mut m, Action::Display(DisplayAction::Cycle(Some(part))));
         assert_eq!(own(&m.doc, 0).color, Some(ColorMode::Tint), "RGB, its auto, is passed by");
         let picked = [0.1, 0.2, 0.3];
-        apply(&mut m, Action::PickColor(part, picked));
+        apply(&mut m, Action::Picker(PickerAction::Picked(part, picked)));
         m.doc.piece(part, solid());
         apply(&mut m, Action::SetTheme(&DARK));
 

@@ -348,7 +348,7 @@ mod tests {
     use egui::{Modifiers, PointerButton};
 
     // the exact events egui is handed, the ones the viewer's input made
-    // itself; what input.rs makes of the window's is pinned there
+    // itself; what the picker makes of the window's is pinned in ui/picker.rs
     #[test]
     fn ui_events_are_eguis() {
         let mods = Modifiers {

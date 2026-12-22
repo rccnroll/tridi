@@ -12,7 +12,8 @@ use super::{
     action::{Model, aim, pickables},
     input::Input,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    overlay::{draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
+    overlay::{draw_marks, draw_normals, hint, note as draw_note, overlay, picks_panel, row, status_line},
+    ui::picker::picker,
     window::{scale, viewport},
 };
 use crate::{
@@ -123,7 +124,7 @@ pub(crate) fn redraw(
     // the palette has six colors: always there
     let away = m.theme.palette.get(WARNING).copied().unwrap_or_default();
     let looks = looks(&m.display, &m.doc, m.theme);
-    let tint = m.panels.picker.and_then(|id| file_tint(m.doc.get(id)?, m.theme));
+    let tint = m.picker.file.and_then(|id| file_tint(m.doc.get(id)?, m.theme));
     let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
     let styles = styles(&m.display, &m.doc, m.theme, dpr);
     let grid_size = surface.scene().grid_size(m.view.cam());
@@ -161,8 +162,8 @@ pub(crate) fn redraw(
     let (hover, over) = (row(&input.rows, input.cursor), row(&input.panel_rows, input.cursor));
     let (rows, swatches) = (&mut input.rows, &mut input.swatches);
     let (panel_rows, panel_rect) = (&mut input.panel_rows, &mut input.panel_rect);
-    let events = mem::take(&mut input.ui_events);
-    let (open, mut color) = (m.panels.picker, tint);
+    let events = mem::take(&mut m.picker.events);
+    let (open, mut color) = (m.picker.file, tint);
     let mut shown = None;
     let entries = m.doc.entries();
     again |= frame.ui(events, dpr, |ui| {
@@ -179,11 +180,11 @@ pub(crate) fn redraw(
         draw_marks(ui, &marks, over);
     });
     // no row for the picker's file (the legend hidden): it closes
-    m.panels.picker = m.panels.picker.filter(|_| shown.is_some());
-    input.picker_rect = shown.map(|(r, _)| r);
+    m.picker.file = m.picker.file.filter(|_| shown.is_some());
+    m.picker.rect = shown.map(|(r, _)| r);
     frame.present()?;
     // the scene was drawn before the picker: again, with the new color
-    let color = match (m.panels.picker, shown, color) {
+    let color = match (m.picker.file, shown, color) {
         (Some(id), Some((_, true)), Some(tint)) => Some((id, tint)),
         _ => None,
     };

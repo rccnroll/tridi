@@ -53,41 +53,45 @@ way, down this list, and nothing depends on `tridi-cli`:
   eyre, tracing-subscriber and image live here only. The `.deb` metadata is
   in its `Cargo.toml`.
 - `crates/tridi/` — the viewer as a library: `show` and `Viewer`. The
-  window in `src/viewer/`: `mod.rs` the API; `input.rs` keys and mouse
-  into `Action`s; `action.rs` `apply`, the one place the model changes;
-  `frame.rs` a frame and what it reads back; `services.rs` the clipboard
-  and screenshots; `app.rs` the event loop; `loader.rs` the loader
-  threads; `window.rs` opens the window; `gestures.rs` the click and
-  double click, which drag pans and the wheel's units; `overlay.rs` the
-  legend and keys; `normals.rs` the normals lines. The view, no GL, in
-  `src/camera/`: `mod.rs` its state and `act`, the one place an action
-  changes it; `views.rs` the views and how a box is framed, the
-  projection and field of view; `navigate.rs` orbit, pan and zoom;
-  `project.rs` points to screen pixels and back; `copied.rs` the view as
-  text. Picking, no GL either, in `src/pick/`, which never imports
-  `viewer/`: `mod.rs` the picks, their panel's state and `act`, the one
-  place an action changes them; `find.rs` the point or the mesh under
-  the cursor; `list.rs` the lines on stdout and the clipboard, the
-  markers and the panel's rows. From a file on disk to what is shown, in
-  `src/load/`: `mod.rs` what a file is (a cloud or a mesh, which way is
-  up) and its normals among its fields; `purpose.rs` what it is read for
-  and the budgets; `asset.rs` glTF and OBJ through three-d-asset;
-  `streamed.rs` one too big to read whole, `buffers.rs` its bytes;
-  `mesh.rs` the meshes made ready and their geometry; `merge.rs` a
-  model's parts into few; `texture.rs` a texture reduced; `folder.rs`
-  the files a model names. The files open, in `document.rs`: each by its
-  id, what it can show (so its auto mode) and its own settings, a piece
-  made ready for the scene, what one read or a file all in does to them,
-  and `act`, which turns them off and on. How they are drawn, no GL, in
-  `src/display/`: `mod.rs` the settings for all files and the rules that
-  join them with a file's own; `styles.rs` each layer's style, the files
-  whose normals are drawn and what a legend row says; `act.rs` what a
-  user can do to them. A file's id is in `file_id.rs`; the math and
-  asset types in `math.rs`; what a file's colors mean, in `src/color/`:
-  `mod.rs` the modes, `theme.rs` the two themes, `scheme.rs` the
-  desktop's light or dark. Behind the `thumbnail` feature, for
-  `tridi-cli` only and outside the semver promise: `thumbnail.rs`. The
-  `step` feature (default) brings in `tridi-step`.
+  window in `src/viewer/`: `mod.rs` the API; `keymap.rs` the key table,
+  one row a key; `gestures.rs` the clicks, which drag pans and the
+  wheel's steps; `input.rs` keys and mouse into `Action`s, by what is
+  under the cursor; `action.rs` `apply`, the one place the model
+  changes, which hands each action to its concept's `act`; `frame.rs` a
+  frame and what it reads back; `services.rs` the clipboard and
+  screenshots; `app.rs` the event loop; `loader.rs` the loader threads;
+  `window.rs` opens the window; `overlay.rs` the legend and keys;
+  `normals.rs` the normals lines; `ui/mod.rs` which panels show,
+  `ui/picker.rs` the color picker, all of it: state, actions, widget and
+  its hold on the mouse. The view, no GL, in `src/camera/`: `mod.rs` its
+  state and `act`, the one place an action changes it; `views.rs` the
+  views and how a box is framed, the projection and field of view;
+  `navigate.rs` orbit, pan and zoom; `project.rs` points to screen
+  pixels and back; `copied.rs` the view as text. Picking, no GL either,
+  in `src/pick/`, which never imports `viewer/`: `mod.rs` the picks,
+  their panel's state and `act`, the one place an action changes them;
+  `find.rs` the point or the mesh under the cursor; `list.rs` the lines
+  on stdout and the clipboard, the markers and the panel's rows. From a
+  file on disk to what is shown, in `src/load/`: `mod.rs` what a file is
+  (a cloud or a mesh, which way is up) and its normals among its fields;
+  `purpose.rs` what it is read for and the budgets; `asset.rs` glTF and
+  OBJ through three-d-asset; `streamed.rs` one too big to read whole,
+  `buffers.rs` its bytes; `mesh.rs` the meshes made ready and their
+  geometry; `merge.rs` a model's parts into few; `texture.rs` a texture
+  reduced; `folder.rs` the files a model names. The files open, in
+  `document.rs`: each by its id, what it can show (so its auto mode) and
+  its own settings, a piece made ready for the scene, what one read or a
+  file all in does to them, and `act`, which turns them off and on. How
+  they are drawn, no GL, in `src/display/`: `mod.rs` the settings for
+  all files and the rules that join them with a file's own; `styles.rs`
+  each layer's style, the files whose normals are drawn and what a
+  legend row says; `act.rs` what a user can do to them. A file's id is
+  in `file_id.rs`; the math and asset types in `math.rs`; what a file's
+  colors mean, in `src/color/`: `mod.rs` the modes, `theme.rs` the two
+  themes, `scheme.rs` the desktop's light or dark. Behind the
+  `thumbnail` feature, for `tridi-cli` only and outside the semver
+  promise: `thumbnail.rs`. The `step` feature (default) brings in
+  `tridi-step`.
 - `crates/tridi-render/` — the scene, drawn with OpenGL through three-d.
   It depends on nothing of tridi's, and no other crate names a type of
   three-d or glutin (CI checks it): `layer.rs` a layer's id, data and
