@@ -10,11 +10,7 @@ use super::ui::{
 use crate::{
     Theme,
     camera::{self, View, ViewAction, ViewRequest, WindowMetrics},
-    display::{
-        Display,
-        act::{self, DisplayAction},
-        settings,
-    },
+    display::{self, Display, DisplayAction, settings},
     document::{self, Document, Entry, FileAction, State},
     pick::{self, Aim, PickAction, PickEffects, Pickable, Picks},
 };
@@ -107,7 +103,7 @@ pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
                 None => {}
             }
         }
-        Action::Display(a) => act::act(&mut m.display, &mut m.doc, a),
+        Action::Display(a) => display::act(&mut m.display, &mut m.doc, a),
         Action::File(a) => fx.lines = document::act(&mut m.doc, a),
         Action::Pick(a) => {
             let files = pickables(&m.doc, &m.display);

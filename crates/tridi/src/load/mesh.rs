@@ -63,7 +63,7 @@ pub(super) fn tri_mesh(m: StepMesh) -> TriMesh {
     }
 }
 
-pub(crate) fn model(mesh: TriMesh) -> CpuModel {
+pub(super) fn model(mesh: TriMesh) -> CpuModel {
     CpuModel {
         name: String::new(),
         geometries: vec![Primitive {
@@ -86,7 +86,7 @@ pub(crate) fn model(mesh: TriMesh) -> CpuModel {
 /// vertex melt a CAD part's edges. At the weld's density a triangle is
 /// about a pixel, so a smooth surface drawn flat looks the same. Costs three
 /// vertices a triangle, bounded by the weld's budget.
-pub(crate) fn flat(mesh: TriMesh) -> TriMesh {
+pub(super) fn flat(mesh: TriMesh) -> TriMesh {
     let Indices::U32(idx) = &mesh.indices else {
         return mesh;
     };

@@ -80,7 +80,7 @@ impl Purpose {
     /// iris and llvmpipe), a mesh welded to 250k triangles differed in no
     /// pixel's coverage and by under 0.1 in mean color at 256 and 512
     /// pixels; twice that, per 256 pixels of side, for margin.
-    pub(crate) fn triangles(self) -> Option<usize> {
+    pub(super) fn triangles(self) -> Option<usize> {
         const TRIANGLES_PER_256_PX: usize = 500_000;
         match self {
             Self::View => None,

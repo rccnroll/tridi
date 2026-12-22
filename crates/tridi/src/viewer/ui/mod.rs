@@ -68,11 +68,11 @@ type Places<T> = Vec<(egui::Rect, T)>;
 #[derive(Default)]
 pub(crate) struct Hits {
     /// the legend's rows and their file: a click toggles it
-    pub(crate) rows: Vec<(egui::Rect, FileId)>,
+    pub(crate) rows: Places<FileId>,
     /// the legend's swatches and their file: a click opens its picker
-    pub(crate) swatches: Vec<(egui::Rect, FileId)>,
+    pub(crate) swatches: Places<FileId>,
     /// the picks panel's rows and their pick (its place in the picks): a click copies it
-    pub(crate) panel_rows: Vec<(egui::Rect, usize)>,
+    pub(crate) panel_rows: Places<usize>,
     /// where the picks panel is, while it shows: Ctrl+C on it copies the
     /// picks, anywhere else the view
     pub(crate) panel_rect: Option<egui::Rect>,
@@ -90,7 +90,7 @@ pub(crate) enum Click {
 }
 
 /// What a click at `cursor` lands on in the legend: a swatch first, then a row.
-pub(crate) fn click(rows: &[(egui::Rect, FileId)], swatches: &[(egui::Rect, FileId)], cursor: Option<(f32, f32)>) -> Option<Click> {
+pub(crate) fn click(rows: &Places<FileId>, swatches: &Places<FileId>, cursor: Option<(f32, f32)>) -> Option<Click> {
     row(swatches, cursor)
         .map(Click::Swatch)
         .or_else(|| row(rows, cursor).map(Click::Row))
@@ -181,8 +181,8 @@ mod tests {
     fn swatch_click_is_not_a_toggle() {
         let rect = |x0, y0, x1, y1| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
         let (a, b) = (FileId(0), FileId(1));
-        let rows = [(rect(10.0, 10.0, 200.0, 26.0), a), (rect(10.0, 26.0, 200.0, 42.0), b)];
-        let swatches = [(rect(10.0, 12.0, 24.0, 24.0), a), (rect(10.0, 28.0, 24.0, 40.0), b)];
+        let rows = vec![(rect(10.0, 10.0, 200.0, 26.0), a), (rect(10.0, 26.0, 200.0, 42.0), b)];
+        let swatches = vec![(rect(10.0, 12.0, 24.0, 24.0), a), (rect(10.0, 28.0, 24.0, 40.0), b)];
         assert_eq!(click(&rows, &swatches, Some((15.0, 30.0))), Some(Click::Swatch(b)));
         assert_eq!(click(&rows, &swatches, Some((100.0, 30.0))), Some(Click::Row(b)));
         assert_eq!(click(&rows, &swatches, Some((100.0, 18.0))), Some(Click::Row(a)));

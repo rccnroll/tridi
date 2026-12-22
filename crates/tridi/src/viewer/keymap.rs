@@ -1,6 +1,6 @@
 //! The key table: every key the window answers and the action it is, one
 //! row each. A new key is a new row, and its line in `KEYS`; a named key (F5,
-//! Home) also needs its name in `key_name`.
+//! Home) also needs its name in `NAMED`.
 
 // ========================================== Imports ========================================== {{{
 
@@ -10,7 +10,7 @@ use winit::keyboard::{Key, NamedKey};
 use super::{action::Action, ui::PanelAction};
 use crate::{
     camera::{ViewAction, views::Preset},
-    display::act::{DisplayAction, Switch},
+    display::{DisplayAction, Switch},
     document::FileAction,
     file_id::FileId,
     pick::PickAction,
@@ -115,6 +115,16 @@ const BINDINGS: &[Binding] = &[
     bind("escape", When::Any, "Q or Esc", |_| Action::Escape),
 ];
 
+/// The named keys tridi reads, and what the table calls each.
+const NAMED: &[(NamedKey, &str)] = &[
+    (NamedKey::Escape, "escape"),
+    (NamedKey::Delete, "delete"),
+    (NamedKey::Enter, "enter"),
+    (NamedKey::F1, "f1"),
+    (NamedKey::F11, "f11"),
+    (NamedKey::F12, "f12"),
+];
+
 /// H J K L, vim's left, down, up, right: as a drag that way, with Shift a pan.
 fn step(cx: &KeyContext, dx: f32, dy: f32) -> Action {
     if cx.mods.shift {
@@ -155,20 +165,13 @@ pub(crate) fn action(key: &Key, cx: &KeyContext) -> Option<Action> {
 }
 
 /// A key as the table names it: a character in lower case, a named key
-/// we use by its name; None for any other.
+/// by its name in `NAMED`; None for any other.
 fn key_name(key: &Key) -> Option<String> {
-    #[expect(clippy::wildcard_enum_match_arm, reason = "the keys we use; every other one does nothing")]
-    let name = match key {
-        Key::Character(c) => return Some(c.to_lowercase()),
-        Key::Named(NamedKey::Escape) => "escape",
-        Key::Named(NamedKey::Delete) => "delete",
-        Key::Named(NamedKey::Enter) => "enter",
-        Key::Named(NamedKey::F1) => "f1",
-        Key::Named(NamedKey::F11) => "f11",
-        Key::Named(NamedKey::F12) => "f12",
-        _ => return None,
-    };
-    Some(name.to_owned())
+    match key {
+        Key::Character(c) => Some(c.to_lowercase()),
+        Key::Named(key) => (NAMED.iter().find(|(named, _)| named == key)).map(|(_, name)| (*name).to_owned()),
+        Key::Unidentified(_) | Key::Dead(_) => None,
+    }
 }
 
 // }}}
@@ -208,17 +211,12 @@ mod tests {
     // a row whose key `key_name` never returns would answer nothing
     #[test]
     fn every_binding_names_a_key_tridi_reads() {
-        let named = [
-            NamedKey::Escape,
-            NamedKey::Delete,
-            NamedKey::Enter,
-            NamedKey::F1,
-            NamedKey::F11,
-            NamedKey::F12,
-        ];
         // winit sends Space as a named key
         let typed = ('!'..='~').map(|c| Key::Character(SmolStr::new(c.to_string())));
-        let read: Vec<String> = typed.chain(named.map(Key::Named)).filter_map(|k| key_name(&k)).collect();
+        let read: Vec<String> = typed
+            .chain(NAMED.iter().map(|(key, _)| Key::Named(*key)))
+            .filter_map(|k| key_name(&k))
+            .collect();
         for b in BINDINGS {
             assert!(read.iter().any(|name| name == b.key), "{}", b.key);
         }

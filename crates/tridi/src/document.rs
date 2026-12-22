@@ -228,7 +228,7 @@ pub(crate) struct Entry {
     /// it has a layer in the GPU scene, under its id, from its first piece
     /// on: kept if it fails later, its solids still drawn
     pub(crate) in_scene: bool,
-    /// drawn, or turned off with its legend row, its digit or A
+    /// drawn, or turned off with its legend row or A
     pub(crate) visible: bool,
     /// its pieces' box as the scene places them, grown by each: what the
     /// view frames, kept if it fails later

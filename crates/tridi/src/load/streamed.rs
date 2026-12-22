@@ -46,9 +46,9 @@ use crate::{
 const MTL_BYTES: u64 = 16 << 20;
 
 /// A GLB's magic, and its chunks' types.
-pub(crate) const GLB: u32 = 0x4654_6C67;
-pub(crate) const JSON: u32 = 0x4E4F_534A;
-pub(crate) const BIN: u32 = 0x004E_4942;
+pub(super) const GLB: u32 = 0x4654_6C67;
+pub(super) const JSON: u32 = 0x4E4F_534A;
+pub(super) const BIN: u32 = 0x004E_4942;
 
 // }}}
 

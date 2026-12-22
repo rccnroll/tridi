@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     camera::{ViewAction, navigate::Gesture},
-    display::act::DisplayAction,
+    display::DisplayAction,
     document::FileAction,
     file_id::FileId,
     pick::PickAction,
@@ -174,7 +174,7 @@ mod tests {
     use super::*;
     use crate::{
         camera::views::Preset,
-        display::act::Switch,
+        display::Switch,
         viewer::{gestures::WHEEL_NOTCH, ui::PanelAction},
     };
     use winit::keyboard::{NamedKey, SmolStr};

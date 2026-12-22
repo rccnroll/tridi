@@ -5,8 +5,14 @@
 
 // ======================================== Sub-modules ======================================== {{{
 
-pub(crate) mod act;
+mod act;
 pub(crate) mod styles;
+
+// }}}
+
+// ======================================== Re-exports ========================================= {{{
+
+pub(crate) use act::{DisplayAction, Switch, act, pick_tint};
 
 // }}}
 

@@ -12,7 +12,7 @@ use tridi_render::UiEvent;
 use winit::event::{ElementState, WindowEvent};
 
 use crate::{
-    display::act::pick_tint,
+    display::pick_tint,
     document::Document,
     file_id::FileId,
     viewer::gestures::{mouse_button, wheel},
