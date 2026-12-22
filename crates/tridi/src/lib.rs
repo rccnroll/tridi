@@ -24,15 +24,12 @@ mod color;
 mod count;
 mod display;
 mod file_id;
-mod folder;
+mod load;
 mod math;
-mod model;
 mod pick;
 mod scheme;
-mod streamed;
 #[cfg(test)]
 mod test_support;
-mod texture;
 mod theme;
 #[cfg(feature = "thumbnail")]
 mod thumbnail;
@@ -44,8 +41,8 @@ mod viewer;
 
 // for tridi-cli's thumbnail cache; not part of the semver promise
 #[doc(hidden)]
-pub use folder::Folder;
-pub use model::LoadError;
+pub use load::Folder;
+pub use load::LoadError;
 pub use scheme::desktop_theme;
 pub use theme::{DARK, LIGHT, MESH, THEMES, Theme};
 #[cfg(feature = "thumbnail")]

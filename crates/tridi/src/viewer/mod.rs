@@ -11,7 +11,6 @@ mod frame;
 mod gestures;
 mod input;
 mod load;
-mod merge;
 mod normals;
 mod overlay;
 mod services;

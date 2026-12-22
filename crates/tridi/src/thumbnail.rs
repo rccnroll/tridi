@@ -9,7 +9,7 @@ use crate::{
     LIGHT, LoadError, RenderError,
     camera::views::iso,
     color::{auto_shade, own_colors},
-    model::{Item, Purpose, is_gltf, load, up_for},
+    load::{Item, Purpose, is_gltf, load, up_for},
     theme::THUMB_RAMP,
 };
 

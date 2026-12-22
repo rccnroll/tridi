@@ -39,7 +39,7 @@ use crate::{
     camera::{View, ViewAction, copied::parse_view},
     display::Display,
     file_id::FileId,
-    model::{LoadResult, is_gltf, up_for},
+    load::{LoadResult, is_gltf, up_for},
     pick::{PickAction, Picks},
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
 };

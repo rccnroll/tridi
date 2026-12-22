@@ -1,12 +1,10 @@
 //! The coloring rules of 1.0, now picked per layer and computed by the
 //! point shader: the file's own colors, else one tint per file when several
-//! are open, else the theme's height ramp. And the normals, which color a
-//! mode of their own, out of the fields.
+//! are open, else the theme's height ramp.
 
 // ========================================== Imports ========================================== {{{
 
-use std::mem;
-use tridi_formats::{Cloud, ScalarField};
+use tridi_formats::Cloud;
 use tridi_render::Shade;
 
 use crate::display::{ColorMode, shade};
@@ -44,25 +42,6 @@ pub(crate) fn auto_shade(own: bool, several: bool) -> Shade {
     shade(&auto_mode(own, several), &[])
 }
 
-/// The file's normals, taken out of its fields: `normal_x/y/z` (PCL) or
-/// `nx/ny/nz` (`Open3D`), all three or none. They color the normals mode and
-/// aren't a ramp on their own.
-#[must_use]
-pub(crate) fn split_normals(fields: Vec<ScalarField>) -> (Option<Vec<[f32; 3]>>, Vec<ScalarField>) {
-    for names in [["normal_x", "normal_y", "normal_z"], ["nx", "ny", "nz"]] {
-        if !names.iter().all(|n| fields.iter().any(|f| f.name == *n)) {
-            continue;
-        }
-        let (mut normal, rest): (Vec<_>, Vec<_>) = fields.into_iter().partition(|f| names.contains(&f.name.as_str()));
-        let [x, y, z] = names.map(|n| {
-            let f = normal.iter_mut().find(|f| f.name == n);
-            f.map(|f| mem::take(&mut f.values)).unwrap_or_default()
-        });
-        return (Some(x.into_iter().zip(y).zip(z).map(|((x, y), z)| [x, y, z]).collect()), rest);
-    }
-    (None, fields)
-}
-
 // }}}
 
 // =========================================== Tests =========================================== {{{
@@ -75,7 +54,7 @@ mod tests {
         theme::LIGHT,
     };
     use std::path::Path;
-    use tridi_formats::{ReadOptions, load_cloud, parse_cloud_with_fields};
+    use tridi_formats::load_cloud;
 
     // 4. colors already present -> untouched, even when a tint is requested
     //    (fixtures written by Open3D: rgb as U4, one ascii and one binary_compressed)
@@ -103,34 +82,6 @@ mod tests {
         assert!(own_colors(&grey, Some(LIGHT.palette[2])).is_none());
         let two = load_cloud(&tmp("two.xyzrgb", b"0 0 0 0.5 0.5 0.5\n0 0 1 0.1 0.5 0.5\n")).unwrap();
         assert_eq!(own_colors(&two, Some(LIGHT.palette[2])).unwrap()[1], [26, 128, 128]);
-    }
-
-    /// The scalar fields of an ascii PCD with one point and these columns.
-    fn fields(names: &[&str]) -> Vec<ScalarField> {
-        let cols = names.join(" ");
-        let ones = vec!["4"; names.len()].join(" ");
-        let types = vec!["F"; names.len()].join(" ");
-        let counts = vec!["1"; names.len()].join(" ");
-        let vals: Vec<String> = (0..names.len()).map(|i| i.to_string()).collect();
-        let pcd = format!(
-            "VERSION 0.7\nFIELDS x y z {cols}\nSIZE 4 4 4 {ones}\nTYPE F F F {types}\nCOUNT 1 1 1 {counts}\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n0 0 0 {}\n",
-            vals.join(" ")
-        );
-        parse_cloud_with_fields(pcd.as_bytes(), "pcd", ReadOptions::ALL).unwrap().1
-    }
-
-    #[test]
-    fn normals_taken_out_of_fields() {
-        let (n, rest) = split_normals(fields(&["nx", "ny", "nz", "intensity"]));
-        assert_eq!(n, Some(vec![[0.0, 1.0, 2.0]]));
-        assert_eq!(rest.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["intensity"]);
-        let (n, rest) = split_normals(fields(&["curvature", "normal_x", "normal_y", "normal_z"]));
-        assert_eq!(n, Some(vec![[1.0, 2.0, 3.0]]));
-        assert_eq!(rest.len(), 1);
-        // a normal missing a coordinate isn't one: the fields stay as they are
-        let some = fields(&["nx", "ny", "intensity"]);
-        let (n, rest) = split_normals(some.clone());
-        assert_eq!((n, rest), (None, some));
     }
 
     // today's rule: own colors, else a tint among several files, else the height ramp

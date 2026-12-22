@@ -69,12 +69,18 @@ way, down this list, and nothing depends on `tridi-cli`:
   which never imports `viewer/`: `mod.rs` the picks, their panel's state
   and `act`, the one place an action changes them; `find.rs` the point or
   the mesh under the cursor; `list.rs` the lines on stdout and the
-  clipboard, the markers and the panel's rows. What a file is (a cloud or
-  a mesh, which way is up) in `model.rs`, and its id in `file_id.rs`; the
-  math and asset types in `math.rs`; the coloring rules and the two
-  themes in `color.rs` and `theme.rs`. Behind the `thumbnail` feature, for
-  `tridi-cli` only and outside the semver promise: `thumbnail.rs`. The
-  `step` feature (default) brings in `tridi-step`.
+  clipboard, the markers and the panel's rows. From a file on disk to
+  what is shown, in `src/load/`: `mod.rs` what a file is (a cloud or a
+  mesh, which way is up) and its normals among its fields; `purpose.rs`
+  what it is read for and the budgets; `asset.rs` glTF and OBJ through
+  three-d-asset; `streamed.rs` one too big to read whole, `buffers.rs`
+  its bytes; `mesh.rs` the meshes made ready and their geometry;
+  `merge.rs` a model's parts into few; `texture.rs` a texture reduced;
+  `folder.rs` the files a model names. A file's id is in `file_id.rs`;
+  the math and asset types in `math.rs`; the coloring rules and the two
+  themes in `color.rs` and `theme.rs`. Behind the `thumbnail` feature,
+  for `tridi-cli` only and outside the semver promise: `thumbnail.rs`.
+  The `step` feature (default) brings in `tridi-step`.
 - `crates/tridi-render/` — the scene, drawn with OpenGL through three-d.
   It depends on nothing of tridi's, and no other crate names a type of
   three-d or glutin (CI checks it): `layer.rs` a layer's id, data and

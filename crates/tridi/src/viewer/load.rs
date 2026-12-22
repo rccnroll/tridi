@@ -16,14 +16,18 @@ use std::{
 use tridi_render::mesh_bounds;
 use winit::event_loop::EventLoopProxy;
 
-use super::merge::merged;
 use crate::{
     Cloud,
-    color::{auto_mode, own_colors, split_normals},
+    color::{auto_mode, own_colors},
     display::{Caps, ColorMode},
     file_id::FileId,
-    math::{AxisAlignedBoundingBox, CpuModel, Geometry, InnerSpace, Matrix, SquareMatrix, Vec3},
-    model::{Item, LoadResult, Purpose, load, triangles},
+    load::{
+        Item, LoadResult, Purpose, load,
+        merge::merged,
+        mesh::{bbox, triangles, vertex_normals},
+        split_normals,
+    },
+    math::{AxisAlignedBoundingBox, CpuModel, Geometry, Vec3},
 };
 
 // }}}
@@ -334,39 +338,6 @@ fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
     }
 }
 
-/// A mesh's vertices where it places them and their normals, the ones
-/// shading uses (the loader fills in those a file lacks), one per vertex. A
-/// piece without normals, or whose placement can't be inverted (it squashes
-/// it flat), is left out.
-fn vertex_normals(m: &CpuModel) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
-    let (mut vertices, mut normals) = (vec![], vec![]);
-    for g in &m.geometries {
-        let Geometry::Triangles(t) = &g.geometry else { continue };
-        // normals move by the inverse transpose, so a stretched mesh's stay
-        // across its faces
-        let (Some(n), Some(inv)) = (&t.normals, g.transformation.invert()) else {
-            continue;
-        };
-        let to_normal = inv.transpose();
-        let p = t.positions.to_f32();
-        for (p, n) in p.into_iter().zip(n) {
-            vertices.push((g.transformation * p.extend(1.0)).truncate().into());
-            let n = (to_normal * n.extend(0.0)).truncate();
-            normals.push(n.normalize().into());
-        }
-    }
-    (vertices, normals)
-}
-
-fn bbox<I: Iterator<Item = Vec3>>(pts: I) -> AxisAlignedBoundingBox {
-    let mut bb = AxisAlignedBoundingBox::EMPTY;
-    // one point at a time: a cloud's points are not copied to get its box
-    for p in pts {
-        bb.expand(&[p]);
-    }
-    bb
-}
-
 // }}}
 
 // =========================================== Label =========================================== {{{
@@ -430,37 +401,6 @@ mod tests {
         let mut cloud = Cloud::default();
         (cloud.points, cloud.colors) = (points, colors);
         Item::Cloud(cloud, fields)
-    }
-
-    // a stretched mesh's normals stay across its faces: a slope 1 in x
-    // stretched twice along x tilts less
-    #[test]
-    fn mesh_normals_where_it_is_placed() {
-        use crate::math::{Indices, Mat4, Positions, Primitive, TriMesh, vec3};
-        let n = vec3(-1.0, 0.0, 1.0).normalize();
-        let mesh = TriMesh {
-            positions: Positions::F32(vec![vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0)]),
-            normals: Some(vec![n; 3]),
-            indices: Indices::None,
-            ..Default::default()
-        };
-        let m = CpuModel {
-            name: String::new(),
-            geometries: vec![Primitive {
-                name: String::new(),
-                transformation: Mat4::from_translation(vec3(0.0, 0.0, 5.0)) * Mat4::from_nonuniform_scale(2.0, 1.0, 1.0),
-                animations: vec![],
-                geometry: Geometry::Triangles(mesh),
-                material_index: None,
-            }],
-            materials: vec![],
-        };
-        let (vertices, normals) = vertex_normals(&m);
-        assert_eq!(vertices, [[0.0, 0.0, 5.0], [2.0, 0.0, 6.0], [0.0, 1.0, 5.0]]);
-        let want = vec3(-1.0, 0.0, 2.0).normalize();
-        for got in normals {
-            assert!((Vec3::from(got) - want).magnitude() < 1e-5, "{got:?}");
-        }
     }
 
     // an OBJ whose every triangle has a material of its own (a CAD export

@@ -9,8 +9,8 @@ use crate::{
     Cloud, LoadError, Theme, count,
     display::{ColorMode, Overrides},
     file_id::FileId,
+    load::LoadResult,
     math::AxisAlignedBoundingBox,
-    model::LoadResult,
 };
 use std::borrow::Cow;
 use tridi_render::PointsIn;
