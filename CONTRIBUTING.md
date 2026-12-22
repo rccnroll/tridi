@@ -76,11 +76,11 @@ way, down this list, and nothing depends on `tridi-cli`:
   its bytes; `mesh.rs` the meshes made ready and their geometry;
   `merge.rs` a model's parts into few; `texture.rs` a texture reduced;
   `folder.rs` the files a model names. The files open, in `document.rs`:
-  each by its id, what it can show and its own settings, a piece made
-  ready for the scene, what one read or a file all in does to them, and
-  `act`, which turns them off and on. A file's id is in `file_id.rs`; the
-  math and asset types in `math.rs`; what a file's colors mean, in
-  `src/color/`: `mod.rs` the modes and the auto rule, `theme.rs` the two
+  each by its id, what it can show (so its auto mode) and its own
+  settings, a piece made ready for the scene, what one read or a file all
+  in does to them, and `act`, which turns them off and on. A file's id is
+  in `file_id.rs`; the math and asset types in `math.rs`; what a file's
+  colors mean, in `src/color/`: `mod.rs` the modes, `theme.rs` the two
   themes, `scheme.rs` the desktop's light or dark. Behind the `thumbnail`
   feature, for `tridi-cli` only and outside the semver promise:
   `thumbnail.rs`. The `step` feature (default) brings in `tridi-step`.

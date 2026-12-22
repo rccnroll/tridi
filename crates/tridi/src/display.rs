@@ -123,15 +123,16 @@ pub(crate) fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<Co
         .collect()
 }
 
-/// A layer's effective settings: its overrides, else the all-files value.
-/// A mode the file lacks shows its auto; normals need normals, which a mesh
+/// A layer's effective settings: its overrides, else the all-files value,
+/// `tint` its file's base one, `several` whether other files are open. A
+/// mode the file lacks shows its auto; normals need normals, which a mesh
 /// always has.
-pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3]) -> Settings {
+pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3], several: bool) -> Settings {
     let wanted = o.color.as_ref().unwrap_or(&all.color);
     let color = if *wanted != ColorMode::Auto && modes(c).contains(wanted) {
         wanted.clone()
     } else {
-        c.auto.clone()
+        c.auto(several)
     };
     Settings {
         size: point_size(all.size_step.saturating_add(o.size_offset.unwrap_or(0))),
@@ -172,9 +173,9 @@ mod tests {
         Caps {
             mesh: false,
             rgb,
+            one_color: false,
             normals,
             fields: fields.iter().map(|s| (*s).to_owned()).collect(),
-            auto: Height,
         }
     }
 
@@ -228,19 +229,18 @@ mod tests {
             color: Field("intensity".into()),
             ..Display::default()
         };
-        let s = settings(&all, &Overrides::default(), &cloud(true, false, &[]), [0.1; 3]);
+        let s = settings(&all, &Overrides::default(), &cloud(false, false, &[]), [0.1; 3], false);
         assert_eq!(s.color, Height); // its auto
         let mesh = Caps {
             mesh: true,
             rgb: true,
-            auto: Rgb,
             ..cloud(false, false, &[])
         };
         let all = Display {
             color: Axis(0),
             ..Display::default()
         };
-        assert_eq!(settings(&all, &Overrides::default(), &mesh, [0.1; 3]).color, Rgb);
+        assert_eq!(settings(&all, &Overrides::default(), &mesh, [0.1; 3], false).color, Rgb);
     }
 
     #[test]
@@ -252,7 +252,7 @@ mod tests {
         };
         let mut all = Display::default();
         all.color = next(&all.color, &modes(&cloud(true, false, &[])));
-        let s = settings(&all, &o, &cloud(true, false, &[]), [0.3; 3]);
+        let s = settings(&all, &o, &cloud(true, false, &[]), [0.3; 3], false);
         assert_eq!((s.color, s.size, s.tint), (Tint, point_size(5), [0.3; 3]));
     }
 
@@ -262,12 +262,12 @@ mod tests {
             normals: true,
             ..Display::default()
         };
-        assert!(!settings(&all, &Overrides::default(), &cloud(false, false, &[]), [0.0; 3]).normals);
+        assert!(!settings(&all, &Overrides::default(), &cloud(false, false, &[]), [0.0; 3], false).normals);
         let mesh = Caps {
             mesh: true,
             ..cloud(false, false, &[])
         };
-        assert!(settings(&all, &Overrides::default(), &mesh, [0.0; 3]).normals);
+        assert!(settings(&all, &Overrides::default(), &mesh, [0.0; 3], false).normals);
     }
 
     #[test]

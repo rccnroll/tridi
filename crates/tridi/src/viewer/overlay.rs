@@ -126,8 +126,8 @@ pub(crate) fn overlay(
                 let look = looks.get(i).and_then(Option::as_ref);
                 let (on, tint, count) = match &f.state {
                     State::Shown {
+                        caps,
                         count,
-                        unit,
                         loading,
                         skipped,
                         ..
@@ -144,7 +144,7 @@ pub(crate) fn overlay(
                         (
                             f.visible,
                             look.and_then(|l| l.swatch),
-                            format!("{}{size}{colors}{more}", f.counted(*count, unit, count::short)),
+                            format!("{}{size}{colors}{more}", f.counted(*count, caps.unit(), count::short)),
                         )
                     }
                     State::Loading => (false, None, "loading…".to_owned()),

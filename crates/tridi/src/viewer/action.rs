@@ -182,7 +182,10 @@ fn in_scene(doc: &Document) -> bool {
 /// own settings say. The points are lent.
 pub(crate) fn pickables<'a>(doc: &'a Document, all: &Display) -> Vec<Pickable<'a>> {
     // in logical pixels, as the cursor is; the tint changes no size
-    let size = |f: &Entry| f.caps().map_or(0.0, |c| settings(all, &f.overrides, c, [0.0; 3]).size);
+    let size = |f: &Entry| {
+        f.caps()
+            .map_or(0.0, |c| settings(all, &f.overrides, c, [0.0; 3], doc.several()).size)
+    };
     (doc.entries().iter())
         .map(|f| Pickable {
             id: f.id,
@@ -190,9 +193,9 @@ pub(crate) fn pickables<'a>(doc: &'a Document, all: &Display) -> Vec<Pickable<'a
             given: &f.given,
             in_scene: f.in_scene,
             on: f.is_on(),
-            cloud: f.cloud.as_ref().map(|c| (c, size(f))),
+            cloud: f.cloud().map(|c| (c, size(f))),
             mesh: match &f.state {
-                State::Shown { caps, bb, .. } if caps.mesh => Some((bb.min(), bb.max())),
+                State::Shown { caps, extent, .. } if caps.mesh => Some((extent.min(), extent.max())),
                 State::Shown { .. } | State::Loading | State::Failed => None,
             },
         })
@@ -222,7 +225,6 @@ fn set_theme(m: &mut Model, theme: &'static Theme) {
     if theme.name != m.theme.name {
         debug!(theme = theme.name, "the desktop switched");
         m.theme = theme;
-        retint(m.doc.entries_mut(), theme);
     }
 }
 
@@ -230,31 +232,21 @@ fn set_theme(m: &mut Model, theme: &'static Theme) {
 
 // ========================================== Display ========================================== {{{
 
-/// Each shown file's base tint from `theme`; a color picked is an override,
-/// left alone.
-pub(crate) fn retint(files: &mut [Entry], theme: &Theme) {
-    for f in files {
-        if let State::Shown { tint, .. } = &mut f.state {
-            *tint = theme.tint(f.id.tint_index());
-        }
-    }
-}
-
-/// A file's tint, its own or its base one, once it's shown.
-pub(crate) fn file_tint(f: &Entry) -> Option<[f32; 3]> {
-    let State::Shown { tint, .. } = &f.state else {
-        return None;
-    };
-    Some(f.overrides.tint.unwrap_or(*tint))
+/// A file's tint, its own or its base one in `theme`, once it's shown.
+pub(crate) fn file_tint(f: &Entry, theme: &Theme) -> Option<[f32; 3]> {
+    f.caps()?;
+    Some(f.overrides.tint.unwrap_or_else(|| f.base_tint(theme)))
 }
 
 /// Each file's style, in legend order (None while it isn't shown): its
-/// settings over `all`, its tint `theme.tint(id.tint_index())`, sizes times `dpr`.
+/// settings over `all`, its base tint `theme`'s, sizes times `dpr`. `files`
+/// are all the window's.
 pub(crate) fn file_styles(all: &Display, files: &[Entry], theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
+    let several = files.len() > 1;
     (files.iter())
         .map(|f| {
             let c = f.caps()?;
-            let s = settings(all, &f.overrides, c, theme.tint(f.id.tint_index()));
+            let s = settings(all, &f.overrides, c, f.base_tint(theme), several);
             Some(Style {
                 size: s.size * dpr,
                 shade: shade(&s.color, &c.fields),
@@ -323,7 +315,7 @@ pub(crate) fn cycle(all: &mut Display, doc: &mut Document, target: Option<FileId
     // the colors every shown file gets: what a step must change
     let colors = |all: &Display, doc: &Document| -> Vec<ColorMode> {
         (doc.entries().iter())
-            .filter_map(|f| Some(settings(all, &f.overrides, f.caps()?, [0.0; 3]).color))
+            .filter_map(|f| Some(settings(all, &f.overrides, f.caps()?, [0.0; 3], doc.several()).color))
             .collect()
     };
     let before = colors(all, doc);
@@ -408,10 +400,11 @@ mod tests {
     };
     use crate::math::{AxisAlignedBoundingBox, InnerSpace, Vec3, Viewport, vec3};
     use crate::{
-        DARK, LIGHT,
+        DARK, LIGHT, MESH,
         display::POINT_STEP,
-        document::{Caps, flip_all},
-        test_support::cloud,
+        document::{Caps, Finished, Geometry, Piece, flip_all},
+        load::{Purpose, load},
+        test_support::{cloud, tmp},
         viewer::input::Input,
     };
     use egui::PointerButton;
@@ -426,18 +419,19 @@ mod tests {
         assert!(!close_picker(&mut picker), "the next one quits");
     }
 
+    /// A cloud without colors: its auto is its tint among several files, the
+    /// height ramp alone.
     fn tinted(fields: &[&str]) -> Caps {
         Caps {
             mesh: false,
             rgb: false,
+            one_color: false,
             normals: false,
             fields: fields.iter().map(|s| (*s).to_owned()).collect(),
-            auto: ColorMode::Tint,
         }
     }
 
-    /// A document of files shown with these caps, each in the scene and
-    /// with its id's tint.
+    /// A document of files shown with these caps, each in the scene.
     fn shown(caps: Vec<Caps>) -> (Document, Vec<FileId>) {
         let mut doc = Document::new();
         let ids = (caps.into_iter().enumerate())
@@ -447,10 +441,8 @@ mod tests {
                 e.in_scene = true;
                 e.state = State::Shown {
                     caps,
-                    tint: LIGHT.tint(i),
                     count: 1,
-                    unit: "points",
-                    bb: AxisAlignedBoundingBox::EMPTY,
+                    extent: AxisAlignedBoundingBox::EMPTY,
                     loading: false,
                     skipped: 0,
                 };
@@ -473,9 +465,8 @@ mod tests {
         let o = &mut doc.entries_mut()[0].overrides;
         o.tint = Some(picked);
         o.color = Some(ColorMode::Tint);
-        retint(doc.entries_mut(), &DARK);
-        assert_eq!(file_tint(&doc.entries()[0]), Some(picked));
-        assert_eq!(file_tint(&doc.entries()[1]), Some(DARK.tint(1)));
+        assert_eq!(file_tint(&doc.entries()[0], &DARK), Some(picked));
+        assert_eq!(file_tint(&doc.entries()[1], &DARK), Some(DARK.tint(1)));
         assert_ne!(DARK.tint(1), LIGHT.tint(1), "the themes' tints differ");
         let styles = file_styles(&Display::default(), doc.entries(), &DARK, 1.0);
         let drawn: Vec<[f32; 3]> = styles.iter().map(|s| s.unwrap().tint).collect();
@@ -567,7 +558,7 @@ mod tests {
                 ..Display::default()
             },
         );
-        let said = |all: &Display, doc: &Document| legend_size(all, &settings(all, own(doc, 0), &caps, [0.0; 3]));
+        let said = |all: &Display, doc: &Document| legend_size(all, &settings(all, own(doc, 0), &caps, [0.0; 3], false));
         assert_eq!(said(&all, &doc), None);
         for _ in 0..40 {
             resize(&mut all, &mut doc, Some(ids[0]), -1);
@@ -606,7 +597,7 @@ mod tests {
 
     #[test]
     fn c_on_a_file_starts_from_what_it_shows() {
-        let (mut doc, ids) = shown(vec![tinted(&[])]);
+        let (mut doc, ids) = shown(vec![tinted(&[]), tinted(&[])]);
         // all files on a field this file lacks: it shows auto (its tint), so
         // C goes on from auto, past tint, which looks the same
         let mut all = Display {
@@ -649,10 +640,7 @@ mod tests {
     // whose scale is another look
     #[test]
     fn c_always_comes_back_to_auto() {
-        let z = Caps {
-            auto: ColorMode::Height,
-            ..tinted(&[])
-        };
+        let z = tinted(&[]);
         let presses = modes(&z).len();
         let ((mut doc, ids), mut all) = (shown(vec![z]), Display::default());
         let seen: Vec<ColorMode> = iter::repeat_with(|| {
@@ -753,9 +741,9 @@ mod tests {
     fn failed_files_solids_stay() {
         let (mut doc, ids) = shown(vec![tinted(&[]), tinted(&[])]);
         let unit = |at: f32| AxisAlignedBoundingBox::new_with_positions(&[vec3(at, at, at), vec3(at + 1.0, at + 1.0, at + 1.0)]);
-        doc.get_mut(ids[0]).unwrap().bounds = unit(0.0);
+        doc.get_mut(ids[0]).unwrap().placed = unit(0.0);
         let failed = doc.get_mut(ids[1]).unwrap();
-        (failed.bounds, failed.state) = (unit(2.0), State::Failed);
+        (failed.placed, failed.state) = (unit(2.0), State::Failed);
         let bb = doc.bounds();
         assert_eq!((bb.min(), bb.max()), (vec3(0.0, 0.0, 0.0), vec3(3.0, 3.0, 3.0)));
         let all = Display::default();
@@ -787,8 +775,11 @@ mod tests {
         let (mut doc, ids) = shown(names.iter().map(|_| tinted(&[])).collect());
         let bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
         for ((f, name), points) in doc.entries_mut().iter_mut().zip(names).zip(clouds) {
-            (f.name, f.given, f.bounds) = ((*name).to_owned(), (*name).to_owned(), bb);
-            f.cloud = points.map(cloud);
+            (f.name, f.given, f.placed) = ((*name).to_owned(), (*name).to_owned(), bb);
+            f.geometry = points.map(|p| Geometry::Cloud {
+                cloud: cloud(p),
+                normals: vec![],
+            });
         }
         let mut view = View::new(Vec3::unit_z());
         view.set_window(WINDOW);
@@ -842,9 +833,9 @@ mod tests {
         let at = vec3(1.0, 2.0, 3.0);
         let (mut m, ids) = model(&["a.pcd", "part.stl"], vec![Some(vec![at.into()]), None]);
         m.doc.get_mut(ids[0]).unwrap().given = "scans/a.pcd".to_owned();
-        if let State::Shown { caps, bb, .. } = &mut m.doc.get_mut(ids[1]).unwrap().state {
+        if let State::Shown { caps, extent, .. } = &mut m.doc.get_mut(ids[1]).unwrap().state {
             caps.mesh = true;
-            *bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
+            *extent = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
         }
         let click = |px| Action::Pick(PickAction::At(px));
         // 8 px off: past the pick radius, but on the point drawn that big
@@ -1059,7 +1050,7 @@ mod tests {
         let ids = [0.0_f32, 2.0].map(|at| {
             let id = doc.add(format!("{at}"), format!("{at}"));
             let corners = [vec3(at, at, at), vec3(at + 1.0, at + 1.0, at + 1.0)];
-            doc.get_mut(id).unwrap().bounds = AxisAlignedBoundingBox::new_with_positions(&corners);
+            doc.get_mut(id).unwrap().placed = AxisAlignedBoundingBox::new_with_positions(&corners);
             id
         });
         let framed = |doc: &Document| {
@@ -1077,6 +1068,50 @@ mod tests {
         let bb = doc.bounds();
         assert_eq!((bb.min(), bb.max()), (vec3(0.0, 0.0, 0.0), vec3(3.0, 3.0, 3.0)));
         assert_eq!(framed(&doc), shown);
+    }
+
+    // a file's own settings stay through what changes its state under them: a
+    // STEP file's next solid, and the desktop's theme, which a file without
+    // any follows, in the scene and on stdout
+    #[test]
+    fn overrides_survive_a_later_piece_and_a_theme_switch() {
+        let piece = |name: &str, text: &str| {
+            let mut pieces = vec![];
+            load(&tmp(name, text.as_bytes()), MESH, Purpose::View, &|| false, &mut |item| {
+                pieces.push(Piece::read(item));
+            })
+            .unwrap();
+            pieces.pop().unwrap()
+        };
+        let solid = || piece("solid.off", "OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n");
+        let (mut m, _) = model(&["x"], vec![None]);
+        m.doc = Document::new();
+        let [part, scan] = ["part.step", "scan.xyz"].map(|n| m.doc.add(n.to_owned(), n.to_owned()));
+        m.doc.piece(part, solid());
+        m.doc.piece(scan, piece("scan.xyz", "0 0 0\n1 2 3\n"));
+        let tint = |m: &Model, i: usize| file_tint(&m.doc.entries()[i], m.theme).unwrap();
+        assert_eq!((tint(&m, 0), tint(&m, 1)), (LIGHT.tint(0), LIGHT.tint(1)));
+
+        apply(&mut m, Action::Resize { target: Some(part), by: 2 });
+        apply(&mut m, Action::Cycle(Some(part)));
+        assert_eq!(own(&m.doc, 0).color, Some(ColorMode::Tint), "RGB, its auto, is passed by");
+        let picked = [0.1, 0.2, 0.3];
+        apply(&mut m, Action::PickColor(part, picked));
+        m.doc.piece(part, solid());
+        apply(&mut m, Action::SetTheme(&DARK));
+
+        let o = own(&m.doc, 0);
+        assert_eq!((o.size_offset, &o.color, o.tint), (Some(2), &Some(ColorMode::Tint), Some(picked)));
+        assert_eq!((tint(&m, 0), tint(&m, 1)), (picked, DARK.tint(1)));
+        let styles = file_styles(&m.display, m.doc.entries(), m.theme, 1.0);
+        let drawn: Vec<_> = styles.iter().map(|s| s.map(|s| (s.size, s.shade, s.tint)).unwrap()).collect();
+        assert_eq!(
+            drawn,
+            [(point_size(2), Shade::Tint, picked), (point_size(0), Shade::Tint, DARK.tint(1))]
+        );
+        let [red, green, blue] = DARK.tint(1);
+        let line = format!("scan.xyz: 2 points, extent [1.000, 2.000, 3.000]  color [{red:.2}, {green:.2}, {blue:.2}]");
+        assert!(matches!(m.doc.finish(scan, Ok(0), m.theme), Some(Finished::Shown(l)) if l == line));
     }
 }
 

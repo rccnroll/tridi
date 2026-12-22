@@ -20,7 +20,7 @@ use crate::{
     camera::{Framing, Guides, View, WindowMetrics, project::unproject},
     color::ColorMode,
     display::settings,
-    document::{Entry, State},
+    document::{Entry, Geometry},
     file_id::FileId,
     math::{SquareMatrix, Vec3},
     pick::list::{marks, panel_view},
@@ -119,12 +119,12 @@ pub(crate) fn redraw(
     let normals_on = normals_on(m);
     // a line says its file: its tint, the one its swatch shows in tint mode
     let line_colors: Vec<[f32; 3]> = (m.doc.entries().iter())
-        .map(|f| file_tint(f).unwrap_or_else(|| m.theme.tint(f.id.tint_index())))
+        .map(|f| file_tint(f, m.theme).unwrap_or_else(|| f.base_tint(m.theme)))
         .collect();
     // the palette has six colors: always there
     let away = m.theme.palette.get(WARNING).copied().unwrap_or_default();
     let looks = looks(m);
-    let tint = m.panels.picker.and_then(|id| m.doc.get(id).and_then(file_tint));
+    let tint = m.panels.picker.and_then(|id| file_tint(m.doc.get(id)?, m.theme));
     let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
     let styles = styles(m, dpr);
     let grid_size = surface.scene().grid_size(m.view.cam());
@@ -143,7 +143,7 @@ pub(crate) fn redraw(
     // N's lines, now that the scene's depth hides what it covers; a
     // moving view's are a stride of the points: the next frame, all
     let files: Vec<FileNormals> = (normals_on.iter())
-        .filter_map(|&i| Some(file_normals(i, m.doc.entries().get(i)?)))
+        .filter_map(|&i| file_normals(i, m.doc.entries().get(i)?))
         .collect();
     // each file's switch, once it's in the scene: one turned on or off,
     // or a new one, changes what covers the points
@@ -224,8 +224,7 @@ fn looks(m: &Model) -> Vec<Option<Look>> {
     let all = &m.display;
     (m.doc.entries().iter())
         .map(|f| {
-            let State::Shown { caps, tint, .. } = &f.state else { return None };
-            let s = settings(all, &f.overrides, caps, *tint);
+            let s = settings(all, &f.overrides, f.caps()?, f.base_tint(m.theme), m.doc.several());
             Some(Look {
                 swatch: (s.color == ColorMode::Tint).then_some(s.tint),
                 size: legend_size(all, &s),
@@ -239,20 +238,25 @@ fn looks(m: &Model) -> Vec<Option<Look>> {
 /// shown, with normals on and some to draw.
 fn normals_on(m: &Model) -> Vec<usize> {
     (m.doc.entries().iter().enumerate())
-        .filter(|(_, f)| {
-            let wanted = f.caps().is_some_and(|c| settings(&m.display, &f.overrides, c, [0.0; 3]).normals);
-            f.is_on() && wanted && !f.normals.1.is_empty()
+        .filter(|&(i, f)| {
+            let wanted = f
+                .caps()
+                .is_some_and(|c| settings(&m.display, &f.overrides, c, [0.0; 3], m.doc.several()).normals);
+            f.is_on() && wanted && file_normals(i, f).is_some_and(|(.., normals)| !normals.is_empty())
         })
         .map(|(i, _)| i)
         .collect()
 }
 
 /// The normals for N of `f`, the `i`-th file in the legend: its points (a
-/// cloud's, kept for picking; a mesh's vertices) and their normals.
-fn file_normals(i: usize, f: &Entry) -> FileNormals<'_> {
-    let (vertices, normals) = &f.normals;
-    let points = f.cloud.as_ref().map_or(vertices, |c| &c.points);
-    (i, points.as_slice(), normals.as_slice())
+/// cloud's, kept for picking; a mesh's vertices) and their normals; None
+/// before its first piece.
+fn file_normals(i: usize, f: &Entry) -> Option<FileNormals<'_>> {
+    let (points, normals) = match f.geometry.as_ref()? {
+        Geometry::Cloud { cloud, normals } => (&cloud.points, normals),
+        Geometry::Mesh { vertices, normals } => (vertices, normals),
+    };
+    Some((i, points.as_slice(), normals.as_slice()))
 }
 
 /// N's lines of `files` as the view's camera sees them, `visible` each

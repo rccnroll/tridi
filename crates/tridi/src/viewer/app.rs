@@ -73,11 +73,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     for s in &sources {
         doc.add(s.name(), s.given());
     }
-    // a file's tint is its id's, taken as it came in: the order they
-    // finish in changes nothing
-    let jobs: Vec<_> = (doc.entries().iter().zip(sources))
-        .map(|(e, s)| (e.id, theme.tint(e.id.tint_index()), s))
-        .collect();
+    let jobs: Vec<_> = (doc.entries().iter().zip(sources)).map(|(e, s)| (e.id, s)).collect();
     let generation = Generation::next();
     let mut app = App {
         generation,
@@ -163,7 +159,7 @@ struct App {
 impl App {
     /// A piece read: into the scene, the window opened if it's the first.
     fn part(&mut self, event_loop: &ActiveEventLoop, id: FileId, p: Piece) {
-        let upload = self.model.doc.piece(id, p, self.model.theme);
+        let upload = self.model.doc.piece(id, p);
         if let Err(e) = self.show(event_loop, id, upload) {
             self.err = Some(e);
             return event_loop.exit();
@@ -173,7 +169,7 @@ impl App {
 
     /// A file all in: what it is told on stdout, or why it failed.
     fn done(&mut self, event_loop: &ActiveEventLoop, id: FileId, result: LoadResult<usize>) {
-        match self.model.doc.finish(id, result) {
+        match self.model.doc.finish(id, result, self.model.theme) {
             Some(Finished::Shown(line)) => tell(&mut *self.out, format_args!("{line}")),
             Some(Finished::Failed(name, e)) => {
                 warn!("{name}: {}", chain(&e));

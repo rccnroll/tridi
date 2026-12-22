@@ -107,14 +107,14 @@ impl UserEvent {
     }
 }
 
-/// A file to read: its id, its base tint, its path.
-type Job = (FileId, [f32; 3], PathBuf);
+/// A file to read: its id, its path.
+type Job = (FileId, PathBuf);
 
 /// The files split among the threads that read them, each group with how
 /// many threads it gets, none for an empty one: those over `BIG_FILE`
 /// (`size` says) on `BIG_AT_ONCE`, the others on one per core.
 fn pools(files: Vec<Job>, cores: usize, size: &dyn Fn(&Path) -> u64) -> Vec<(Vec<Job>, usize)> {
-    let (big, small): (Vec<Job>, Vec<Job>) = files.into_iter().partition(|(.., p)| size(p) > BIG_FILE);
+    let (big, small): (Vec<Job>, Vec<Job>) = files.into_iter().partition(|(_, p)| size(p) > BIG_FILE);
     [(big, BIG_AT_ONCE), (small, cores)]
         .into_iter()
         .filter(|(jobs, _)| !jobs.is_empty())
@@ -128,23 +128,16 @@ fn pools(files: Vec<Job>, cores: usize, size: &dyn Fn(&Path) -> u64) -> Vec<(Vec
 /// Hands the clouds to the event loop at once and reads the files on as many
 /// threads as there are cores, the big ones `BIG_AT_ONCE` at a time, each
 /// sent to the event loop as it's ready.
-/// `jobs` are each file's id, its base tint (the caller's, so it doesn't
-/// change with the order they finish in) and where it comes from. Once
-/// `stop` is set (the window closed) each thread ends: before its next
-/// file, or within a STEP file, whose helper is killed.
-pub(crate) fn load_all(
-    jobs: Vec<(FileId, [f32; 3], Source)>,
-    generation: Generation,
-    stop: &Arc<AtomicBool>,
-    proxy: &EventLoopProxy<UserEvent>,
-) {
-    let several = jobs.len() > 1;
+/// `jobs` are each file's id and where it comes from. Once `stop` is set
+/// (the window closed) each thread ends: before its next file, or within a
+/// STEP file, whose helper is killed.
+pub(crate) fn load_all(jobs: Vec<(FileId, Source)>, generation: Generation, stop: &Arc<AtomicBool>, proxy: &EventLoopProxy<UserEvent>) {
     let mut files = vec![];
-    for (id, tint, source) in jobs {
+    for (id, source) in jobs {
         match source {
-            Source::File(p) => files.push((id, tint, p)),
+            Source::File(p) => files.push((id, p)),
             Source::Cloud { cloud, .. } => {
-                let piece = Box::new(Piece::read(Item::Cloud(cloud, vec![]), tint, several));
+                let piece = Box::new(Piece::read(Item::Cloud(cloud, vec![])));
                 // the event loop is gone: nobody to show it to
                 if proxy.send_event(UserEvent::Part { generation, id, piece }).is_err() {
                     return;
@@ -164,29 +157,22 @@ pub(crate) fn load_all(
     // a file that can't be measured is read as a small one: it fails at once
     let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
     for (files, workers) in pools(files, cores, &size) {
-        read_on(&files.into(), workers, generation, several, stop, proxy);
+        read_on(&files.into(), workers, generation, stop, proxy);
     }
 }
 
 /// Reads `files` on `workers` threads, each taking the next file not taken,
 /// and sends what it reads to the event loop.
-fn read_on(
-    files: &Arc<[Job]>,
-    workers: usize,
-    generation: Generation,
-    several: bool,
-    stop: &Arc<AtomicBool>,
-    proxy: &EventLoopProxy<UserEvent>,
-) {
+fn read_on(files: &Arc<[Job]>, workers: usize, generation: Generation, stop: &Arc<AtomicBool>, proxy: &EventLoopProxy<UserEvent>) {
     let next = Arc::new(AtomicUsize::new(0));
     for _ in 0..workers {
         let (files, next, stop, proxy) = (Arc::clone(files), Arc::clone(&next), Arc::clone(stop), proxy.clone());
         thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let Some((id, tint, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                let Some((id, p)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
                     break;
                 };
-                let (id, tint) = (*id, *tint);
+                let id = *id;
                 let result = load(p, crate::MESH, Purpose::View, &|| stop.load(Ordering::Relaxed), &mut |item| {
                     // the window closed, the helper not killed yet: nobody to show it to
                     if stop.load(Ordering::Relaxed) {
@@ -196,7 +182,7 @@ fn read_on(
                     let _ = proxy.send_event(UserEvent::Part {
                         generation,
                         id,
-                        piece: Box::new(Piece::read(item, tint, several)),
+                        piece: Box::new(Piece::read(item)),
                     });
                 });
                 // the window is gone (a STEP load says Cancelled): nobody to tell
@@ -261,7 +247,7 @@ mod tests {
     // others on every core
     #[test]
     fn at_most_two_big_files_at_once() {
-        let job = |i: u32, mb: u64| (FileId(i), [0.0; 3], PathBuf::from(format!("{mb}")));
+        let job = |i: u32, mb: u64| (FileId(i), PathBuf::from(format!("{mb}")));
         let files: Vec<Job> = [5, 500, 2000, 50, 300, 1].iter().zip(0..).map(|(&mb, i)| job(i, mb)).collect();
         let size = |p: &Path| p.to_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) << 20;
         let ids = |jobs: &[Job]| jobs.iter().map(|j| j.0.0).collect::<Vec<_>>();
