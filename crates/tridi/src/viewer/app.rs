@@ -26,10 +26,9 @@ use winit::{
 use super::{
     Shown, ViewError, ViewResult, Viewer,
     action::{Action, Effects, Model, Panels, apply},
-    document::{Document, Finished},
     frame::{self, Mirror, Reads, fit_window},
     input::{self, mouse_button, wheel, wheel_either},
-    load::{Generation, Ready, Source, Upload, UserEvent, load_all},
+    loader::{Generation, Source, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
     window::{self, scale, with_event_loop},
@@ -39,6 +38,7 @@ use crate::{
     camera::{View, ViewAction, copied::parse_view},
     color::scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
     display::Display,
+    document::{Document, Finished, Piece, Upload},
     file_id::FileId,
     load::{LoadResult, is_gltf, up_for},
     pick::{PickAction, Picks},
@@ -162,8 +162,8 @@ struct App {
 
 impl App {
     /// A piece read: into the scene, the window opened if it's the first.
-    fn part(&mut self, event_loop: &ActiveEventLoop, id: FileId, r: Ready) {
-        let upload = self.model.doc.piece(id, r, self.model.theme);
+    fn part(&mut self, event_loop: &ActiveEventLoop, id: FileId, p: Piece) {
+        let upload = self.model.doc.piece(id, p, self.model.theme);
         if let Err(e) = self.show(event_loop, id, upload) {
             self.err = Some(e);
             return event_loop.exit();
@@ -342,7 +342,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         match event {
-            UserEvent::Part { id, ready, .. } => self.part(event_loop, id, *ready),
+            UserEvent::Part { id, piece, .. } => self.part(event_loop, id, *piece),
             UserEvent::Done { id, result, .. } => self.done(event_loop, id, result),
             UserEvent::Scheme(scheme) if self.follow => self.act(event_loop, Action::SetTheme(theme_of(Some(scheme)))),
             // a forced theme stays

@@ -14,7 +14,7 @@ use winit::{
     window::Window,
 };
 
-use super::{ViewError, ViewResult, load::UserEvent};
+use super::{ViewError, ViewResult, loader::UserEvent};
 use crate::{
     Theme,
     math::{Vec3, Viewport},

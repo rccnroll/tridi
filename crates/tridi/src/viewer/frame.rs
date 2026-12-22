@@ -9,10 +9,8 @@ use winit::window::Window;
 
 use super::{
     ViewResult,
-    action::{Model, aim, base_style, caps, file_styles, file_tint, layer_styles, legend_mode, legend_size, on, pickables},
-    document::Entry,
+    action::{Model, aim, base_style, file_styles, file_tint, layer_styles, legend_mode, legend_size, pickables},
     input::Input,
-    load::State,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
     overlay::{Look, draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
     window::{scale, viewport},
@@ -22,6 +20,7 @@ use crate::{
     camera::{Framing, Guides, View, WindowMetrics, project::unproject},
     color::ColorMode,
     display::settings,
+    document::{Entry, State},
     file_id::FileId,
     math::{SquareMatrix, Vec3},
     pick::list::{marks, panel_view},
@@ -241,8 +240,8 @@ fn looks(m: &Model) -> Vec<Option<Look>> {
 fn normals_on(m: &Model) -> Vec<usize> {
     (m.doc.entries().iter().enumerate())
         .filter(|(_, f)| {
-            let wanted = caps(f).is_some_and(|c| settings(&m.display, &f.overrides, c, [0.0; 3]).normals);
-            on(f) && wanted && !f.normals.1.is_empty()
+            let wanted = f.caps().is_some_and(|c| settings(&m.display, &f.overrides, c, [0.0; 3]).normals);
+            f.is_on() && wanted && !f.normals.1.is_empty()
         })
         .map(|(i, _)| i)
         .collect()

@@ -1,12 +1,15 @@
-//! What the viewer shows and how: one [`Display`] for all files, one
-//! [`Overrides`] per file, and the rules that turn them into the
-//! [`Settings`] a layer is drawn with. Pure data, no GL.
+//! What the viewer shows and how: one [`Display`] for all files, and
+//! the rules that turn it and a file's [`Overrides`] into the [`Settings`] a
+//! layer is drawn with. Pure data, no GL.
 
 // ========================================== Imports ========================================== {{{
 
 use tridi_render::Shade;
 
-use crate::color::ColorMode;
+use crate::{
+    color::ColorMode,
+    document::{Caps, Overrides},
+};
 
 // }}}
 
@@ -26,16 +29,6 @@ pub(crate) const STEP_MAX: i32 = 10;
 // }}}
 
 // ============================================ Types ========================================== {{{
-
-/// What a file can show, known once it's read.
-pub(crate) struct Caps {
-    pub mesh: bool,
-    pub rgb: bool,
-    pub normals: bool,
-    pub fields: Vec<String>,
-    /// What `Auto` means for this file: never `Auto` itself.
-    pub auto: ColorMode,
-}
 
 /// The all-files value of every setting.
 #[expect(clippy::struct_excessive_bools, reason = "four independent switches, set by four keys")]
@@ -61,20 +54,6 @@ impl Default for Display {
             normals: false,
         }
     }
-}
-
-/// One file's own values, each falling back to [`Display`].
-#[derive(Default)]
-pub(crate) struct Overrides {
-    /// the point size in steps from all files' (`Display::size_step`), so
-    /// it follows theirs
-    pub size_offset: Option<i32>,
-    pub color: Option<ColorMode>,
-    pub tint: Option<[f32; 3]>,
-    pub wire: Option<bool>,
-    pub other_shading: Option<bool>,
-    pub cull: Option<bool>,
-    pub normals: Option<bool>,
 }
 
 /// The settings a layer is drawn with: color never `Auto`, never a mode the file lacks.

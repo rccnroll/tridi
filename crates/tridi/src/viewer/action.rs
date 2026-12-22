@@ -6,15 +6,12 @@
 
 use tridi_render::Style;
 
-use super::{
-    document::{Document, Entry},
-    load::State,
-};
 use crate::{
     Theme,
     camera::{self, View, ViewAction, ViewRequest, WindowMetrics},
     color::{ColorMode, next},
-    display::{Caps, Display, Overrides, STEP_MAX, STEP_MIN, Settings, modes, point_size, settings, shade, union_modes},
+    display::{Display, STEP_MAX, STEP_MIN, Settings, modes, point_size, settings, shade, union_modes},
+    document::{self, Document, Entry, FileAction, Overrides, State},
     file_id::FileId,
     pick::{self, Aim, PickAction, PickEffects, Pickable, Picks},
 };
@@ -44,10 +41,8 @@ pub(crate) enum Action {
     Cycle(Option<FileId>),
     /// W S B N
     Flip { switch: Switch, target: Option<FileId> },
-    /// a click on a legend row: that file off or on
-    Toggle(FileId),
-    /// A: every file off, or all back on
-    ToggleAll,
+    /// what the legend's rows and A do to the files
+    File(FileAction),
     /// a right click on a legend row: that file back to the all-files settings
     ResetFile(FileId),
     /// a click on a legend swatch: its color picker
@@ -152,12 +147,7 @@ pub(crate) fn apply(m: &mut Model, a: Action) -> Effects {
         Action::Resize { target, by } => resize(&mut m.display, &mut m.doc, target, by),
         Action::Cycle(target) => cycle(&mut m.display, &mut m.doc, target),
         Action::Flip { switch, target } => flip_switch(&mut m.display, &mut m.doc, switch, target),
-        Action::Toggle(id) => toggle(&mut m.doc, id, &mut fx.lines),
-        Action::ToggleAll => {
-            for id in flip_all(m.doc.entries()) {
-                toggle(&mut m.doc, id, &mut fx.lines);
-            }
-        }
+        Action::File(a) => fx.lines = document::act(&mut m.doc, a),
         Action::ResetFile(id) => reset(&mut m.doc, id),
         Action::OpenPicker(id) => m.panels.picker = Some(id),
         Action::ClosePicker => m.panels.picker = None,
@@ -188,28 +178,18 @@ fn in_scene(doc: &Document) -> bool {
     doc.entries().iter().any(|f| f.in_scene)
 }
 
-/// Turns the file `id` off or on, if it's shown; `lines` says so.
-fn toggle(doc: &mut Document, id: FileId, lines: &mut Vec<String>) {
-    if let Some(f) = doc.get_mut(id)
-        && matches!(f.state, State::Shown { .. })
-    {
-        f.visible = !f.visible;
-        lines.push(format!("{}: {}", f.name, if f.visible { "on" } else { "off" }));
-    }
-}
-
 /// Every file as picking sees it, in legend order, drawn as `all` and its
 /// own settings say. The points are lent.
 pub(crate) fn pickables<'a>(doc: &'a Document, all: &Display) -> Vec<Pickable<'a>> {
     // in logical pixels, as the cursor is; the tint changes no size
-    let size = |f: &Entry| caps(f).map_or(0.0, |c| settings(all, &f.overrides, c, [0.0; 3]).size);
+    let size = |f: &Entry| f.caps().map_or(0.0, |c| settings(all, &f.overrides, c, [0.0; 3]).size);
     (doc.entries().iter())
         .map(|f| Pickable {
             id: f.id,
             name: &f.name,
             given: &f.given,
             in_scene: f.in_scene,
-            on: on(f),
+            on: f.is_on(),
             cloud: f.cloud.as_ref().map(|c| (c, size(f))),
             mesh: match &f.state {
                 State::Shown { caps, bb, .. } if caps.mesh => Some((bb.min(), bb.max())),
@@ -246,11 +226,6 @@ fn set_theme(m: &mut Model, theme: &'static Theme) {
     }
 }
 
-/// Whether a file is shown and turned on: what picks and N look at.
-pub(crate) fn on(f: &Entry) -> bool {
-    matches!(f.state, State::Shown { .. }) && f.visible
-}
-
 // }}}
 
 // ========================================== Display ========================================== {{{
@@ -273,20 +248,12 @@ pub(crate) fn file_tint(f: &Entry) -> Option<[f32; 3]> {
     Some(f.overrides.tint.unwrap_or(*tint))
 }
 
-/// What a file can show, None while it isn't (loading, failed).
-pub(crate) fn caps(f: &Entry) -> Option<&Caps> {
-    match &f.state {
-        State::Shown { caps, .. } => Some(caps),
-        State::Loading | State::Failed => None,
-    }
-}
-
 /// Each file's style, in legend order (None while it isn't shown): its
 /// settings over `all`, its tint `theme.tint(id.tint_index())`, sizes times `dpr`.
 pub(crate) fn file_styles(all: &Display, files: &[Entry], theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
     (files.iter())
         .map(|f| {
-            let c = caps(f)?;
+            let c = f.caps()?;
             let s = settings(all, &f.overrides, c, theme.tint(f.id.tint_index()));
             Some(Style {
                 size: s.size * dpr,
@@ -324,18 +291,6 @@ pub(crate) fn layer_styles<'a>(base: Style, files: impl Iterator<Item = (&'a Ent
         .collect()
 }
 
-/// A: the shown files to turn off or on, in legend order: all off while
-/// any file drawn is on, else all on. A file is drawn once it's in the scene,
-/// so one that failed after some solids counts, and one loading or failed
-/// with nothing in doesn't.
-pub(crate) fn flip_all(files: &[Entry]) -> Vec<FileId> {
-    let on = !files.iter().any(|f| f.in_scene && f.visible);
-    (files.iter())
-        .filter(|f| matches!(f.state, State::Shown { .. }) && f.visible != on)
-        .map(|f| f.id)
-        .collect()
-}
-
 /// W, S, B, N: the `switch` flipped on the `target` file, else on all files.
 pub(crate) fn flip_switch(all: &mut Display, doc: &mut Document, switch: Switch, target: Option<FileId>) {
     let own = target.and_then(|id| doc.get_mut(id)).map(|e| &mut e.overrides);
@@ -368,12 +323,12 @@ pub(crate) fn cycle(all: &mut Display, doc: &mut Document, target: Option<FileId
     // the colors every shown file gets: what a step must change
     let colors = |all: &Display, doc: &Document| -> Vec<ColorMode> {
         (doc.entries().iter())
-            .filter_map(|f| Some(settings(all, &f.overrides, caps(f)?, [0.0; 3]).color))
+            .filter_map(|f| Some(settings(all, &f.overrides, f.caps()?, [0.0; 3]).color))
             .collect()
     };
     let before = colors(all, doc);
     let Some(id) = target else {
-        let among = union_modes(doc.entries().iter().filter_map(caps));
+        let among = union_modes(doc.entries().iter().filter_map(Entry::caps));
         for _ in 0..among.len() {
             all.color = next(&all.color, &among);
             if all.color == ColorMode::Auto || colors(all, doc) != before {
@@ -383,7 +338,7 @@ pub(crate) fn cycle(all: &mut Display, doc: &mut Document, target: Option<FileId
         return;
     };
     let Some(f) = doc.get(id) else { return };
-    let Some(c) = caps(f) else { return };
+    let Some(c) = f.caps() else { return };
     let among = modes(c);
     let wanted = f.overrides.color.as_ref().unwrap_or(&all.color);
     let mut m = if among.contains(wanted) { wanted.clone() } else { ColorMode::Auto };
@@ -452,7 +407,13 @@ mod tests {
         views::{Preset, view_dir},
     };
     use crate::math::{AxisAlignedBoundingBox, InnerSpace, Vec3, Viewport, vec3};
-    use crate::{DARK, LIGHT, display::POINT_STEP, test_support::cloud, viewer::input::Input};
+    use crate::{
+        DARK, LIGHT,
+        display::POINT_STEP,
+        document::{Caps, flip_all},
+        test_support::cloud,
+        viewer::input::Input,
+    };
     use egui::PointerButton;
     use std::iter;
     use tridi_render::Shade;
@@ -807,22 +768,6 @@ mod tests {
         assert_eq!(flip_all(doc.entries()), []);
     }
 
-    // a file loading or failed with nothing in isn't in the scene: it isn't on
-    // for A, which turns the hidden ones back on
-    #[test]
-    fn files_without_a_layer_are_not_on() {
-        let (mut doc, ids) = shown(vec![tinted(&[])]);
-        doc.get_mut(ids[0]).unwrap().visible = false;
-        let loading = doc.add("loading".to_owned(), "loading".to_owned());
-        let failed = doc.add("failed".to_owned(), "failed".to_owned());
-        doc.get_mut(failed).unwrap().state = State::Failed;
-        assert!(doc.get(loading).is_some_and(|f| f.visible && !f.in_scene));
-        assert_eq!(flip_all(doc.entries()), [ids[0]]);
-        // all on: A turns the shown one off
-        doc.get_mut(ids[0]).unwrap().visible = true;
-        assert_eq!(flip_all(doc.entries()), [ids[0]]);
-    }
-
     /// An 800×600 logical window at scale 2.
     const WINDOW: WindowMetrics = WindowMetrics {
         viewport: Viewport {
@@ -865,9 +810,9 @@ mod tests {
     #[test]
     fn toggle_says_off_then_on() {
         let (mut m, ids) = model(&["a.pcd", "b.pcd"], vec![None, None]);
-        assert_eq!(apply(&mut m, Action::Toggle(ids[1])).lines, ["b.pcd: off"]);
+        assert_eq!(apply(&mut m, Action::File(FileAction::Toggle(ids[1]))).lines, ["b.pcd: off"]);
         assert!(!m.doc.entries()[1].visible && m.doc.entries()[0].visible);
-        assert_eq!(apply(&mut m, Action::Toggle(ids[1])).lines, ["b.pcd: on"]);
+        assert_eq!(apply(&mut m, Action::File(FileAction::Toggle(ids[1]))).lines, ["b.pcd: on"]);
         assert!(m.doc.entries()[1].visible);
     }
 
@@ -875,8 +820,8 @@ mod tests {
     fn toggle_all_turns_everything_off_then_on() {
         let (mut m, ids) = model(&["a.pcd", "b.pcd"], vec![None, None]);
         m.doc.get_mut(ids[1]).unwrap().visible = false;
-        assert_eq!(apply(&mut m, Action::ToggleAll).lines, ["a.pcd: off"]);
-        assert_eq!(apply(&mut m, Action::ToggleAll).lines, ["a.pcd: on", "b.pcd: on"]);
+        assert_eq!(apply(&mut m, Action::File(FileAction::ToggleAll)).lines, ["a.pcd: off"]);
+        assert_eq!(apply(&mut m, Action::File(FileAction::ToggleAll)).lines, ["a.pcd: on", "b.pcd: on"]);
         assert!(m.doc.entries().iter().all(|f| f.visible));
     }
 
@@ -1104,6 +1049,34 @@ mod tests {
         };
         let s = file_styles(&all, doc.entries(), &LIGHT, 2.0)[0].unwrap();
         assert_eq!((s.shade, s.size), (Shade::Field(1), 2.0 * point_size(1)));
+    }
+
+    // a hidden file still counts in the bounds: R and the views frame as
+    // with it shown
+    #[test]
+    fn hidden_files_still_frame() {
+        let mut doc = Document::new();
+        let ids = [0.0_f32, 2.0].map(|at| {
+            let id = doc.add(format!("{at}"), format!("{at}"));
+            let corners = [vec3(at, at, at), vec3(at + 1.0, at + 1.0, at + 1.0)];
+            doc.get_mut(id).unwrap().bounds = AxisAlignedBoundingBox::new_with_positions(&corners);
+            id
+        });
+        let framed = |doc: &Document| {
+            let mut v = View::new(Vec3::unit_z());
+            v.set_window(WindowMetrics {
+                viewport: Viewport::new_at_origo(800, 600),
+                dpr: 1.0,
+                logical: (800.0, 600.0),
+            });
+            v.scene_grew(&doc.bounds());
+            (v.cam().position(), v.cam().target(), v.cam().z_near(), v.cam().z_far())
+        };
+        let shown = framed(&doc);
+        doc.get_mut(ids[1]).unwrap().visible = false;
+        let bb = doc.bounds();
+        assert_eq!((bb.min(), bb.max()), (vec3(0.0, 0.0, 0.0), vec3(3.0, 3.0, 3.0)));
+        assert_eq!(framed(&doc), shown);
     }
 }
 

@@ -1,5 +1,5 @@
-//! The files read on loader threads and sent to the event loop as they come,
-//! made ready for the scene.
+//! The files read on loader threads and sent to the event loop as they
+//! come, each piece made ready for the scene.
 
 // ========================================== Imports ========================================== {{{
 
@@ -13,21 +13,13 @@ use std::{
     },
     thread,
 };
-use tridi_render::mesh_bounds;
 use winit::event_loop::EventLoopProxy;
 
 use crate::{
     Cloud,
-    color::{ColorMode, auto_mode, own_colors},
-    display::Caps,
+    document::Piece,
     file_id::FileId,
-    load::{
-        Item, LoadResult, Purpose, load,
-        merge::merged,
-        mesh::{bbox, triangles, vertex_normals},
-        split_normals,
-    },
-    math::{AxisAlignedBoundingBox, CpuModel, Geometry, Vec3},
+    load::{Item, LoadResult, Purpose, load},
 };
 
 // }}}
@@ -71,56 +63,6 @@ impl Source {
     }
 }
 
-pub(crate) enum State {
-    Loading,
-    Failed,
-    /// what it can show, its base tint, how many
-    /// points or triangles so far and their bbox; `loading` until the last
-    /// of a STEP file's solids is in, then how many were given up on
-    Shown {
-        caps: Caps,
-        tint: [f32; 3],
-        count: usize,
-        unit: &'static str,
-        bb: AxisAlignedBoundingBox,
-        loading: bool,
-        skipped: usize,
-    },
-}
-
-/// What only the GPU takes of a piece. A cloud's points and normals aren't
-/// here: the document keeps them (picking, N's lines) and the upload
-/// borrows them from it.
-pub(crate) enum Upload {
-    Mesh(CpuModel),
-    Cloud {
-        colors: Option<Vec<[u8; 3]>>,
-        fields: Vec<Vec<f32>>,
-    },
-}
-
-/// A file read on a loader thread, or one of a STEP file's solids, made
-/// ready for the scene.
-pub(crate) struct Ready {
-    pub(crate) upload: Upload,
-    /// what its file can show, the same for each of a STEP file's solids
-    pub(crate) caps: Caps,
-    pub(crate) count: usize,
-    pub(crate) unit: &'static str,
-    /// the tight box of its points or placed vertices: the extent stdout
-    /// says, what a surface pick's file is found by
-    pub(crate) bb: AxisAlignedBoundingBox,
-    /// its box as the scene places it: what the view frames
-    pub(crate) bounds: AxisAlignedBoundingBox,
-    /// a cloud's points, kept for picking, with their records in the file
-    /// (no colors: the GPU has them)
-    pub(crate) cloud: Option<Cloud>,
-    /// N's lines: a mesh's vertices, placed, and their normals; a cloud's
-    /// normals, one per point of `cloud` (none if it has none)
-    pub(crate) vertices: Vec<[f32; 3]>,
-    pub(crate) normals: Vec<[f32; 3]>,
-}
-
 /// Which `show()` a loader thread works for: the event loop outlives a
 /// window, and a slow STEP file may still send pieces after it closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +83,7 @@ pub(crate) enum UserEvent {
     Part {
         generation: Generation,
         id: FileId,
-        ready: Box<Ready>,
+        piece: Box<Piece>,
     },
     /// the file `id` is all in: how many solids were given up on, or why
     /// nothing came
@@ -202,9 +144,9 @@ pub(crate) fn load_all(
         match source {
             Source::File(p) => files.push((id, tint, p)),
             Source::Cloud { cloud, .. } => {
-                let ready = Box::new(ready(Item::Cloud(cloud, vec![]), tint, several));
+                let piece = Box::new(Piece::read(Item::Cloud(cloud, vec![]), tint, several));
                 // the event loop is gone: nobody to show it to
-                if proxy.send_event(UserEvent::Part { generation, id, ready }).is_err() {
+                if proxy.send_event(UserEvent::Part { generation, id, piece }).is_err() {
                     return;
                 }
                 let done = UserEvent::Done {
@@ -254,7 +196,7 @@ fn read_on(
                     let _ = proxy.send_event(UserEvent::Part {
                         generation,
                         id,
-                        ready: Box::new(ready(item, tint, several)),
+                        piece: Box::new(Piece::read(item, tint, several)),
                     });
                 });
                 // the window is gone (a STEP load says Cancelled): nobody to tell
@@ -268,73 +210,6 @@ fn read_on(
                 }
             }
         });
-    }
-}
-
-/// Makes what was read ready for the scene, with what its file can show;
-/// `tint` is its file's base tint, `several` whether other files are open.
-fn ready(item: Item, tint: [f32; 3], several: bool) -> Ready {
-    match item {
-        Item::Cloud(mut c, fields) => {
-            let own = own_colors(&c, several.then_some(tint)).is_some();
-            let (normals, fields) = split_normals(fields);
-            // a cloud's box in the scene is its tight box
-            let bb = bbox(c.points.iter().copied().map(Vec3::from));
-            Ready {
-                bb,
-                bounds: bb,
-                caps: Caps {
-                    mesh: false,
-                    rgb: c.colors.is_some(),
-                    normals: normals.is_some(),
-                    fields: fields.iter().map(|f| f.name.clone()).collect(),
-                    auto: auto_mode(own, several),
-                },
-                count: c.points.len(),
-                unit: "points",
-                upload: Upload::Cloud {
-                    colors: c.colors.take(),
-                    fields: fields.into_iter().map(|f| f.values).collect(),
-                },
-                cloud: Some(c),
-                vertices: vec![],
-                normals: normals.unwrap_or_default(),
-            }
-        }
-        Item::Mesh(m) => {
-            // as few parts as draw it: one draw call each, every frame
-            let m = merged(m);
-            let (vertices, normals) = vertex_normals(&m);
-            Ready {
-                vertices,
-                normals,
-                bb: bbox(m.geometries.iter().flat_map(|g| {
-                    match &g.geometry {
-                        Geometry::Triangles(t) => t
-                            .positions
-                            .to_f32()
-                            .into_iter()
-                            .map(|v| (g.transformation * v.extend(1.0)).truncate())
-                            .collect(),
-                        Geometry::Points(_) => vec![],
-                    }
-                })),
-                // its parts boxed apart, as the scene places them
-                bounds: mesh_bounds(&m),
-                // its own colors or material; its vertex normals shade it
-                caps: Caps {
-                    mesh: true,
-                    rgb: true,
-                    normals: true,
-                    fields: vec![],
-                    auto: ColorMode::Rgb,
-                },
-                cloud: None,
-                count: triangles(&m),
-                unit: "triangles",
-                upload: Upload::Mesh(m),
-            }
-        }
     }
 }
 
@@ -357,8 +232,6 @@ pub(crate) fn label(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LIGHT, MESH};
-    use std::ptr;
 
     // a window's late pieces never reach the next one
     #[test]
@@ -384,66 +257,6 @@ mod tests {
         );
     }
 
-    /// Two points with these colors and these fields, all 0 and 1.
-    fn cloud(colors: Option<Vec<[u8; 3]>>, fields: &[&str]) -> Item {
-        let n = fields.len();
-        let pcd = format!(
-            "VERSION 0.7\nFIELDS x y z {}\nSIZE 4 4 4{}\nTYPE F F F{}\nCOUNT 1 1 1{}\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA ascii\n0 0 0{}\n1 1 1{}\n",
-            fields.join(" "),
-            " 4".repeat(n),
-            " F".repeat(n),
-            " 1".repeat(n),
-            " 0".repeat(n),
-            " 1".repeat(n),
-        );
-        let (_, fields) = tridi_formats::parse_cloud_with_fields(pcd.as_bytes(), "pcd", tridi_formats::ReadOptions::ALL).unwrap();
-        let points = vec![[0.0; 3], [1.0; 3]];
-        let mut cloud = Cloud::default();
-        (cloud.points, cloud.colors) = (points, colors);
-        Item::Cloud(cloud, fields)
-    }
-
-    // an OBJ whose every triangle has a material of its own (a CAD export
-    // colored face by face) is drawn as one part, not one draw call a
-    // material: the reviewer's 100k-material OBJ took seconds a frame
-    #[test]
-    fn a_model_of_many_materials_is_one_part() {
-        use crate::test_support::tmp;
-        use std::fmt::Write as _;
-        let (mut obj, mut mtl) = ("mtllib many.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\n".to_owned(), String::new());
-        for k in 0..1000_u16 {
-            writeln!(
-                mtl,
-                "newmtl m{k}\nNs 10\nKa 0 0 0\nKd {} 0.5 0.25\nKs 0 0 0\nd 1\nillum 2",
-                f32::from(k) / 1000.0
-            )
-            .unwrap();
-            writeln!(obj, "usemtl m{k}\nf 1 2 3").unwrap();
-        }
-        tmp("many.mtl", mtl.as_bytes());
-        let path = tmp("many.obj", obj.as_bytes());
-        let mut parts = vec![];
-        load(&path, MESH, Purpose::View, &|| false, &mut |item| {
-            if let Upload::Mesh(m) = ready(item, LIGHT.tint(0), false).upload {
-                parts.push(m.geometries.len());
-            }
-        })
-        .unwrap();
-        assert_eq!(parts, [1]);
-    }
-
-    // the points picking uses are the reader's, not a copy of them
-    #[test]
-    fn a_cloud_is_kept_not_copied() {
-        let item = cloud(None, &["nx", "ny", "nz"]);
-        let at = match &item {
-            Item::Cloud(c, _) => c.points.as_ptr(),
-            Item::Mesh(_) => ptr::null(),
-        };
-        let r = ready(item, LIGHT.tint(0), false);
-        assert_eq!(r.cloud.unwrap().points.as_ptr(), at);
-    }
-
     // big files read two at a time, so their peaks don't add up; the
     // others on every core
     #[test]
@@ -460,28 +273,6 @@ mod tests {
             .map(|(jobs, n)| (ids(&jobs), n))
             .collect();
         assert_eq!(got, [(vec![0], 1)]);
-    }
-
-    // what a file can show, and today's rule as its auto
-    #[test]
-    fn caps_of_a_cloud() {
-        let tint = LIGHT.tint(3);
-        let r = ready(cloud(None, &["nx", "intensity", "ny", "nz", "curvature"]), tint, false);
-        let c = &r.caps;
-        assert!(!c.mesh && !c.rgb && c.normals);
-        // N's: a normal per point, kept beside the points picking uses
-        assert_eq!((r.normals.len(), r.vertices.len()), (2, 0));
-        assert_eq!(c.fields, ["intensity", "curvature"]);
-        assert_eq!(c.auto, ColorMode::Height);
-        // several files: a tint, unless its own colors say something
-        assert_eq!(ready(cloud(None, &[]), tint, true).caps.auto, ColorMode::Tint);
-        let grey = Some(vec![[128; 3]; 2]);
-        let r = ready(cloud(grey.clone(), &[]), tint, true);
-        assert!(r.caps.rgb);
-        assert_eq!(r.caps.auto, ColorMode::Tint);
-        assert_eq!(ready(cloud(grey, &[]), tint, false).caps.auto, ColorMode::Rgb);
-        let two = Some(vec![[128; 3], [26; 3]]);
-        assert_eq!(ready(cloud(two, &[]), tint, true).caps.auto, ColorMode::Rgb);
     }
 }
 

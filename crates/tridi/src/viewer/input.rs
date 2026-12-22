@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     camera::{ViewAction, navigate::Gesture, views::Preset},
+    document::FileAction,
     file_id::FileId,
     pick::PickAction,
 };
@@ -123,7 +124,7 @@ impl Input {
             "x" => Action::View(ViewAction::Axes),
             "g" => Action::View(ViewAction::Grid),
             "i" => Action::Legend,
-            "a" => Action::ToggleAll,
+            "a" => Action::File(FileAction::ToggleAll),
             _ => return None,
         })
     }
@@ -147,7 +148,7 @@ impl Input {
             self.button = None;
             return match (b, c) {
                 (Some(PointerButton::Primary), Click::Swatch(id)) => Some(Action::OpenPicker(id)),
-                (Some(PointerButton::Primary), Click::Row(id)) => Some(Action::Toggle(id)),
+                (Some(PointerButton::Primary), Click::Row(id)) => Some(Action::File(FileAction::Toggle(id))),
                 (Some(PointerButton::Secondary), Click::Swatch(id) | Click::Row(id)) => Some(Action::ResetFile(id)),
                 _ => None,
             };
@@ -576,7 +577,7 @@ mod tests {
             (ch("x"), none, Some(Action::View(ViewAction::Axes))),
             (ch("g"), none, Some(Action::View(ViewAction::Grid))),
             (ch("i"), none, Some(Action::Legend)),
-            (ch("a"), none, Some(Action::ToggleAll)),
+            (ch("a"), none, Some(Action::File(FileAction::ToggleAll))),
             (ch("z"), none, None),
             (named(NamedKey::Tab), none, None),
         ];
@@ -661,7 +662,7 @@ mod tests {
         let dpr = 2.0;
         // legend: the row toggles, the swatch picks a color, right resets
         i.cursor = Some((50.0, 5.0));
-        assert_eq!(i.button(left, true, dpr), Some(Action::Toggle(a)));
+        assert_eq!(i.button(left, true, dpr), Some(Action::File(FileAction::Toggle(a))));
         assert_eq!(i.button(left, false, dpr), None);
         i.cursor = Some((5.0, 15.0));
         assert_eq!(i.button(left, true, dpr), Some(Action::OpenPicker(b)));

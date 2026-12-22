@@ -8,8 +8,16 @@ use egui::{
     color_picker::{Alpha, color_picker_color32},
 };
 
-use super::{KEYS, document::Entry, load::State, normals::Line};
-use crate::{camera::views::FOV, color::ColorMode, count, display::point_size, file_id::FileId, pick::list::PanelView};
+use super::{KEYS, normals::Line};
+use crate::{
+    camera::views::FOV,
+    color::ColorMode,
+    count,
+    display::point_size,
+    document::{Entry, State},
+    file_id::FileId,
+    pick::list::PanelView,
+};
 
 // }}}
 

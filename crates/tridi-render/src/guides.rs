@@ -110,7 +110,7 @@ pub(super) struct Guides {
     with_grid: bool,
     grid: RefCell<Option<GridLines>>,
     line: Option<Program>,
-    /// the files' box, as the viewer's document or a thumbnail's inputs
+    /// the files' box, as tridi's document or a thumbnail's inputs
     /// give it: where the triad sits and the grid's plane
     bounds: AxisAlignedBoundingBox,
     /// +Z for scans and CAD, +Y when every file is glTF (its convention)

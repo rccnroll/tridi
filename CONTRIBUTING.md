@@ -53,12 +53,11 @@ way, down this list, and nothing depends on `tridi-cli`:
   eyre, tracing-subscriber and image live here only. The `.deb` metadata is
   in its `Cargo.toml`.
 - `crates/tridi/` — the viewer as a library: `show` and `Viewer`. The
-  window in `src/viewer/`: `mod.rs` the API; `document.rs` the files by
-  id and what a piece read or a file all in does to them; `input.rs` keys
-  and mouse into `Action`s; `action.rs` `apply`, the one place the model
-  changes, and the display rules; `frame.rs` a frame and what it reads
-  back; `services.rs` the clipboard and screenshots; `app.rs` the event
-  loop; `load.rs` the loader threads; `window.rs` opens the window;
+  window in `src/viewer/`: `mod.rs` the API; `input.rs` keys and mouse
+  into `Action`s; `action.rs` `apply`, the one place the model changes,
+  and the display rules; `frame.rs` a frame and what it reads back;
+  `services.rs` the clipboard and screenshots; `app.rs` the event loop;
+  `loader.rs` the loader threads; `window.rs` opens the window;
   `gestures.rs` the click and double click, which drag pans and the
   wheel's units; `overlay.rs` the legend and keys; `normals.rs` the
   normals lines. The view, no GL, in `src/camera/`: `mod.rs` its state
@@ -76,8 +75,11 @@ way, down this list, and nothing depends on `tridi-cli`:
   three-d-asset; `streamed.rs` one too big to read whole, `buffers.rs`
   its bytes; `mesh.rs` the meshes made ready and their geometry;
   `merge.rs` a model's parts into few; `texture.rs` a texture reduced;
-  `folder.rs` the files a model names. A file's id is in `file_id.rs`;
-  the math and asset types in `math.rs`; what a file's colors mean, in
+  `folder.rs` the files a model names. The files open, in `document.rs`:
+  each by its id, what it can show and its own settings, a piece made
+  ready for the scene, what one read or a file all in does to them, and
+  `act`, which turns them off and on. A file's id is in `file_id.rs`; the
+  math and asset types in `math.rs`; what a file's colors mean, in
   `src/color/`: `mod.rs` the modes and the auto rule, `theme.rs` the two
   themes, `scheme.rs` the desktop's light or dark. Behind the `thumbnail`
   feature, for `tridi-cli` only and outside the semver promise:

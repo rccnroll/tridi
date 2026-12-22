@@ -23,6 +23,7 @@ mod camera;
 mod color;
 mod count;
 mod display;
+mod document;
 mod file_id;
 mod load;
 mod math;
