@@ -14,12 +14,13 @@ use winit::{
 };
 
 use super::{
-    action::{Action, Panels, Switch},
+    action::{Action, Panels},
     gestures::{WHEEL_NOTCH, WHEEL_PIXEL, is_click, is_double, pans},
     overlay::{Click, click, row},
 };
 use crate::{
     camera::{ViewAction, navigate::Gesture, views::Preset},
+    display::act::{DisplayAction, Switch},
     document::FileAction,
     file_id::FileId,
     pick::PickAction,
@@ -82,7 +83,7 @@ impl Input {
         };
         // a display key acts on the file under the mouse
         let target = self.target(p);
-        let flip = |switch| Action::Flip { switch, target };
+        let flip = |switch| Action::Display(DisplayAction::Flip { switch, target });
         Some(match name {
             "r" => Action::View(ViewAction::Reset),
             "9" => Action::View(ViewAction::SetView(Preset::Iso)),
@@ -96,8 +97,8 @@ impl Input {
             "l" => step(1.0, 0.0),
             "[" => Action::View(ViewAction::Fov(-1)),
             "]" => Action::View(ViewAction::Fov(1)),
-            "+" | "=" => Action::Resize { target, by: 1 },
-            "-" => Action::Resize { target, by: -1 },
+            "+" | "=" => Action::Display(DisplayAction::Resize { target, by: 1 }),
+            "-" => Action::Display(DisplayAction::Resize { target, by: -1 }),
             "escape" => Action::Escape,
             "q" => Action::Quit,
             "?" | "f1" => Action::Help,
@@ -115,7 +116,7 @@ impl Input {
                 }
             }
             "v" if ctrl => Action::View(ViewAction::Paste),
-            "c" => Action::Cycle(target),
+            "c" => Action::Display(DisplayAction::Cycle(target)),
             // meshes' wireframe, flat or smooth, back faces, the normals
             "w" => flip(Switch::Wire),
             "s" => flip(Switch::Shading),
@@ -149,7 +150,7 @@ impl Input {
             return match (b, c) {
                 (Some(PointerButton::Primary), Click::Swatch(id)) => Some(Action::OpenPicker(id)),
                 (Some(PointerButton::Primary), Click::Row(id)) => Some(Action::File(FileAction::Toggle(id))),
-                (Some(PointerButton::Secondary), Click::Swatch(id) | Click::Row(id)) => Some(Action::ResetFile(id)),
+                (Some(PointerButton::Secondary), Click::Swatch(id) | Click::Row(id)) => Some(Action::Display(DisplayAction::Reset(id))),
                 _ => None,
             };
         }
@@ -205,7 +206,7 @@ impl Input {
             let target = self.target(p);
             // a turn short of a notch is a step of 0: as before, still a resize
             let by = size_notches(&mut self.size_wheel, target, y);
-            return Some(Action::Resize { target, by });
+            return Some(Action::Display(DisplayAction::Resize { target, by }));
         }
         if self.mods.shift {
             // short of a notch, nothing: a pasted fov off the 5° grid stays
@@ -525,9 +526,9 @@ mod tests {
             (ch("k"), none, Some(Action::View(ViewAction::Orbit { dx: 0.0, dy: -1.0 }))),
             (ch("["), none, Some(Action::View(ViewAction::Fov(-1)))),
             (ch("]"), none, Some(Action::View(ViewAction::Fov(1)))),
-            (ch("+"), none, Some(Action::Resize { target: None, by: 1 })),
-            (ch("="), none, Some(Action::Resize { target: None, by: 1 })),
-            (ch("-"), none, Some(Action::Resize { target: None, by: -1 })),
+            (ch("+"), none, Some(Action::Display(DisplayAction::Resize { target: None, by: 1 }))),
+            (ch("="), none, Some(Action::Display(DisplayAction::Resize { target: None, by: 1 }))),
+            (ch("-"), none, Some(Action::Display(DisplayAction::Resize { target: None, by: -1 }))),
             (named(NamedKey::Escape), none, Some(Action::Escape)),
             (ch("q"), none, Some(Action::Quit)),
             (ch("?"), none, Some(Action::Help)),
@@ -541,38 +542,38 @@ mod tests {
             (ch("c"), ctrl, Some(Action::View(ViewAction::CopyView))),
             (ch("v"), ctrl, Some(Action::View(ViewAction::Paste))),
             (ch("v"), none, None),
-            (ch("c"), none, Some(Action::Cycle(None))),
+            (ch("c"), none, Some(Action::Display(DisplayAction::Cycle(None)))),
             (
                 ch("w"),
                 none,
-                Some(Action::Flip {
+                Some(Action::Display(DisplayAction::Flip {
                     switch: Switch::Wire,
                     target: None,
-                }),
+                })),
             ),
             (
                 ch("s"),
                 none,
-                Some(Action::Flip {
+                Some(Action::Display(DisplayAction::Flip {
                     switch: Switch::Shading,
                     target: None,
-                }),
+                })),
             ),
             (
                 ch("b"),
                 none,
-                Some(Action::Flip {
+                Some(Action::Display(DisplayAction::Flip {
                     switch: Switch::Cull,
                     target: None,
-                }),
+                })),
             ),
             (
                 ch("n"),
                 none,
-                Some(Action::Flip {
+                Some(Action::Display(DisplayAction::Flip {
                     switch: Switch::Normals,
                     target: None,
-                }),
+                })),
             ),
             (ch("x"), none, Some(Action::View(ViewAction::Axes))),
             (ch("g"), none, Some(Action::View(ViewAction::Grid))),
@@ -597,19 +598,25 @@ mod tests {
     fn a_key_on_a_legend_row_targets_its_file() {
         let (mut i, _, b) = laid_out();
         i.cursor = Some((50.0, 15.0));
-        assert_eq!(i.key(&ch("c"), &legend()), Some(Action::Cycle(Some(b))));
-        assert_eq!(i.key(&ch("+"), &legend()), Some(Action::Resize { target: Some(b), by: 1 }));
+        assert_eq!(i.key(&ch("c"), &legend()), Some(Action::Display(DisplayAction::Cycle(Some(b)))));
+        assert_eq!(
+            i.key(&ch("+"), &legend()),
+            Some(Action::Display(DisplayAction::Resize { target: Some(b), by: 1 }))
+        );
         assert_eq!(
             i.key(&ch("w"), &legend()),
-            Some(Action::Flip {
+            Some(Action::Display(DisplayAction::Flip {
                 switch: Switch::Wire,
                 target: Some(b)
-            })
+            }))
         );
         // the legend hidden: all files
         let hidden = Panels::default();
-        assert_eq!(i.key(&ch("c"), &hidden), Some(Action::Cycle(None)));
-        assert_eq!(i.key(&ch("+"), &hidden), Some(Action::Resize { target: None, by: 1 }));
+        assert_eq!(i.key(&ch("c"), &hidden), Some(Action::Display(DisplayAction::Cycle(None))));
+        assert_eq!(
+            i.key(&ch("+"), &hidden),
+            Some(Action::Display(DisplayAction::Resize { target: None, by: 1 }))
+        );
     }
 
     #[test]
@@ -666,9 +673,9 @@ mod tests {
         assert_eq!(i.button(left, false, dpr), None);
         i.cursor = Some((5.0, 15.0));
         assert_eq!(i.button(left, true, dpr), Some(Action::OpenPicker(b)));
-        assert_eq!(i.button(right, true, dpr), Some(Action::ResetFile(b)));
+        assert_eq!(i.button(right, true, dpr), Some(Action::Display(DisplayAction::Reset(b))));
         i.cursor = Some((50.0, 15.0));
-        assert_eq!(i.button(right, true, dpr), Some(Action::ResetFile(b)));
+        assert_eq!(i.button(right, true, dpr), Some(Action::Display(DisplayAction::Reset(b))));
         // picks panel: left copies the row's pick, right takes it off
         i.cursor = Some((50.0, 115.0));
         assert_eq!(i.button(left, true, dpr), Some(Action::Pick(PickAction::Copy(Some(1)))));
@@ -713,11 +720,14 @@ mod tests {
         i.mods.alt = true;
         assert_eq!(
             i.wheel(2.0 * notch, 2.0 * notch, &legend()),
-            Some(Action::Resize { target: None, by: 2 })
+            Some(Action::Display(DisplayAction::Resize { target: None, by: 2 }))
         );
         i.mods.alt = false;
         i.cursor = Some((50.0, 5.0));
-        assert_eq!(i.wheel(-notch, -notch, &legend()), Some(Action::Resize { target: Some(a), by: -1 }));
+        assert_eq!(
+            i.wheel(-notch, -notch, &legend()),
+            Some(Action::Display(DisplayAction::Resize { target: Some(a), by: -1 }))
+        );
         // the legend hidden: its rows are no target, the wheel zooms
         assert_eq!(
             i.wheel(notch, notch, &Panels::default()),

@@ -13,7 +13,7 @@ use crate::{
     camera::views::FOV,
     color::ColorMode,
     count,
-    display::point_size,
+    display::{point_size, styles::Look},
     document::{Entry, State},
     file_id::FileId,
     pick::list::PanelView,
@@ -52,16 +52,6 @@ const NORMAL_DOT: f32 = 1.5;
 /// Places on screen, logical pixels, and the file (its id) or pick (its
 /// place in the picks) each is of.
 pub(crate) type Hits<T> = Vec<(egui::Rect, T)>;
-
-/// What a file's legend row says of how it's drawn, beyond its name.
-pub(crate) struct Look {
-    /// the swatch: the tint while the points (or the mesh) show it
-    pub(crate) swatch: Option<[f32; 3]>,
-    /// its point size as drawn, logical px, when it isn't all files'
-    pub(crate) size: Option<f32>,
-    /// its color mode, when it isn't auto; auto, when it keeps that against all files' mode
-    pub(crate) mode: Option<ColorMode>,
-}
 
 /// A color mode as the legend names it.
 pub(crate) fn mode_label(m: &ColorMode) -> &str {

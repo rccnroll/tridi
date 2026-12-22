@@ -1,6 +1,14 @@
 //! What the viewer shows and how: one [`Display`] for all files, and
 //! the rules that turn it and a file's [`Overrides`] into the [`Settings`] a
-//! layer is drawn with. Pure data, no GL.
+//! layer is drawn with. Pure data, no GL. Each file's style and what
+//! its legend row says are in `styles`, what a user can do to them in `act`.
+
+// ======================================== Sub-modules ======================================== {{{
+
+pub(crate) mod act;
+pub(crate) mod styles;
+
+// }}}
 
 // ========================================== Imports ========================================== {{{
 
@@ -83,7 +91,7 @@ pub(crate) fn point_size(step: i32) -> f32 {
 
 /// The modes a file offers, in the order C steps through them. A mesh has
 /// no ramps and no fields.
-pub(crate) fn modes(c: &Caps) -> Vec<ColorMode> {
+fn modes(c: &Caps) -> Vec<ColorMode> {
     use ColorMode::{Auto, Axis, Field, Normals, Rgb, Tint};
     if c.mesh {
         return vec![Auto, Rgb, Tint];
@@ -105,7 +113,7 @@ pub(crate) fn modes(c: &Caps) -> Vec<ColorMode> {
 
 /// The modes any file offers, in the same order: fields by name, so two
 /// files with `curvature` share one step.
-pub(crate) fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<ColorMode> {
+fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<ColorMode> {
     use ColorMode::{Auto, Axis, Field, Normals, Rgb, Tint};
     let per_file: Vec<Vec<ColorMode>> = all.into_iter().map(modes).collect();
     let any = |m: &ColorMode| per_file.iter().any(|v| v.contains(m));

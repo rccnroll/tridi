@@ -4,22 +4,21 @@
 // ========================================== Imports ========================================== {{{
 
 use std::mem;
-use tridi_render::{Frame, LayerId, Style, Surface};
+use tridi_render::{Frame, Surface};
 use winit::window::Window;
 
 use super::{
     ViewResult,
-    action::{Model, aim, base_style, file_styles, file_tint, layer_styles, legend_mode, legend_size, pickables},
+    action::{Model, aim, pickables},
     input::Input,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    overlay::{Look, draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
+    overlay::{draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
     window::{scale, viewport},
 };
 use crate::{
     Theme,
     camera::{Framing, Guides, View, WindowMetrics, project::unproject},
-    color::ColorMode,
-    display::settings,
+    display::styles::{file_tint, looks, normals_on, styles},
     document::{Entry, Geometry},
     file_id::FileId,
     math::{SquareMatrix, Vec3},
@@ -116,17 +115,17 @@ pub(crate) fn redraw(
     fit_window(&mut m.view, surface.window());
     let files = pickables(&m.doc, &m.display);
     let (marks, panel) = (marks(&m.picks, &files, &aim(&m.view)), panel_view(&m.picks, &files));
-    let normals_on = normals_on(m);
+    let normals_on = normals_on(&m.display, &m.doc);
     // a line says its file: its tint, the one its swatch shows in tint mode
     let line_colors: Vec<[f32; 3]> = (m.doc.entries().iter())
         .map(|f| file_tint(f, m.theme).unwrap_or_else(|| f.base_tint(m.theme)))
         .collect();
     // the palette has six colors: always there
     let away = m.theme.palette.get(WARNING).copied().unwrap_or_default();
-    let looks = looks(m);
+    let looks = looks(&m.display, &m.doc, m.theme);
     let tint = m.panels.picker.and_then(|id| file_tint(m.doc.get(id)?, m.theme));
     let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
-    let styles = styles(m, dpr);
+    let styles = styles(&m.display, &m.doc, m.theme, dpr);
     let grid_size = surface.scene().grid_size(m.view.cam());
     let mut frame = surface.frame(m.view.cam(), vp, m.theme.bg, &styles);
     // F12: the scene alone, the panels not drawn yet
@@ -209,44 +208,6 @@ pub(crate) fn fit_window(view: &mut View, w: &Window) {
 // }}}
 
 // ========================================== Helpers ========================================== {{{
-
-/// The style of each layer drawn this frame, by its id, sizes in
-/// physical pixels at `dpr`.
-fn styles(m: &Model, dpr: f32) -> Vec<(LayerId, Style)> {
-    let per_file = file_styles(&m.display, &m.doc, m.theme, dpr);
-    let files = m.doc.entries().iter().zip(per_file);
-    let styles = layer_styles(base_style(&m.display, dpr), files);
-    styles.into_iter().map(|(id, style)| (id.layer(), style)).collect()
-}
-
-/// What each file's legend row says of how it's drawn.
-fn looks(m: &Model) -> Vec<Option<Look>> {
-    let all = &m.display;
-    (m.doc.entries().iter())
-        .map(|f| {
-            let s = settings(all, &f.overrides, f.caps()?, f.base_tint(m.theme), m.doc.several());
-            Some(Look {
-                swatch: (s.color == ColorMode::Tint).then_some(s.tint),
-                size: legend_size(all, &s),
-                mode: legend_mode(all, &f.overrides, &s.color),
-            })
-        })
-        .collect()
-}
-
-/// The files N draws the normals of, by their place in the legend:
-/// shown, with normals on and some to draw.
-fn normals_on(m: &Model) -> Vec<usize> {
-    (m.doc.entries().iter().enumerate())
-        .filter(|&(i, f)| {
-            let wanted = f
-                .caps()
-                .is_some_and(|c| settings(&m.display, &f.overrides, c, [0.0; 3], m.doc.several()).normals);
-            f.is_on() && wanted && file_normals(i, f).is_some_and(|(.., normals)| !normals.is_empty())
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
 
 /// The normals for N of `f`, the `i`-th file in the legend: its points (a
 /// cloud's, kept for picking; a mesh's vertices) and their normals; None
