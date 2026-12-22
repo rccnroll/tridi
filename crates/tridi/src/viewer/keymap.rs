@@ -1,5 +1,6 @@
 //! The key table: every key the window answers and the action it is, one
-//! row each. A new key is a new row, and its line in `KEYS`.
+//! row each. A new key is a new row, and its line in `KEYS`; a named key (F5,
+//! Home) also needs its name in `key_name`.
 
 // ========================================== Imports ========================================== {{{
 
@@ -44,7 +45,7 @@ pub(crate) struct KeyContext {
     /// the file whose legend row is under the mouse: a display key acts on
     /// it; None, on all files
     pub(crate) target: Option<FileId>,
-    pub(crate) shift: bool,
+    pub(crate) mods: Modifiers,
     /// the mouse is on the picks panel: Ctrl+C copies the picks, not the view
     pub(crate) on_picks_panel: bool,
 }
@@ -116,7 +117,7 @@ const BINDINGS: &[Binding] = &[
 
 /// H J K L, vim's left, down, up, right: as a drag that way, with Shift a pan.
 fn step(cx: &KeyContext, dx: f32, dy: f32) -> Action {
-    if cx.shift {
+    if cx.mods.shift {
         Action::View(ViewAction::Pan { dx, dy })
     } else {
         Action::View(ViewAction::Orbit { dx, dy })
@@ -146,10 +147,10 @@ fn flip(cx: &KeyContext, switch: Switch) -> Action {
 
 // =========================================== Lookup ========================================== {{{
 
-/// What `key` does with `mods` down, None for a key that does nothing.
-pub(crate) fn action(key: &Key, mods: Modifiers, cx: &KeyContext) -> Option<Action> {
+/// What `key` does in `cx`, None for a key that does nothing.
+pub(crate) fn action(key: &Key, cx: &KeyContext) -> Option<Action> {
     let name = key_name(key)?;
-    let b = BINDINGS.iter().find(|b| b.key == name && b.when.matches(mods))?;
+    let b = BINDINGS.iter().find(|b| b.key == name && b.when.matches(cx.mods))?;
     Some((b.action)(cx))
 }
 
@@ -215,7 +216,8 @@ mod tests {
             NamedKey::F11,
             NamedKey::F12,
         ];
-        let typed = (' '..='~').map(|c| Key::Character(SmolStr::new(c.to_string())));
+        // winit sends Space as a named key
+        let typed = ('!'..='~').map(|c| Key::Character(SmolStr::new(c.to_string())));
         let read: Vec<String> = typed.chain(named.map(Key::Named)).filter_map(|k| key_name(&k)).collect();
         for b in BINDINGS {
             assert!(read.iter().any(|name| name == b.key), "{}", b.key);

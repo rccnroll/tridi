@@ -3,7 +3,9 @@
 
 // ========================================== Imports ========================================== {{{
 
-use super::{KEYS, normals::Line, ui::picker::byte};
+use tridi_formats::color_byte;
+
+use super::{KEYS, normals::Line};
 use crate::{
     camera::views::FOV,
     color::ColorMode,
@@ -138,7 +140,7 @@ pub(crate) fn overlay(
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 if let Some(c) = tint {
                     // the palette is written to the screen as is: sRGB
-                    let [r8, g8, b8] = c.map(byte);
+                    let [r8, g8, b8] = c.map(color_byte);
                     let c = egui::Color32::from_rgb(r8, g8, b8).gamma_multiply(alpha);
                     ui.painter().rect_filled(r, 2.0, c);
                 } else {
@@ -400,7 +402,8 @@ pub(crate) fn draw_normals(ui: &egui::Ui, lines: &[Line], colors: &[[f32; 3]], a
         return;
     }
     let painter = scene_painter(ui);
-    let rgba = |[r, g, b]: [f32; 3], a: f32| egui::Color32::from_rgba_unmultiplied(byte(r), byte(g), byte(b), byte(a));
+    let rgba =
+        |[r, g, b]: [f32; 3], a: f32| egui::Color32::from_rgba_unmultiplied(color_byte(r), color_byte(g), color_byte(b), color_byte(a));
     let warning = rgba(away, 1.0);
     for l in lines {
         let (color, dot) = if l.away {

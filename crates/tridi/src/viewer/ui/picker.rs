@@ -7,6 +7,7 @@ use egui::{
     Modifiers,
     color_picker::{Alpha, color_picker_color32},
 };
+use tridi_formats::color_byte;
 use tridi_render::UiEvent;
 use winit::event::{ElementState, WindowEvent};
 
@@ -124,7 +125,7 @@ pub(crate) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, FileId)], id: FileId, c
     let (row, _) = rows.iter().find(|(_, f)| *f == id)?;
     // past the legend's widest row and its frame
     let right = rows.iter().map(|(r, _)| r.max.x).fold(row.max.x, f32::max);
-    let [r8, g8, b8] = color.map(byte);
+    let [r8, g8, b8] = color.map(color_byte);
     let mut c = egui::Color32::from_rgb(r8, g8, b8);
     let shown = egui::Area::new(egui::Id::new("picker"))
         .fixed_pos(egui::pos2(right + PICKER_GAP, row.min.y))
@@ -140,19 +141,7 @@ pub(crate) fn picker(ui: &egui::Ui, rows: &[(egui::Rect, FileId)], id: FileId, c
     Some((shown.response.rect, shown.inner))
 }
 
-/// A 0..1 channel as a byte.
-pub(crate) fn byte(v: f32) -> u8 {
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped to 0..255 first"
-    )]
-    let b = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    b
-}
-
-/// A byte as a 0..1 channel: `byte`'s inverse.
+/// A byte as a 0..1 channel: `color_byte`'s inverse.
 fn unbyte(b: u8) -> f32 {
     f32::from(b) / 255.0
 }
@@ -272,7 +261,7 @@ mod tests {
     #[test]
     fn picked_bytes_come_back() {
         for b in 0..=u8::MAX {
-            assert_eq!(byte(unbyte(b)), b);
+            assert_eq!(color_byte(unbyte(b)), b);
         }
         assert_eq!(unbyte(255), 1.0);
     }

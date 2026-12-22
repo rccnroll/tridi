@@ -66,10 +66,10 @@ impl Input {
     pub(crate) fn key(&mut self, key: &Key, p: &Panels) -> Option<Action> {
         let cx = KeyContext {
             target: self.target(p),
-            shift: self.mods.shift,
+            mods: self.mods,
             on_picks_panel: (self.panel_rect.zip(self.cursor)).is_some_and(|(r, (x, y))| r.contains(egui::pos2(x, y))),
         };
-        keymap::action(key, self.mods, &cx)
+        keymap::action(key, &cx)
     }
 
     /// A button pressed or released, `dpr` the window's scale. On a pick's
