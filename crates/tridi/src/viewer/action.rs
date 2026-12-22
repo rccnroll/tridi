@@ -239,14 +239,12 @@ pub(crate) fn file_tint(f: &Entry, theme: &Theme) -> Option<[f32; 3]> {
 }
 
 /// Each file's style, in legend order (None while it isn't shown): its
-/// settings over `all`, its base tint `theme`'s, sizes times `dpr`. `files`
-/// are all the window's.
-pub(crate) fn file_styles(all: &Display, files: &[Entry], theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
-    let several = files.len() > 1;
-    (files.iter())
+/// settings over `all`, its base tint `theme`'s, sizes times `dpr`.
+pub(crate) fn file_styles(all: &Display, doc: &Document, theme: &Theme, dpr: f32) -> Vec<Option<Style>> {
+    (doc.entries().iter())
         .map(|f| {
             let c = f.caps()?;
-            let s = settings(all, &f.overrides, c, f.base_tint(theme), several);
+            let s = settings(all, &f.overrides, c, f.base_tint(theme), doc.several());
             Some(Style {
                 size: s.size * dpr,
                 shade: shade(&s.color, &c.fields),
@@ -460,15 +458,15 @@ mod tests {
     // a switch while a file has a picked color: it keeps it, the rest follow
     #[test]
     fn switch_keeps_picked_colors() {
-        let (mut doc, _) = shown(vec![tinted(&[]), tinted(&[])]);
+        let (mut doc, ids) = shown(vec![tinted(&[]), tinted(&[])]);
         let picked = [0.1, 0.2, 0.3];
-        let o = &mut doc.entries_mut()[0].overrides;
+        let o = &mut doc.get_mut(ids[0]).unwrap().overrides;
         o.tint = Some(picked);
         o.color = Some(ColorMode::Tint);
         assert_eq!(file_tint(&doc.entries()[0], &DARK), Some(picked));
         assert_eq!(file_tint(&doc.entries()[1], &DARK), Some(DARK.tint(1)));
         assert_ne!(DARK.tint(1), LIGHT.tint(1), "the themes' tints differ");
-        let styles = file_styles(&Display::default(), doc.entries(), &DARK, 1.0);
+        let styles = file_styles(&Display::default(), &doc, &DARK, 1.0);
         let drawn: Vec<[f32; 3]> = styles.iter().map(|s| s.unwrap().tint).collect();
         assert_eq!(drawn, [picked, DARK.tint(1)]);
     }
@@ -477,12 +475,12 @@ mod tests {
     fn display_for_many_files() {
         let (mut doc, ids) = shown(iter::repeat_with(|| tinted(&[])).take(12).collect());
         let mut all = Display::default();
-        let before = file_styles(&all, doc.entries(), &LIGHT, 1.0);
+        let before = file_styles(&all, &doc, &LIGHT, 1.0);
         let tints: Vec<[f32; 3]> = before.iter().map(|s| s.unwrap().tint).collect();
         assert!(tints.iter().enumerate().all(|(i, t)| !tints[..i].contains(t)), "{tints:?}");
         assert!(before.iter().all(|s| s.unwrap().shade == Shade::Tint));
         cycle(&mut all, &mut doc, Some(ids[10]));
-        let after = file_styles(&all, doc.entries(), &LIGHT, 1.0);
+        let after = file_styles(&all, &doc, &LIGHT, 1.0);
         for (i, (b, a)) in before.iter().zip(&after).enumerate() {
             assert_eq!(i == 10, b != a, "file {i}");
         }
@@ -497,16 +495,16 @@ mod tests {
     fn right_click_resets_every_override() {
         let (mut doc, ids) = shown(vec![tinted(&["intensity"])]);
         let all = Display::default();
-        let clean = file_styles(&all, doc.entries(), &LIGHT, 1.0);
-        doc.entries_mut()[0].overrides = Overrides {
+        let clean = file_styles(&all, &doc, &LIGHT, 1.0);
+        doc.get_mut(ids[0]).unwrap().overrides = Overrides {
             size_offset: Some(7),
             color: Some(ColorMode::Field("intensity".into())),
             tint: Some([0.1, 0.2, 0.3]),
             ..Overrides::default()
         };
-        assert_ne!(file_styles(&all, doc.entries(), &LIGHT, 1.0), clean);
+        assert_ne!(file_styles(&all, &doc, &LIGHT, 1.0), clean);
         reset(&mut doc, ids[0]);
-        assert_eq!(file_styles(&all, doc.entries(), &LIGHT, 1.0), clean);
+        assert_eq!(file_styles(&all, &doc, &LIGHT, 1.0), clean);
     }
 
     #[test]
@@ -532,7 +530,7 @@ mod tests {
     #[test]
     fn sizes_come_back_exactly() {
         let ((mut doc, ids), mut all) = (shown(vec![tinted(&[])]), Display::default());
-        let size = |all: &Display, doc: &Document| file_styles(all, doc.entries(), &LIGHT, 1.0)[0].unwrap().size;
+        let size = |all: &Display, doc: &Document| file_styles(all, doc, &LIGHT, 1.0)[0].unwrap().size;
         let start = size(&all, &doc);
         resize(&mut all, &mut doc, None, 1);
         resize(&mut all, &mut doc, None, -1);
@@ -576,8 +574,7 @@ mod tests {
     #[test]
     fn a_files_size_follows_all_files() {
         let ((mut doc, ids), mut all) = (shown(vec![tinted(&[])]), Display::default());
-        let ratio =
-            |all: &Display, doc: &Document| file_styles(all, doc.entries(), &LIGHT, 1.0)[0].unwrap().size / point_size(all.size_step);
+        let ratio = |all: &Display, doc: &Document| file_styles(all, doc, &LIGHT, 1.0)[0].unwrap().size / point_size(all.size_step);
         resize(&mut all, &mut doc, Some(ids[0]), 2);
         for _ in 0..3 {
             resize(&mut all, &mut doc, None, 1);
@@ -612,7 +609,7 @@ mod tests {
         }
         assert_eq!(own(&doc, 0).color, Some(ColorMode::Auto));
         // a file still loading has no modes: C on it does nothing
-        doc.entries_mut()[0].state = State::Loading;
+        doc.get_mut(ids[0]).unwrap().state = State::Loading;
         cycle(&mut all, &mut doc, Some(ids[0]));
         assert_eq!(own(&doc, 0).color, Some(ColorMode::Auto));
     }
@@ -728,7 +725,7 @@ mod tests {
         let (mut doc, ids) = shown(vec![tinted(&[]), tinted(&[])]);
         doc.get_mut(ids[1]).unwrap().visible = false;
         let all = Display::default();
-        let per_file = file_styles(&all, doc.entries(), &LIGHT, 1.0);
+        let per_file = file_styles(&all, &doc, &LIGHT, 1.0);
         let files = doc.entries().iter().zip(per_file);
         let styles = layer_styles(base_style(&all, 1.0), files);
         assert_eq!(styles.len(), 1);
@@ -747,7 +744,7 @@ mod tests {
         let bb = doc.bounds();
         assert_eq!((bb.min(), bb.max()), (vec3(0.0, 0.0, 0.0), vec3(3.0, 3.0, 3.0)));
         let all = Display::default();
-        let per_file = file_styles(&all, doc.entries(), &LIGHT, 1.0);
+        let per_file = file_styles(&all, &doc, &LIGHT, 1.0);
         let files = doc.entries().iter().zip(per_file);
         assert_eq!(layer_styles(base_style(&all, 1.0), files)[1], (ids[1], base_style(&all, 1.0)));
         // the shown file off, the failed one's solids still on: A turns
@@ -774,7 +771,8 @@ mod tests {
     fn model(names: &[&str], clouds: Vec<Option<Vec<[f32; 3]>>>) -> (Model, Vec<FileId>) {
         let (mut doc, ids) = shown(names.iter().map(|_| tinted(&[])).collect());
         let bb = AxisAlignedBoundingBox::new_with_positions(&[vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)]);
-        for ((f, name), points) in doc.entries_mut().iter_mut().zip(names).zip(clouds) {
+        for ((id, name), points) in ids.iter().zip(names).zip(clouds) {
+            let f = doc.get_mut(*id).unwrap();
             (f.name, f.given, f.placed) = ((*name).to_owned(), (*name).to_owned(), bb);
             f.geometry = points.map(|p| Geometry::Cloud {
                 cloud: cloud(p),
@@ -855,8 +853,8 @@ mod tests {
         assert_eq!(apply(&mut m, off).lines, Vec::<String>::new());
         assert_eq!(apply(&mut m, surface).lines, Vec::<String>::new());
         // nothing in the scene yet: not even a surface is looked for
-        for f in m.doc.entries_mut() {
-            f.in_scene = false;
+        for id in ids {
+            m.doc.get_mut(id).unwrap().in_scene = false;
         }
         assert_eq!(apply(&mut m, off), Effects::default());
     }
@@ -1038,7 +1036,7 @@ mod tests {
             size_step: 1,
             ..Display::default()
         };
-        let s = file_styles(&all, doc.entries(), &LIGHT, 2.0)[0].unwrap();
+        let s = file_styles(&all, &doc, &LIGHT, 2.0)[0].unwrap();
         assert_eq!((s.shade, s.size), (Shade::Field(1), 2.0 * point_size(1)));
     }
 
@@ -1103,7 +1101,7 @@ mod tests {
         let o = own(&m.doc, 0);
         assert_eq!((o.size_offset, &o.color, o.tint), (Some(2), &Some(ColorMode::Tint), Some(picked)));
         assert_eq!((tint(&m, 0), tint(&m, 1)), (picked, DARK.tint(1)));
-        let styles = file_styles(&m.display, m.doc.entries(), m.theme, 1.0);
+        let styles = file_styles(&m.display, &m.doc, m.theme, 1.0);
         let drawn: Vec<_> = styles.iter().map(|s| s.map(|s| (s.size, s.shade, s.tint)).unwrap()).collect();
         assert_eq!(
             drawn,

@@ -213,7 +213,7 @@ pub(crate) fn fit_window(view: &mut View, w: &Window) {
 /// The style of each layer drawn this frame, by its id, sizes in
 /// physical pixels at `dpr`.
 fn styles(m: &Model, dpr: f32) -> Vec<(LayerId, Style)> {
-    let per_file = file_styles(&m.display, m.doc.entries(), m.theme, dpr);
+    let per_file = file_styles(&m.display, &m.doc, m.theme, dpr);
     let files = m.doc.entries().iter().zip(per_file);
     let styles = layer_styles(base_style(&m.display, dpr), files);
     styles.into_iter().map(|(id, style)| (id.layer(), style)).collect()

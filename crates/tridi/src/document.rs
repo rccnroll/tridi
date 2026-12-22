@@ -357,11 +357,6 @@ impl Document {
         &self.entries
     }
 
-    #[cfg(test)]
-    pub(crate) fn entries_mut(&mut self) -> &mut [Entry] {
-        &mut self.entries
-    }
-
     /// The box of every file with a piece in: a hidden one too, and one
     /// that failed after some solids, so turning a file off moves neither
     /// the framing nor the triad nor the grid.
@@ -630,13 +625,13 @@ mod tests {
         }
     }
 
-    /// A shown file's count, the max corner of its box, its tint in `LIGHT`
-    /// and whether it's still loading.
-    fn counted(e: &Entry) -> Option<(usize, Vec3, [f32; 3], bool)> {
+    /// A shown file's count, the max corner of its box and whether it's
+    /// still loading.
+    fn counted(e: &Entry) -> Option<(usize, Vec3, bool)> {
         match &e.state {
             State::Shown {
                 count, extent, loading, ..
-            } => Some((*count, extent.max(), e.base_tint(&LIGHT), *loading)),
+            } => Some((*count, extent.max(), *loading)),
             State::Loading | State::Failed => None,
         }
     }
@@ -653,10 +648,10 @@ mod tests {
         assert!(matches!(d.piece(a, solid(2, [1.0; 3])), Upload::Mesh(_)));
         let e = d.get(a).unwrap();
         assert!(e.in_scene);
-        assert_eq!(counted(e), Some((2, vec3(1.0, 1.0, 1.0), LIGHT.tint(0), true)));
+        assert_eq!(counted(e), Some((2, vec3(1.0, 1.0, 1.0), true)));
         d.piece(a, solid(3, [2.0, 1.0, 1.0]));
         let e = d.get(a).unwrap();
-        assert_eq!(counted(e), Some((5, vec3(2.0, 1.0, 1.0), LIGHT.tint(0), true)));
+        assert_eq!(counted(e), Some((5, vec3(2.0, 1.0, 1.0), true)));
         let kept = match &e.geometry {
             Some(Geometry::Mesh { vertices, normals }) => (vertices.len(), normals.len()),
             Some(Geometry::Cloud { .. }) | None => (0, 0),
@@ -848,7 +843,7 @@ mod tests {
         }
     }
 
-    // 4. colors already present -> untouched, even when a tint is requested
+    // 4. colors already present -> untouched, even among several files
     //    (fixtures written by Open3D: rgb as U4, one ascii and one binary_compressed)
     #[test]
     fn own_colors_untouched() {
