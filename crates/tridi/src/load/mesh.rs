@@ -201,7 +201,7 @@ pub(crate) fn bbox<I: Iterator<Item = Vec3>>(pts: I) -> AxisAlignedBoundingBox {
 mod tests {
     use super::*;
     use crate::{
-        color::theme::LIGHT,
+        MESH,
         load::{
             self, streamed,
             tests_support::{folder, load, tris},
@@ -250,7 +250,7 @@ mod tests {
     fn ply_with_faces_is_a_mesh() {
         // a quad as one 4-sided face: fan-triangulated into 2
         let ascii = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n4 0 1 2 3\n";
-        assert_eq!(tris(load(&tmp("q.ply", ascii), LIGHT.mesh).unwrap()), Some(2));
+        assert_eq!(tris(load(&tmp("q.ply", ascii), MESH).unwrap()), Some(2));
 
         let mut bin = b"ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar uint vertex_indices\nend_header\n".to_vec();
         for v in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
@@ -260,33 +260,33 @@ mod tests {
         for i in [0_u32, 1, 2] {
             bin.extend(i.to_le_bytes());
         }
-        assert_eq!(tris(load(&tmp("t.ply", &bin), LIGHT.mesh).unwrap()), Some(1));
+        assert_eq!(tris(load(&tmp("t.ply", &bin), MESH).unwrap()), Some(1));
 
         let bad = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n3 0 1 2\n";
-        assert!(load(&tmp("bad_face.ply", bad), LIGHT.mesh).is_err(), "face index out of range");
+        assert!(load(&tmp("bad_face.ply", bad), MESH).is_err(), "face index out of range");
     }
 
     #[test]
     fn off_and_coff() {
         let off = b"OFF\n# a triangle\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
-        assert_eq!(tris(load(&tmp("t.off", off), LIGHT.mesh).unwrap()), Some(1));
+        assert_eq!(tris(load(&tmp("t.off", off), MESH).unwrap()), Some(1));
         let coff = b"COFF 4 1 0\n0 0 0 255 0 0 255\n1 0 0 0 255 0 255\n1 1 0 0 0 255 255\n0 1 0 9 9 9 255\n4 0 1 2 3\n";
-        assert_eq!(tris(load(&tmp("q.off", coff), LIGHT.mesh).unwrap()), Some(2));
+        assert_eq!(tris(load(&tmp("q.off", coff), MESH).unwrap()), Some(2));
     }
 
     #[test]
     fn stl_and_obj() {
         let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
-        assert_eq!(tris(load(&tmp("t.stl", stl), LIGHT.mesh).unwrap()), Some(1));
+        assert_eq!(tris(load(&tmp("t.stl", stl), MESH).unwrap()), Some(1));
         // SolidWorks' uppercase extension counts as .stl
-        assert_eq!(tris(load(&tmp("T.STL", stl), LIGHT.mesh).unwrap()), Some(1));
+        assert_eq!(tris(load(&tmp("T.STL", stl), MESH).unwrap()), Some(1));
         let obj = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n";
-        assert_eq!(tris(load(&tmp("q.obj", obj), LIGHT.mesh).unwrap()), Some(2));
+        assert_eq!(tris(load(&tmp("q.obj", obj), MESH).unwrap()), Some(2));
     }
 
     /// The vertices and normals of a mesh read from `stl`.
     fn stl_normals(name: &str, stl: &str) -> (usize, Vec<Vec3>) {
-        match load(&tmp(name, stl.as_bytes()), LIGHT.mesh) {
+        match load(&tmp(name, stl.as_bytes()), MESH) {
             Ok(Item::Mesh(m)) => match &m.geometries[0].geometry {
                 Geometry::Triangles(t) => {
                     let normals = t.normals.clone().unwrap_or_default();
@@ -388,12 +388,12 @@ mod tests {
         }
         fs::write(dir.join("cube.obj"), obj).unwrap();
         let streamed = streamed::load(&dir.join("cube.obj"), "obj", usize::MAX).unwrap();
-        assert!(axis_normals(finish(streamed, LIGHT.mesh)), "the streamed OBJ is smoothed");
+        assert!(axis_normals(finish(streamed, MESH)), "the streamed OBJ is smoothed");
         let mut welded = Cloud::default();
         welded.points = (0..8).map(corner).collect();
         welded.faces = Some(tris.into_flattened());
         welded.sampled_from = Some(8);
-        assert!(axis_normals(finish(from_faces(welded), LIGHT.mesh)), "the welded PLY is smoothed");
+        assert!(axis_normals(finish(from_faces(welded), MESH)), "the welded PLY is smoothed");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -424,7 +424,7 @@ mod tests {
         assert!(fs::metadata(&stl).unwrap().len() > 256 << 20);
         let purpose = Purpose::Thumbnail { size: 256 };
         let mut drawn = None;
-        let r = load::load(&stl, LIGHT.mesh, purpose, &|| false, &mut |i| drawn = tris(i));
+        let r = load::load(&stl, MESH, purpose, &|| false, &mut |i| drawn = tris(i));
         assert!(r.is_ok(), "{r:?}");
         let budget = purpose.triangles().unwrap();
         assert!(

@@ -296,7 +296,7 @@ impl Budget {
 mod tests {
     use super::*;
     use crate::{
-        color::theme::LIGHT,
+        MESH,
         load::{
             self, Item,
             tests_support::{base64, folder, glb, load, tris},
@@ -325,7 +325,7 @@ mod tests {
         let raw = fs::read(&f).unwrap();
         let json_len = usize::try_from(u32::from_le_bytes(raw[12..16].try_into().unwrap())).unwrap();
         assert!(20 + json_len >= raw.len(), "the fixture has a BIN chunk: the case isn't tested");
-        assert_eq!(tris(load(&f, LIGHT.mesh).unwrap()), Some(12));
+        assert_eq!(tris(load(&f, MESH).unwrap()), Some(12));
     }
 
     /// A red material, textured with tex/a.png if `textured`.
@@ -366,7 +366,7 @@ mod tests {
     /// instead of hanging it.
     fn load_within(path: PathBuf, secs: u64) -> Option<LoadResult<Option<usize>>> {
         let (tx, rx) = mpsc::channel();
-        thread::spawn(move || tx.send(load(&path, LIGHT.mesh).map(tris)));
+        thread::spawn(move || tx.send(load(&path, MESH).map(tris)));
         rx.recv_timeout(Duration::from_secs(secs)).ok()
     }
 
@@ -376,19 +376,19 @@ mod tests {
         let dir = folder("ok");
         write_bin_and_png(&dir);
         fs::write(dir.join("m.gltf"), gltf("tri.bin", "tex/a.png")).unwrap();
-        assert_eq!(tris(load(&dir.join("m.gltf"), LIGHT.mesh).unwrap()), Some(1));
+        assert_eq!(tris(load(&dir.join("m.gltf"), MESH).unwrap()), Some(1));
         fs::write(dir.join("m.mtl"), mtl(true)).unwrap();
         fs::write(dir.join("m.obj"), "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m\nf 1 2 3\n").unwrap();
-        assert_eq!(tris(load(&dir.join("m.obj"), LIGHT.mesh).unwrap()), Some(1));
+        assert_eq!(tris(load(&dir.join("m.obj"), MESH).unwrap()), Some(1));
         // a folder whose name isn't UTF-8 (Latin-1, from an old zip): three-d-asset
         // unwraps such paths, and panicked on its way out with a missing texture
         let latin = dir.join(OsStr::from_bytes(b"caf\xe9"));
         fs::create_dir_all(latin.join("tex")).unwrap();
         write_bin_and_png(&latin);
         fs::write(latin.join("m.gltf"), gltf("tri.bin", "tex/a.png")).unwrap();
-        assert_eq!(tris(load(&latin.join("m.gltf"), LIGHT.mesh).unwrap()), Some(1));
+        assert_eq!(tris(load(&latin.join("m.gltf"), MESH).unwrap()), Some(1));
         fs::write(latin.join("m.gltf"), gltf("tri.bin", "tex/gone.png")).unwrap();
-        assert!(load(&latin.join("m.gltf"), LIGHT.mesh).is_err(), "a missing texture");
+        assert!(load(&latin.join("m.gltf"), MESH).is_err(), "a missing texture");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -403,12 +403,12 @@ mod tests {
         let up = format!("../{}/tri.bin", other.file_name().unwrap().to_str().unwrap());
         for bin in [abs.to_str().unwrap(), &up, "/dev/zero"] {
             fs::write(dir.join("m.gltf"), gltf(bin, "tex/a.png")).unwrap();
-            assert!(load(&dir.join("m.gltf"), LIGHT.mesh).is_err(), "{bin} was read");
+            assert!(load(&dir.join("m.gltf"), MESH).is_err(), "{bin} was read");
         }
         fs::write(other.join("m.mtl"), mtl(false)).unwrap();
         let obj = format!("mtllib {}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", other.join("m.mtl").display());
         fs::write(dir.join("m.obj"), obj).unwrap();
-        assert!(load(&dir.join("m.obj"), LIGHT.mesh).is_err(), "the outside .mtl was read");
+        assert!(load(&dir.join("m.obj"), MESH).is_err(), "the outside .mtl was read");
         fs::write(dir.join("z.obj"), "mtllib /dev/zero\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
         assert!(matches!(load_within(dir.join("z.obj"), 5), Some(Err(_))), "/dev/zero was read");
         fs::remove_dir_all(dir).unwrap();
@@ -449,7 +449,7 @@ mod tests {
             assert!(matches!(r, Some(Err(_))), "{bin} was read: {r:?}");
         }
         fs::write(dir.join("m.obj"), "mtllib sub/m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
-        assert!(load(&dir.join("m.obj"), LIGHT.mesh).is_err(), "the linked folder's .mtl was read");
+        assert!(load(&dir.join("m.obj"), MESH).is_err(), "the linked folder's .mtl was read");
         fs::remove_dir_all(dir).unwrap();
         fs::remove_dir_all(other).unwrap();
     }
@@ -526,7 +526,7 @@ mod tests {
         for model in ["m.gltf", "m.glb", "d.gltf"] {
             for (purpose, side) in [(Purpose::Thumbnail { size: 256 }, (1024, 512)), (Purpose::View, (4096, 2048))] {
                 let mut texture = None;
-                load::load(&dir.join(model), LIGHT.mesh, purpose, &|| false, &mut |i| {
+                load::load(&dir.join(model), MESH, purpose, &|| false, &mut |i| {
                     if let Item::Mesh(m) = i {
                         texture = m
                             .materials

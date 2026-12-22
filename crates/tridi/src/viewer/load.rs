@@ -357,7 +357,7 @@ pub(crate) fn label(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LIGHT;
+    use crate::{LIGHT, MESH};
     use std::ptr;
 
     // a window's late pieces never reach the next one
@@ -423,7 +423,7 @@ mod tests {
         tmp("many.mtl", mtl.as_bytes());
         let path = tmp("many.obj", obj.as_bytes());
         let mut parts = vec![];
-        load(&path, LIGHT.mesh, Purpose::View, &|| false, &mut |item| {
+        load(&path, MESH, Purpose::View, &|| false, &mut |item| {
             if let Upload::Mesh(m) = ready(item, LIGHT.tint(0), false).upload {
                 parts.push(m.geometries.len());
             }

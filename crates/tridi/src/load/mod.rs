@@ -255,7 +255,7 @@ pub(crate) mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::{tests_support::load, *};
-    use crate::{color::theme::LIGHT, test_support::tmp};
+    use crate::{MESH, test_support::tmp};
     use std::{env, ffi::CString, fs, os::unix::ffi::OsStrExt, process, sync::mpsc, thread, time::Duration};
     use tridi_formats::{ReadOptions, parse_cloud_with_fields};
 
@@ -271,7 +271,7 @@ mod tests {
             // SAFETY: a valid C string
             assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
             let (tx, rx) = mpsc::channel();
-            thread::spawn(move || tx.send(load(&path, LIGHT.mesh).is_err()));
+            thread::spawn(move || tx.send(load(&path, MESH).is_err()));
             let refused = rx.recv_timeout(Duration::from_secs(10));
             assert_eq!(refused, Ok(true), ".{ext}: still waiting after 10 s, or read");
         }
@@ -280,11 +280,11 @@ mod tests {
 
     #[test]
     fn broken_mesh_is_error() {
-        assert!(load(&tmp("bad.glb", b"glTF garbage"), LIGHT.mesh).is_err());
-        assert!(load(&tmp("bad.stl", b"solid x\nendsolid x\n"), LIGHT.mesh).is_err());
-        assert!(load(&tmp("bad.off", b"OFF\n3 1 0\n0 0 0\n"), LIGHT.mesh).is_err());
+        assert!(load(&tmp("bad.glb", b"glTF garbage"), MESH).is_err());
+        assert!(load(&tmp("bad.stl", b"solid x\nendsolid x\n"), MESH).is_err());
+        assert!(load(&tmp("bad.off", b"OFF\n3 1 0\n0 0 0\n"), MESH).is_err());
         // a Windows object file, not a mesh: three-d-asset panics on it
-        assert!(load(&tmp("coff.obj", b"d\x86\x07\x00\xff\xfe"), LIGHT.mesh).is_err());
+        assert!(load(&tmp("coff.obj", b"d\x86\x07\x00\xff\xfe"), MESH).is_err());
     }
 
     /// The scalar fields of an ascii PCD with one point and these columns.
