@@ -34,6 +34,19 @@ pub(crate) const STEP_MIN: i32 = -3;
 
 pub(crate) const STEP_MAX: i32 = 10;
 
+/// The order C steps through the modes, a file's fields after them by name.
+/// A mode forgotten in `modes` doesn't compile; one forgotten here is never
+/// constructed, which the compiler warns of.
+const MODES: [ColorMode; 7] = [
+    ColorMode::Auto,
+    ColorMode::Rgb,
+    ColorMode::Tint,
+    ColorMode::Normals,
+    ColorMode::Axis(0),
+    ColorMode::Axis(1),
+    ColorMode::Axis(2),
+];
+
 // }}}
 
 // ============================================ Types ========================================== {{{
@@ -89,32 +102,30 @@ pub(crate) fn point_size(step: i32) -> f32 {
     POINT_SIZE * POINT_STEP.powi(step.clamp(STEP_MIN, STEP_MAX))
 }
 
-/// The modes a file offers, in the order C steps through them. A mesh has
-/// no ramps and no fields.
+/// The modes a file offers, in C's order. A mesh has no ramps and no fields.
 fn modes(c: &Caps) -> Vec<ColorMode> {
-    use ColorMode::{Auto, Axis, Field, Normals, Rgb, Tint};
-    if c.mesh {
-        return vec![Auto, Rgb, Tint];
+    use ColorMode::{Auto, Axis, Field, Height, Normals, Rgb, Tint};
+    let offers = |m: &ColorMode| match m {
+        Auto | Tint => true,
+        Rgb => c.mesh || c.rgb,
+        Normals => !c.mesh && c.normals,
+        Axis(_) => !c.mesh,
+        // the fields come after these, by name; the height ramp is no step
+        Field(_) | Height => false,
+    };
+    let mut v: Vec<ColorMode> = MODES.into_iter().filter(offers).collect();
+    if !c.mesh {
+        let mut names: Vec<&String> = c.fields.iter().collect();
+        names.sort();
+        v.extend(names.into_iter().map(|n| Field(n.clone())));
     }
-    let mut v = vec![Auto];
-    if c.rgb {
-        v.push(Rgb);
-    }
-    v.push(Tint);
-    if c.normals {
-        v.push(Normals);
-    }
-    v.extend((0..3).map(Axis));
-    let mut names: Vec<&String> = c.fields.iter().collect();
-    names.sort();
-    v.extend(names.into_iter().map(|n| Field(n.clone())));
     v
 }
 
 /// The modes any file offers, in the same order: fields by name, so two
 /// files with `curvature` share one step.
 fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<ColorMode> {
-    use ColorMode::{Auto, Axis, Field, Normals, Rgb, Tint};
+    use ColorMode::Field;
     let per_file: Vec<Vec<ColorMode>> = all.into_iter().map(modes).collect();
     let any = |m: &ColorMode| per_file.iter().any(|v| v.contains(m));
     let mut names: Vec<&String> = per_file
@@ -124,7 +135,7 @@ fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<ColorMode> {
         .collect();
     names.sort();
     names.dedup();
-    [Auto, Rgb, Tint, Normals, Axis(0), Axis(1), Axis(2)]
+    MODES
         .into_iter()
         .filter(any)
         .chain(names.into_iter().map(|n| Field(n.clone())))

@@ -1,5 +1,6 @@
 //! The colors a layer can be drawn in, one mode per layer, computed by the
-//! point shader. Which one a file gets on its own is its `Caps::auto`.
+//! point shader. Which one a file gets on its own is its `Caps::auto`; the
+//! ones it offers, in the order C steps through them, are `display::modes`.
 
 // ======================================== Sub-modules ======================================== {{{
 
