@@ -8,7 +8,7 @@ changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
 ## 3.4.0
 
 - **The code by concept, and the renderer in its own crate, tridi-render.**
-  Camera, picking, colour, display rules, keys, loading, the document and
+  Camera, picking, color, display rules, keys, loading, the document and
   the panels each live in one module, so a feature lands in one place;
   tridi-render holds every three-d, glutin and GL type, and CI checks no
   other crate links them, so the wgpu rewrite replaces that crate's

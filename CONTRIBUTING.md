@@ -180,7 +180,7 @@ math and asset types from three-d-asset, which draws nothing.
 
 - A new key: a row in `viewer/keymap.rs`, its line in `KEYS`
   (`viewer/mod.rs`) and in the README's "Use"; a named key (F5) also in
-  `key_name`; a new action is a variant of its concept's action enum and an
+  `NAMED`; a new action is a variant of its concept's action enum and an
   arm of its `act`. `keymap.rs`'s tests catch a key bound twice, a key
   tridi doesn't read and a help label `KEYS` lacks.
 - A new mouse gesture: what makes it in `viewer/gestures.rs`, the `Action`
@@ -188,11 +188,17 @@ math and asset types from three-d-asset, which draws nothing.
 - A new thing to do with picked points: a `PickAction` and its arm in
   `pick/mod.rs`'s `act`, its binding in `keymap.rs` or `input.rs`; what it
   leaves to the OS or the GL, a field of `PickEffects`, which `apply`
-  (`viewer/action.rs`) must take or it doesn't compile.
-- A new way to color: a `ColorMode` (`color/mod.rs`), its place in `modes`
-  and `union_modes` (`display/mod.rs`; nothing catches a miss) and its
-  `Shade` there, its name in `viewer/ui/legend.rs`, and the `Shade` itself
-  in `tridi-render` (`layer.rs`, `points.rs`, `shaders/`).
+  hands on as one of `Effects` (both in `viewer/action.rs`) and `App::act`
+  (`viewer/app.rs`) does: a field either forgets doesn't compile. What the
+  GL must read goes through `Reads` and comes back in `Drawn`
+  (`viewer/frame.rs`).
+- A new way to color: a `ColorMode` (`color/mod.rs`), its place in C's
+  order in `MODES`, which files offer it in `modes` and its `Shade` in
+  `shade` (all in `display/mod.rs`), its name in `viewer/ui/legend.rs`,
+  the `Shade` itself in `tridi-render` (`layer.rs`, `points.rs`,
+  `shaders/`), and the README's `C` row. The compiler catches a miss in
+  the code: a `match` without it, or, left out of `MODES`, a variant never
+  constructed.
 - A new panel: a file in `viewer/ui/`, called from `draw` in its `mod.rs`;
   what it shows, a field of `UiFrame`, filled in `viewer/frame.rs`; turned
   on and off, `Panels` and `PanelAction`; clickable, `Hits` and `input.rs`.
@@ -207,8 +213,9 @@ math and asset types from three-d-asset, which draws nothing.
   `Purpose`; then the same lists and test as for a cloud.
 - Another renderer: `crates/tridi-render/`, behind the API its `lib.rs`
   exports, which `viewer/`, `display/`, `thumbnail.rs`, `document.rs`,
-  `camera/navigate.rs` and `file_id.rs` use; the GL crates named in CI's
-  boundary step (`.github/workflows/ci.yml`) change with it.
+  `camera/navigate.rs`, `file_id.rs` and `lib.rs` (it re-exports
+  `RenderError`) use; the GL crates named in CI's boundary step
+  (`.github/workflows/ci.yml`) change with it.
 
 Every source file has the same sections in the same order (imports,
 constants, errors, the main type, helpers, tests), each fenced by a
