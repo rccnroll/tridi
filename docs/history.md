@@ -5,6 +5,19 @@ chosen, what was turned down, and why, so they don't get argued again. What
 changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
 [ROADMAP.md](../ROADMAP.md). Up to 2.2.0 the project was called pcdview.
 
+## 3.4.0
+
+- **The code by concept, and the renderer in its own crate, tridi-render.**
+  Camera, picking, colour, display rules, keys, loading, the document and
+  the panels each live in one module, so a feature lands in one place;
+  tridi-render holds every three-d, glutin and GL type, and CI checks no
+  other crate links them, so the wgpu rewrite replaces that crate's
+  insides. `tridi` asks for its exact version: its API changes with
+  `tridi`'s in minor releases, and a published manifest can't be edited.
+  Turned down: rendering as a module until wgpu (the compiler wouldn't
+  hold the boundary meanwhile), and generating the help text from the key
+  table (`KEYS` stays written by hand, a test checks it).
+
 ## 3.3.0
 
 - **The theme follows the desktop, and thumbnails are transparent in mid
