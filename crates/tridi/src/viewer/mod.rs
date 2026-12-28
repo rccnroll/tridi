@@ -6,15 +6,14 @@
 
 mod action;
 mod app;
-mod document;
 mod frame;
 mod gestures;
 mod input;
-mod load;
-mod merge;
+mod keymap;
+mod loader;
 mod normals;
-mod overlay;
 mod services;
+mod ui;
 mod window;
 
 // }}}
@@ -27,7 +26,7 @@ use std::{
 };
 use winit::error::EventLoopError;
 
-use load::Source;
+use loader::Source;
 
 use crate::{Cloud, LoadError, RenderError, Theme, count};
 use tridi_formats::color_byte;
@@ -453,9 +452,9 @@ mod tests {
     fn any_file_name_has_a_label() {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         let p = Path::new(OsStr::from_bytes(b"/tmp/\xff.pcd"));
-        assert_eq!(load::label(p), "\u{fffd}.pcd");
+        assert_eq!(loader::label(p), "\u{fffd}.pcd");
         // no file name at all: the path itself
-        assert_eq!(load::label(Path::new("/")), "/");
+        assert_eq!(loader::label(Path::new("/")), "/");
     }
 }
 

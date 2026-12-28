@@ -4,23 +4,22 @@
 // ========================================== Imports ========================================== {{{
 
 use std::mem;
-use tridi_render::{Frame, LayerId, Style, Surface};
+use tridi_render::{Frame, Surface};
 use winit::window::Window;
 
 use super::{
     ViewResult,
-    action::{Model, aim, base_style, caps, file_styles, file_tint, layer_styles, legend_mode, legend_size, on, pickables},
-    document::Entry,
+    action::{Model, aim, pickables},
     input::Input,
-    load::State,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    overlay::{Look, draw_marks, draw_normals, hint, note as draw_note, overlay, picker, picks_panel, row, status_line},
+    ui::{self, UiFrame, help::status_line, row},
     window::{scale, viewport},
 };
 use crate::{
     Theme,
     camera::{Framing, Guides, View, WindowMetrics, project::unproject},
-    display::{ColorMode, settings},
+    display::styles::{file_tint, looks, normals_on, styles},
+    document::{Entry, Geometry},
     file_id::FileId,
     math::{SquareMatrix, Vec3},
     pick::list::{marks, panel_view},
@@ -116,17 +115,17 @@ pub(crate) fn redraw(
     fit_window(&mut m.view, surface.window());
     let files = pickables(&m.doc, &m.display);
     let (marks, panel) = (marks(&m.picks, &files, &aim(&m.view)), panel_view(&m.picks, &files));
-    let normals_on = normals_on(m);
+    let normals_on = normals_on(&m.display, &m.doc);
     // a line says its file: its tint, the one its swatch shows in tint mode
     let line_colors: Vec<[f32; 3]> = (m.doc.entries().iter())
-        .map(|f| file_tint(f).unwrap_or_else(|| m.theme.tint(f.id.tint_index())))
+        .map(|f| file_tint(f, m.theme).unwrap_or_else(|| f.base_tint(m.theme)))
         .collect();
     // the palette has six colors: always there
     let away = m.theme.palette.get(WARNING).copied().unwrap_or_default();
-    let looks = looks(m);
-    let tint = m.panels.picker.and_then(|id| m.doc.get(id).and_then(file_tint));
+    let looks = looks(&m.display, &m.doc, m.theme);
+    let mut tint = m.picker.file.and_then(|id| file_tint(m.doc.get(id)?, m.theme));
     let WindowMetrics { viewport: vp, dpr, .. } = m.view.window();
-    let styles = styles(m, dpr);
+    let styles = styles(&m.display, &m.doc, m.theme, dpr);
     let grid_size = surface.scene().grid_size(m.view.cam());
     let mut frame = surface.frame(m.view.cam(), vp, m.theme.bg, &styles);
     // F12: the scene alone, the panels not drawn yet
@@ -143,51 +142,45 @@ pub(crate) fn redraw(
     // N's lines, now that the scene's depth hides what it covers; a
     // moving view's are a stride of the points: the next frame, all
     let files: Vec<FileNormals> = (normals_on.iter())
-        .filter_map(|&i| Some(file_normals(i, m.doc.entries().get(i)?)))
+        .filter_map(|&i| file_normals(i, m.doc.entries().get(i)?))
         .collect();
     // each file's switch, once it's in the scene: one turned on or off,
     // or a new one, changes what covers the points
     let visible: Vec<Option<bool>> = m.doc.entries().iter().map(|f| f.in_scene.then_some(f.visible)).collect();
     let normal_lines = normal_lines(lines, &files, &m.view, &visible, &frame);
     let mut again = !files.is_empty() && !lines.complete();
-    let (legend, help) = (m.panels.legend, m.panels.help);
     let view = &m.view;
-    let state = status_line(
+    let status = status_line(
         view.ortho(),
         view.fov(),
         m.display.size_step,
         view.framing() == Framing::OrbitPoint,
         grid_size,
     );
-    let (hover, over) = (row(&input.rows, input.cursor), row(&input.panel_rows, input.cursor));
-    let (rows, swatches) = (&mut input.rows, &mut input.swatches);
-    let (panel_rows, panel_rect) = (&mut input.panel_rows, &mut input.panel_rect);
-    let events = mem::take(&mut input.ui_events);
-    let (open, mut color) = (m.panels.picker, tint);
-    let mut shown = None;
-    let entries = m.doc.entries();
-    again |= frame.ui(events, dpr, |ui| {
-        (*rows, *swatches) = overlay(ui, entries, &looks, hover, legend, help);
-        hint(ui, entries, help, &state);
-        if let (Some(id), Some(c)) = (open, color.as_mut()) {
-            shown = picker(ui, rows, id, c);
-        }
-        (*panel_rows, *panel_rect) = picks_panel(ui, &panel, over, note);
-        if let Some(s) = note.filter(|_| panel.rows.is_empty()) {
-            draw_note(ui, s);
-        }
-        draw_normals(ui, &normal_lines, &line_colors, away);
-        draw_marks(ui, &marks, over);
-    });
+    let hits = &mut input.hits;
+    let events = mem::take(&mut m.picker.events);
+    let panels = UiFrame {
+        entries: m.doc.entries(),
+        looks: &looks,
+        hover: row(&hits.rows, input.cursor),
+        over: row(&hits.panel_rows, input.cursor),
+        panels: &m.panels,
+        status: &status,
+        picker: m.picker.file,
+        panel_view: &panel,
+        note,
+        normal_lines: &normal_lines,
+        line_colors: &line_colors,
+        away,
+        marks: &marks,
+    };
+    let mut changed = false;
+    again |= frame.ui(events, dpr, |ui| changed = ui::draw(ui, &panels, hits, &mut tint));
     // no row for the picker's file (the legend hidden): it closes
-    m.panels.picker = m.panels.picker.filter(|_| shown.is_some());
-    input.picker_rect = shown.map(|(r, _)| r);
+    m.picker.file = m.picker.file.filter(|_| input.hits.picker_rect.is_some());
     frame.present()?;
     // the scene was drawn before the picker: again, with the new color
-    let color = match (m.panels.picker, shown, color) {
-        (Some(id), Some((_, true)), Some(tint)) => Some((id, tint)),
-        _ => None,
-    };
+    let color = m.picker.file.zip(tint).filter(|_| changed);
     Ok(Drawn {
         orbit,
         picked,
@@ -210,49 +203,16 @@ pub(crate) fn fit_window(view: &mut View, w: &Window) {
 
 // ========================================== Helpers ========================================== {{{
 
-/// The style of each layer drawn this frame, by its id, sizes in
-/// physical pixels at `dpr`.
-fn styles(m: &Model, dpr: f32) -> Vec<(LayerId, Style)> {
-    let per_file = file_styles(&m.display, m.doc.entries(), m.theme, dpr);
-    let files = m.doc.entries().iter().zip(per_file);
-    let styles = layer_styles(base_style(&m.display, dpr), files);
-    styles.into_iter().map(|(id, style)| (id.layer(), style)).collect()
-}
-
-/// What each file's legend row says of how it's drawn.
-fn looks(m: &Model) -> Vec<Option<Look>> {
-    let all = &m.display;
-    (m.doc.entries().iter())
-        .map(|f| {
-            let State::Shown { caps, tint, .. } = &f.state else { return None };
-            let s = settings(all, &f.overrides, caps, *tint);
-            Some(Look {
-                swatch: (s.color == ColorMode::Tint).then_some(s.tint),
-                size: legend_size(all, &s),
-                mode: legend_mode(all, &f.overrides, &s.color),
-            })
-        })
-        .collect()
-}
-
-/// The files N draws the normals of, by their place in the legend:
-/// shown, with normals on and some to draw.
-fn normals_on(m: &Model) -> Vec<usize> {
-    (m.doc.entries().iter().enumerate())
-        .filter(|(_, f)| {
-            let wanted = caps(f).is_some_and(|c| settings(&m.display, &f.overrides, c, [0.0; 3]).normals);
-            on(f) && wanted && !f.normals.1.is_empty()
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
 /// The normals for N of `f`, the `i`-th file in the legend: its points (a
-/// cloud's, kept for picking; a mesh's vertices) and their normals.
-fn file_normals(i: usize, f: &Entry) -> FileNormals<'_> {
-    let (vertices, normals) = &f.normals;
-    let points = f.cloud.as_ref().map_or(vertices, |c| &c.points);
-    (i, points.as_slice(), normals.as_slice())
+/// cloud's, kept for picking; a mesh's vertices) and their normals; None
+/// before its first piece.
+fn file_normals(i: usize, f: &Entry) -> Option<FileNormals<'_>> {
+    let geometry = f.geometry.as_ref()?;
+    let points = match geometry {
+        Geometry::Cloud { cloud, .. } => &cloud.points,
+        Geometry::Mesh { vertices, .. } => vertices,
+    };
+    Some((i, points.as_slice(), geometry.normals()))
 }
 
 /// N's lines of `files` as the view's camera sees them, `visible` each

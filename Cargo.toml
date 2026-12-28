@@ -29,9 +29,9 @@ three-d = { version = "0.19", default-features = false, features = ["egui-gui"] 
 egui = { version = "0.34", default-features = false }
 three-d-asset = { version = "0.10", features = ["gltf", "obj", "data-url", "png", "jpeg"] }
 # no "stl": tridi-formats reads STL itself, flat and as a stream
-# three-d-asset's own: the files a model names, which tridi's model.rs reads itself
+# three-d-asset's own: the files a model names, which tridi's load/asset.rs reads itself
 gltf = "1"
-# a texture in a glTF's data URI, decoded to be reduced (model.rs); three-d-asset's own
+# a texture in a glTF's data URI, decoded to be reduced (load/asset.rs); three-d-asset's own
 data-url = "0.3"
 wavefront_obj = "11"
 winit = "0.30"
@@ -46,7 +46,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
 # the picks copied to the clipboard (Wayland through data-control, else X11)
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
-# the desktop's light/dark from the freedesktop portal (tridi's scheme.rs); no tokio, `block_on` drives it
+# the desktop's light/dark from the freedesktop portal (tridi's color/scheme.rs); no tokio, `block_on` drives it
 zbus = { version = "6.6", default-features = false, features = ["default-rt", "proxy"] }
 futures-lite = { version = "2", default-features = false, features = ["std"] }
 cc = "1.2"

@@ -52,37 +52,75 @@ way, down this list, and nothing depends on `tridi-cli`:
   the PNG), `desktop.rs` is `tridi theme` with the thumbnail cache. clap,
   eyre, tracing-subscriber and image live here only. The `.deb` metadata is
   in its `Cargo.toml`.
-- `crates/tridi/` — the viewer as a library: `show` and `Viewer`. The
-  window in `src/viewer/`: `mod.rs` the API; `document.rs` the files by
-  id and what a piece read or a file all in does to them; `input.rs` keys
-  and mouse into `Action`s; `action.rs` `apply`, the one place the model
-  changes, and the display rules; `frame.rs` a frame and what it reads
-  back; `services.rs` the clipboard and screenshots; `app.rs` the event
-  loop; `load.rs` the loader threads; `window.rs` opens the window;
-  `gestures.rs` the click and double click, which drag pans and the
-  wheel's units; `overlay.rs` the legend and keys; `normals.rs` the
-  normals lines. The view, no GL, in `src/camera/`: `mod.rs` its state
-  and `act`, the one place an action changes it; `views.rs` the views and
-  how a box is framed, the projection and field of view; `navigate.rs`
-  orbit, pan and zoom; `project.rs` points to screen pixels and back;
-  `copied.rs` the view as text. Picking, no GL either, in `src/pick/`,
-  which never imports `viewer/`: `mod.rs` the picks, their panel's state
-  and `act`, the one place an action changes them; `find.rs` the point or
-  the mesh under the cursor; `list.rs` the lines on stdout and the
-  clipboard, the markers and the panel's rows. What a file is (a cloud or
-  a mesh, which way is up) in `model.rs`, and its id in `file_id.rs`; the
-  math and asset types in `math.rs`; the coloring rules and the two
-  themes in `color.rs` and `theme.rs`. Behind the `thumbnail` feature, for
-  `tridi-cli` only and outside the semver promise: `thumbnail.rs`. The
-  `step` feature (default) brings in `tridi-step`.
+- `crates/tridi/` — the viewer as a library, `show` and `Viewer`; its
+  modules, one a concept, are listed here from the top down:
+  - `src/viewer/` — the window, what keys and mouse do, its frames.
+    - the API, and `KEYS`, the help: `mod.rs`
+    - which key does what: `keymap.rs`, one row a key
+    - what is a click, which drag pans, the wheel's steps: `gestures.rs`
+    - keys and mouse into `Action`s, by what is under the cursor:
+      `input.rs`
+    - where an `Action` changes the model: `action.rs`, whose `apply`
+      hands each one to its concept's `act`
+    - a frame and what is read back from it: `frame.rs`
+    - the clipboard, screenshots and the note on them: `services.rs`
+    - the event loop: `app.rs`; the window: `window.rs`; the loader
+      threads: `loader.rs`; the normals' lines: `normals.rs`
+  - `src/viewer/ui/` — the panels drawn over the scene, one a file.
+    - which show, `draw`, which draws them all, and where a click can
+      land: `mod.rs`
+    - the legend: `legend.rs`; the keys and the bottom lines: `help.rs`;
+      the picks panel: `picks.rs`; the picks' markers and the normals'
+      lines: `marks.rs`
+    - the color picker, all of it (state, actions, widget, its hold on
+      the mouse): `picker.rs`
+  - `src/display/` — how the files are drawn, no GL.
+    - the settings for all files, joined with a file's own, and the color
+      modes a file offers: `mod.rs`
+    - each layer's style, whose normals are drawn, what a legend row
+      says: `styles.rs`
+    - what a user can do to them: `act.rs`
+  - `src/pick/` — the points picked, no GL; never imports `viewer/`.
+    - the picks, their panel's state and `act`: `mod.rs`
+    - the point or the mesh under the cursor: `find.rs`
+    - the lines on stdout and the clipboard, the markers, the panel's
+      rows: `list.rs`
+  - `src/camera/` — the view, no GL.
+    - its state and `act`: `mod.rs`
+    - the fixed views, framing a box, projection and field of view:
+      `views.rs`
+    - orbit, pan and zoom: `navigate.rs`; points to screen pixels and
+      back: `project.rs`; the view as text: `copied.rs`
+  - `src/document.rs` — the files open, each by its id: what it can show
+    (so its auto color) and its own settings, a piece made ready for the
+    scene, what a loader's end does to it, and turning files off and on.
+  - `src/load/` — from a file on disk to a cloud or a mesh.
+    - which reader, which way is up, the normals among the fields:
+      `mod.rs`
+    - what it is read for, and the memory budgets: `purpose.rs`
+    - glTF and OBJ through three-d-asset: `asset.rs`; one too big to
+      read whole: `streamed.rs`, its bytes `buffers.rs`; the files a
+      model names: `folder.rs`
+    - meshes made ready, their normals and box: `mesh.rs`; a model's
+      parts into few: `merge.rs`; a texture reduced: `texture.rs`
+  - `src/color/` — what colors mean.
+    - the color modes: `mod.rs`; the two themes: `theme.rs`; the
+      desktop's light or dark: `scheme.rs`
+  - `src/thumbnail.rs` — what `tridi thumb` draws, behind the `thumbnail`
+    feature, for `tridi-cli` only and outside the semver promise.
+  - `src/math.rs`, `src/file_id.rs`, `src/count.rs` — the leaves: the
+    math and asset types, a file's id, how a count is written.
+
+  The `step` feature (default) brings in `tridi-step`.
 - `crates/tridi-render/` — the scene, drawn with OpenGL through three-d.
   It depends on nothing of tridi's, and no other crate names a type of
   three-d or glutin (CI checks it): `layer.rs` a layer's id, data and
   style, `scene.rs` the layers by id, `points.rs` clouds with eye-dome
   lighting and the color ranges (`shaders/`), `mesh.rs`, `guides.rs` the
-  triad and grid, `bounds.rs` a file's box (pure math), `readback.rs` the
-  depth read back from a drawn frame, `surface.rs` a window, its GL surface
-  and a frame on it, panels included. Behind the `headless` feature, which
+  triad and grid, `smooth.rs` the smooth shading of a mesh read flat,
+  `bounds.rs` a file's box (pure math), `readback.rs` the depth read back
+  from a drawn frame, `surface.rs` a window, its GL surface and a frame on
+  it, panels included. Behind the `headless` feature, which
   `tridi`'s `thumbnail` turns on: `headless.rs`, the headless EGL context
   on the right GPU, and `offscreen.rs`, `Offscreen`, which owns it and
   draws on it.
@@ -92,9 +130,16 @@ way, down this list, and nothing depends on `tridi-cli`:
   `build.rs`; `src/parent.rs` runs the helper with its deadline and reads
   what it sends, `src/helper.rs` holds the embedded executable, `src/lib.rs`
   the API.
-- `crates/tridi-formats/` — the point cloud readers, one file per format
-  (pcd, ply, off, xyz/xyzrgb/pts). Every byte is untrusted, and the crate
-  depends on nothing of tridi's, so the fuzz targets build it alone.
+- `crates/tridi-formats/` — the point cloud readers. Every byte is
+  untrusted, and the crate depends on nothing of tridi's, so the fuzz
+  targets build it alone.
+  - which reader an extension gets, and what a read keeps: `read.rs`;
+    what it gives: `cloud.rs`; its errors: `lib.rs`
+  - one file a format: `pcd.rs`, `ply.rs`, `off.rs`, `text.rs`
+    (xyz/xyzrgb/pts); what they share: `header.rs`, `scalar.rs`
+  - which records a budgeted read keeps: `sample.rs`
+  - STL and OBJ as streams, for `tridi`'s meshes: `mesh.rs`; a mesh past
+    its budget welded onto a grid: `weld.rs`
 - `share/` — the thumbnailer entry, MIME types, `.desktop`, AppStream
   metainfo and app icon that `tridi-cli` embeds. The packages install what
   `tridi generate --install-root` stages from them, with the man pages,
@@ -123,6 +168,55 @@ way, down this list, and nothing depends on `tridi-cli`:
 - `scripts/` — `samples.py` writes the synthetic files behind the
   screenshots, `record.sh` records the GIFs on niri.
 
+Dependencies go one way in `tridi` too: `load/` and `camera/` use
+`math.rs`, `color/` uses none of the others, `pick/` uses `camera/`,
+`document.rs` uses `load/` and `color/`, `display/` uses `document.rs` and
+`color/`, `thumbnail.rs` uses `camera/`, `color/` and `load/`, and
+`viewer/` uses them all. None of them imports `viewer/`. Only
+`tridi-render` names three-d and glutin, which CI checks; `tridi` takes its
+math and asset types from three-d-asset, which draws nothing.
+
+### Where a change goes
+
+- A new key: a row in `viewer/keymap.rs`, its line in `KEYS`
+  (`viewer/mod.rs`) and in the README's "Use"; a named key (F5) also in
+  `NAMED`; a new action is a variant of its concept's action enum and an
+  arm of its `act`. `keymap.rs`'s tests catch a key bound twice, a key
+  tridi doesn't read and a help label `KEYS` lacks.
+- A new mouse gesture: what makes it in `viewer/gestures.rs`, the `Action`
+  it gives in `viewer/input.rs`, its line in `KEYS` and in the README.
+- A new thing to do with picked points: a `PickAction` and its arm in
+  `pick/mod.rs`'s `act`, its binding in `keymap.rs` or `input.rs`; what it
+  leaves to the OS or the GL, a field of `PickEffects`, which `apply`
+  hands on as one of `Effects` (both in `viewer/action.rs`) and `App::act`
+  (`viewer/app.rs`) does: a field either forgets doesn't compile. What the
+  GL must read goes through `Reads` and comes back in `Drawn`
+  (`viewer/frame.rs`).
+- A new way to color: a `ColorMode` (`color/mod.rs`), its place in C's
+  order in `MODES`, which files offer it in `modes` and its `Shade` in
+  `shade` (all in `display/mod.rs`), its name in `viewer/ui/legend.rs`,
+  the `Shade` itself in `tridi-render` (`layer.rs`, `points.rs`,
+  `shaders/`), and the README's `C` row. The compiler catches a miss in
+  the code: a `match` without it, or, left out of `MODES`, a variant never
+  constructed.
+- A new panel: a file in `viewer/ui/`, called from `draw` in its `mod.rs`;
+  what it shows, a field of `UiFrame`, filled in `viewer/frame.rs`; turned
+  on and off, `Panels` and `PanelAction`; clickable, `Hits` and `input.rs`.
+- A new cloud format: its reader in `tridi-formats`, an arm in `read.rs`,
+  a fuzz target in `fuzz/`; then the lists of what tridi opens: `EXTS`
+  (`tridi-cli/src/desktop.rs`), the `.thumbnailer`, `.desktop` and MIME
+  files in `share/`, `FORMATS` in `tridi-cli/src/main.rs`, the READMEs.
+  The test `every_type_has_a_definition` catches a type the thumbnailer
+  names and `tridi.xml` lacks.
+- A new mesh format: an arm in `load/mod.rs`'s `load`, its reader in
+  `load/` (in `tridi-formats` if it streams, as STL), bounded by its
+  `Purpose`; then the same lists and test as for a cloud.
+- Another renderer: `crates/tridi-render/`, behind the API its `lib.rs`
+  exports, which `viewer/`, `display/`, `thumbnail.rs`, `document.rs`,
+  `camera/navigate.rs`, `file_id.rs` and `lib.rs` (it re-exports
+  `RenderError`) use; the GL crates named in CI's boundary step
+  (`.github/workflows/ci.yml`) change with it.
+
 Every source file has the same sections in the same order (imports,
 constants, errors, the main type, helpers, tests), each fenced by a
 `// ==== Title ==== {{{` banner that folds in vim.
@@ -132,8 +226,9 @@ constants, errors, the main type, helpers, tests), each fenced by a
 The point cloud parsers read whatever file Nautilus lists, so they are
 fuzzed: `cargo install cargo-fuzz`, then from `fuzz/`,
 `mkdir -p corpus/pcd && cargo +nightly fuzz run -O pcd corpus/pcd seeds/pcd`
-(or `ply`, `off`, `text`). New inputs go to the first folder, `corpus/`
-(ignored), so the seeds stay as committed. A crash lands in
+(or `ply`, `off`, `text`; `stl` and `obj` too, with no seeds). New inputs
+go to the first folder, `corpus/` (ignored), so the seeds stay as
+committed. A crash lands in
 `fuzz/artifacts/`; it becomes a test in `crates/tridi-formats/src/`, next to the reader.
 
 ## Commits

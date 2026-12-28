@@ -8,9 +8,8 @@ use tridi_render::{Input, Offscreen, PointsIn, Shade, Style};
 use crate::{
     LIGHT, LoadError, RenderError,
     camera::views::iso,
-    color::{auto_shade, own_colors},
-    model::{Item, Purpose, is_gltf, load, up_for},
-    theme::THUMB_RAMP,
+    color::theme::THUMB_RAMP,
+    load::{Item, Purpose, is_gltf, load, up_for},
 };
 
 // }}}
@@ -51,7 +50,7 @@ pub fn thumbnail(path: &Path, size: u32) -> ThumbnailResult<Thumbnail> {
             // one file: its own colors, else the Z ramp; no fields nor
             // normals, which it doesn't show, to upload
             Item::Cloud(c, _) => {
-                let shade = auto_shade(own_colors(&c, None).is_some(), false);
+                let shade = if c.colors.is_some() { Shade::Rgb } else { Shade::Height };
                 let points = PointsIn {
                     points: c.points.into(),
                     colors: c.colors,

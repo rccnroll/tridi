@@ -25,23 +25,28 @@ use winit::{
 
 use super::{
     Shown, ViewError, ViewResult, Viewer,
-    action::{Action, Effects, Model, Panels, apply},
-    document::{Document, Finished},
+    action::{Action, Effects, Model, apply},
     frame::{self, Mirror, Reads, fit_window},
-    input::{self, mouse_button, wheel, wheel_either},
-    load::{Generation, Ready, Source, Upload, UserEvent, load_all},
+    gestures::{mouse_button, wheel, wheel_either},
+    input,
+    loader::{Generation, Source, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
+    ui::{
+        Panels,
+        picker::{self, Picker, PickerAction},
+    },
     window::{self, scale, with_event_loop},
 };
 use crate::{
     LoadError, Theme,
     camera::{View, ViewAction, copied::parse_view},
+    color::scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
     display::Display,
+    document::{Document, Finished, Piece, Upload},
     file_id::FileId,
-    model::{LoadResult, is_gltf, up_for},
+    load::{LoadResult, is_gltf, up_for},
     pick::{PickAction, Picks},
-    scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
 };
 
 // }}}
@@ -73,11 +78,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     for s in &sources {
         doc.add(s.name(), s.given());
     }
-    // a file's tint is its id's, taken as it came in: the order they
-    // finish in changes nothing
-    let jobs: Vec<_> = (doc.entries().iter().zip(sources))
-        .map(|(e, s)| (e.id, theme.tint(e.id.tint_index()), s))
-        .collect();
+    let jobs: Vec<_> = (doc.entries().iter().zip(sources)).map(|(e, s)| (e.id, s)).collect();
     let generation = Generation::next();
     let mut app = App {
         generation,
@@ -86,6 +87,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
                 legend: doc.entries().len() > 1,
                 ..Panels::default()
             },
+            picker: Picker::default(),
             doc,
             picks: Picks::default(),
             view: View::new(up),
@@ -132,7 +134,7 @@ struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,
     /// the files and their picks, the view, the display settings, the
-    /// panels and the theme: what an action changes
+    /// panels, the color picker and the theme: what an action changes
     model: Model,
     /// the keyboard's and the mouse's state, and what the last frame drew
     /// that a click can land on
@@ -162,8 +164,8 @@ struct App {
 
 impl App {
     /// A piece read: into the scene, the window opened if it's the first.
-    fn part(&mut self, event_loop: &ActiveEventLoop, id: FileId, r: Ready) {
-        let upload = self.model.doc.piece(id, r, self.model.theme);
+    fn part(&mut self, event_loop: &ActiveEventLoop, id: FileId, p: Piece) {
+        let upload = self.model.doc.piece(id, p);
         if let Err(e) = self.show(event_loop, id, upload) {
             self.err = Some(e);
             return event_loop.exit();
@@ -173,7 +175,7 @@ impl App {
 
     /// A file all in: what it is told on stdout, or why it failed.
     fn done(&mut self, event_loop: &ActiveEventLoop, id: FileId, result: LoadResult<usize>) {
-        match self.model.doc.finish(id, result) {
+        match self.model.doc.finish(id, result, self.model.theme) {
             Some(Finished::Shown(line)) => tell(&mut *self.out, format_args!("{line}")),
             Some(Finished::Failed(name, e)) => {
                 warn!("{name}: {}", chain(&e));
@@ -307,7 +309,7 @@ impl App {
             self.request_redraw();
         }
         if let Some((id, c)) = drawn.color {
-            self.act(event_loop, Action::PickColor(id, c));
+            self.act(event_loop, Action::Picker(PickerAction::Picked(id, c)));
         }
         if let Some(p) = drawn.picked {
             self.act(event_loop, Action::Pick(PickAction::Surface(p)));
@@ -342,7 +344,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         match event {
-            UserEvent::Part { id, ready, .. } => self.part(event_loop, id, *ready),
+            UserEvent::Part { id, piece, .. } => self.part(event_loop, id, *piece),
             UserEvent::Done { id, result, .. } => self.done(event_loop, id, result),
             UserEvent::Scheme(scheme) if self.follow => self.act(event_loop, Action::SetTheme(theme_of(Some(scheme)))),
             // a forced theme stays
@@ -360,11 +362,18 @@ impl ApplicationHandler<UserEvent> for App {
         let dpr = scale(surface.window());
         let icon = self.input.icon();
         // the picker open: the mouse is egui's
-        if let Some(a) = self.input.picker_event(&event, &self.model.panels, dpr) {
+        if let Some(a) = picker::capture(
+            &mut self.model.picker,
+            &event,
+            self.input.hits.picker_rect,
+            &mut self.input.cursor,
+            self.input.mods,
+            dpr,
+        ) {
             // the pointer kept right for when the picker closes
             self.set_icon(icon);
             return match a {
-                Some(a) => self.act(event_loop, a),
+                Some(a) => self.act(event_loop, Action::Picker(a)),
                 None => self.request_redraw(),
             };
         }

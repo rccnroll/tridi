@@ -1,10 +1,29 @@
-//! What the viewer shows and how: one [`Display`] for all files, one
-//! [`Overrides`] per file, and the rules that turn them into the
-//! [`Settings`] a layer is drawn with. Pure data, no GL.
+//! What the viewer shows and how: one [`Display`] for all files, and
+//! the rules that turn it and a file's [`Overrides`] into the [`Settings`] a
+//! layer is drawn with. Pure data, no GL. Each file's style and what
+//! its legend row says are in `styles`, what a user can do to them in `act`.
+
+// ======================================== Sub-modules ======================================== {{{
+
+mod act;
+pub(crate) mod styles;
+
+// }}}
+
+// ======================================== Re-exports ========================================= {{{
+
+pub(crate) use act::{DisplayAction, Switch, act, pick_tint};
+
+// }}}
 
 // ========================================== Imports ========================================== {{{
 
 use tridi_render::Shade;
+
+use crate::{
+    color::ColorMode,
+    document::{Caps, Overrides},
+};
 
 // }}}
 
@@ -21,39 +40,22 @@ pub(crate) const STEP_MIN: i32 = -3;
 
 pub(crate) const STEP_MAX: i32 = 10;
 
+/// The order C steps through the modes, a file's fields after them by name.
+/// A mode forgotten in `modes` doesn't compile; one forgotten here is never
+/// constructed, which the compiler warns of.
+const MODES: [ColorMode; 7] = [
+    ColorMode::Auto,
+    ColorMode::Rgb,
+    ColorMode::Tint,
+    ColorMode::Normals,
+    ColorMode::Axis(0),
+    ColorMode::Axis(1),
+    ColorMode::Axis(2),
+];
+
 // }}}
 
 // ============================================ Types ========================================== {{{
-
-/// How a layer's points are colored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ColorMode {
-    /// Today's rule for the file, see [`Caps::auto`].
-    Auto,
-    /// The file's own colors (a mesh's material).
-    Rgb,
-    /// One flat color per file.
-    Tint,
-    /// The normal's direction.
-    Normals,
-    /// The theme's scale along an axis: 0 x, 1 y, 2 z.
-    Axis(usize),
-    /// The theme's scale over a scalar field, by name.
-    Field(String),
-    /// The theme's two-color height ramp along Z: what `Auto` is for one
-    /// file without colors. Never a step of C: Z is the scale.
-    Height,
-}
-
-/// What a file can show, known once it's read.
-pub(crate) struct Caps {
-    pub mesh: bool,
-    pub rgb: bool,
-    pub normals: bool,
-    pub fields: Vec<String>,
-    /// What `Auto` means for this file: never `Auto` itself.
-    pub auto: ColorMode,
-}
 
 /// The all-files value of every setting.
 #[expect(clippy::struct_excessive_bools, reason = "four independent switches, set by four keys")]
@@ -81,20 +83,6 @@ impl Default for Display {
     }
 }
 
-/// One file's own values, each falling back to [`Display`].
-#[derive(Default)]
-pub(crate) struct Overrides {
-    /// the point size in steps from all files' (`Display::size_step`), so
-    /// it follows theirs
-    pub size_offset: Option<i32>,
-    pub color: Option<ColorMode>,
-    pub tint: Option<[f32; 3]>,
-    pub wire: Option<bool>,
-    pub other_shading: Option<bool>,
-    pub cull: Option<bool>,
-    pub normals: Option<bool>,
-}
-
 /// The settings a layer is drawn with: color never `Auto`, never a mode the file lacks.
 #[expect(clippy::struct_excessive_bools, reason = "four independent switches, set by four keys")]
 pub(crate) struct Settings {
@@ -120,32 +108,30 @@ pub(crate) fn point_size(step: i32) -> f32 {
     POINT_SIZE * POINT_STEP.powi(step.clamp(STEP_MIN, STEP_MAX))
 }
 
-/// The modes a file offers, in the order C steps through them. A mesh has
-/// no ramps and no fields.
-pub(crate) fn modes(c: &Caps) -> Vec<ColorMode> {
-    use ColorMode::{Auto, Axis, Field, Normals, Rgb, Tint};
-    if c.mesh {
-        return vec![Auto, Rgb, Tint];
+/// The modes a file offers, in C's order. A mesh has no ramps and no fields.
+fn modes(c: &Caps) -> Vec<ColorMode> {
+    use ColorMode::{Auto, Axis, Field, Height, Normals, Rgb, Tint};
+    let offers = |m: &ColorMode| match m {
+        Auto | Tint => true,
+        Rgb => c.mesh || c.rgb,
+        Normals => !c.mesh && c.normals,
+        Axis(_) => !c.mesh,
+        // the fields come after these, by name; the height ramp is no step
+        Field(_) | Height => false,
+    };
+    let mut v: Vec<ColorMode> = MODES.into_iter().filter(offers).collect();
+    if !c.mesh {
+        let mut names: Vec<&String> = c.fields.iter().collect();
+        names.sort();
+        v.extend(names.into_iter().map(|n| Field(n.clone())));
     }
-    let mut v = vec![Auto];
-    if c.rgb {
-        v.push(Rgb);
-    }
-    v.push(Tint);
-    if c.normals {
-        v.push(Normals);
-    }
-    v.extend((0..3).map(Axis));
-    let mut names: Vec<&String> = c.fields.iter().collect();
-    names.sort();
-    v.extend(names.into_iter().map(|n| Field(n.clone())));
     v
 }
 
 /// The modes any file offers, in the same order: fields by name, so two
 /// files with `curvature` share one step.
-pub(crate) fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<ColorMode> {
-    use ColorMode::{Auto, Axis, Field, Normals, Rgb, Tint};
+fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<ColorMode> {
+    use ColorMode::Field;
     let per_file: Vec<Vec<ColorMode>> = all.into_iter().map(modes).collect();
     let any = |m: &ColorMode| per_file.iter().any(|v| v.contains(m));
     let mut names: Vec<&String> = per_file
@@ -155,28 +141,23 @@ pub(crate) fn union_modes<'a>(all: impl IntoIterator<Item = &'a Caps>) -> Vec<Co
         .collect();
     names.sort();
     names.dedup();
-    [Auto, Rgb, Tint, Normals, Axis(0), Axis(1), Axis(2)]
+    MODES
         .into_iter()
         .filter(any)
         .chain(names.into_iter().map(|n| Field(n.clone())))
         .collect()
 }
 
-/// The mode after `m` among `among`, wrapping; the first when `m` isn't there.
-pub(crate) fn next(m: &ColorMode, among: &[ColorMode]) -> ColorMode {
-    let i = among.iter().position(|x| x == m).map_or(0, |i| i + 1);
-    among.get(i).or_else(|| among.first()).cloned().unwrap_or(ColorMode::Auto)
-}
-
-/// A layer's effective settings: its overrides, else the all-files value.
-/// A mode the file lacks shows its auto; normals need normals, which a mesh
+/// A layer's effective settings: its overrides, else the all-files value,
+/// `tint` its file's base one, `several` whether other files are open. A
+/// mode the file lacks shows its auto; normals need normals, which a mesh
 /// always has.
-pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3]) -> Settings {
+pub(crate) fn settings(all: &Display, o: &Overrides, c: &Caps, tint: [f32; 3], several: bool) -> Settings {
     let wanted = o.color.as_ref().unwrap_or(&all.color);
     let color = if *wanted != ColorMode::Auto && modes(c).contains(wanted) {
         wanted.clone()
     } else {
-        c.auto.clone()
+        c.auto(several)
     };
     Settings {
         size: point_size(all.size_step.saturating_add(o.size_offset.unwrap_or(0))),
@@ -211,14 +192,15 @@ pub(crate) fn shade(m: &ColorMode, fields: &[String]) -> Shade {
 mod tests {
     use super::ColorMode::{Auto, Axis, Field, Height, Rgb, Tint};
     use super::*;
+    use crate::color::next;
 
     fn cloud(rgb: bool, normals: bool, fields: &[&str]) -> Caps {
         Caps {
             mesh: false,
             rgb,
+            one_color: false,
             normals,
             fields: fields.iter().map(|s| (*s).to_owned()).collect(),
-            auto: Height,
         }
     }
 
@@ -267,29 +249,23 @@ mod tests {
     }
 
     #[test]
-    fn next_from_a_mode_not_there_starts_over() {
-        assert_eq!(next(&Field("x".into()), &[Auto, Tint]), Auto);
-    }
-
-    #[test]
     fn mode_a_file_lacks_shows_auto() {
         let all = Display {
             color: Field("intensity".into()),
             ..Display::default()
         };
-        let s = settings(&all, &Overrides::default(), &cloud(true, false, &[]), [0.1; 3]);
+        let s = settings(&all, &Overrides::default(), &cloud(false, false, &[]), [0.1; 3], false);
         assert_eq!(s.color, Height); // its auto
         let mesh = Caps {
             mesh: true,
             rgb: true,
-            auto: Rgb,
             ..cloud(false, false, &[])
         };
         let all = Display {
             color: Axis(0),
             ..Display::default()
         };
-        assert_eq!(settings(&all, &Overrides::default(), &mesh, [0.1; 3]).color, Rgb);
+        assert_eq!(settings(&all, &Overrides::default(), &mesh, [0.1; 3], false).color, Rgb);
     }
 
     #[test]
@@ -301,7 +277,7 @@ mod tests {
         };
         let mut all = Display::default();
         all.color = next(&all.color, &modes(&cloud(true, false, &[])));
-        let s = settings(&all, &o, &cloud(true, false, &[]), [0.3; 3]);
+        let s = settings(&all, &o, &cloud(true, false, &[]), [0.3; 3], false);
         assert_eq!((s.color, s.size, s.tint), (Tint, point_size(5), [0.3; 3]));
     }
 
@@ -311,12 +287,12 @@ mod tests {
             normals: true,
             ..Display::default()
         };
-        assert!(!settings(&all, &Overrides::default(), &cloud(false, false, &[]), [0.0; 3]).normals);
+        assert!(!settings(&all, &Overrides::default(), &cloud(false, false, &[]), [0.0; 3], false).normals);
         let mesh = Caps {
             mesh: true,
             ..cloud(false, false, &[])
         };
-        assert!(settings(&all, &Overrides::default(), &mesh, [0.0; 3]).normals);
+        assert!(settings(&all, &Overrides::default(), &mesh, [0.0; 3], false).normals);
     }
 
     #[test]

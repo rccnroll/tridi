@@ -1,10 +1,10 @@
-//! A file's id in a window: what the viewer's document and its picks name a
+//! A file's id in a window: what the document and the picks name a
 //! file by, and its layer in the GPU scene after it, so none of them hangs on
 //! its place in a list.
 
 use tridi_render::LayerId;
 
-/// A file's id, minted by the viewer's document and never reused in a run.
+/// A file's id, minted by the document and never reused in a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct FileId(pub(crate) u32);
 
