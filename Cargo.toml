@@ -26,7 +26,7 @@ libc = "0.2"
 # no "window": it pins winit 0.28, whose title bar GNOME at scale 2 rejects
 three-d = { version = "0.19", default-features = false, features = ["egui-gui"] }
 # three-d's own version of it, named directly by the panels and the legend
-egui = { version = "0.34", default-features = false }
+egui = { version = "0.35", default-features = false }
 three-d-asset = { version = "0.10", features = ["gltf", "obj", "data-url", "png", "jpeg"] }
 # no "stl": tridi-formats reads STL itself, flat and as a stream
 # three-d-asset's own: the files a model names, which tridi's load/asset.rs reads itself
