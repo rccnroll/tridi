@@ -3,10 +3,15 @@
 
 // ========================================== Imports ========================================== {{{
 
-use super::{PANEL_ALPHA, legend::points_text, panel};
+use super::{
+    PANEL_ALPHA,
+    legend::{mode_label, points_text, switch_label},
+    panel,
+};
 use crate::{
     camera::views::FOV,
-    display::point_size,
+    color::ColorMode,
+    display::{Switch, point_size},
     document::{Entry, State},
     viewer::KEYS,
 };
@@ -71,9 +76,9 @@ fn keys_grid(ui: &mut egui::Ui, id: &str, lines: &[&str]) {
 
 // ======================================== Bottom lines ======================================= {{{
 
-/// Bottom left, dim, on one row that never wraps: without `help`, a hint
-/// that ? shows the keys; then the status line (`status`, when there's one).
-pub(super) fn hint(ui: &egui::Ui, files: &[Entry], help: bool, status: &str) {
+/// Bottom left, dim, on rows that never wrap: the `status` lines, the last
+/// one beside the hint that ? shows the keys (not with `help` on).
+pub(super) fn hint(ui: &egui::Ui, files: &[Entry], help: bool, status: &[String]) {
     let loading = files
         .iter()
         .any(|f| matches!(f.state, State::Loading | State::Shown { loading: true, .. }));
@@ -82,43 +87,85 @@ pub(super) fn hint(ui: &egui::Ui, files: &[Entry], help: bool, status: &str) {
         .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -12.0])
         .interactable(false)
         .show(ui.ctx(), |ui| {
+            let (last, above) = status.split_last().map_or((None, status), |(l, a)| (Some(l), a));
+            for line in above {
+                dim(ui, line);
+            }
             ui.horizontal(|ui| {
                 if !help {
                     dim(ui, if loading { "loading…   ?  keys" } else { "?  keys" });
                     ui.add_space(STATUS_GAP);
                 }
-                if !status.is_empty() {
-                    dim(ui, status);
+                if let Some(line) = last {
+                    dim(ui, line);
                 }
             });
         });
 }
 
-/// The status line: what differs from the start, in this order,
-/// orthographic, the field of view (`fov`, degrees), all files' point size
-/// (`size_step`), an orbit around a double-clicked point (`orbit_point`) and
-/// the grid's step (`grid`, while it's shown), joined by " · "; empty when
-/// nothing does.
-pub(crate) fn status_line(ortho: bool, fov: f32, size_step: i32, orbit_point: bool, grid: Option<f32>) -> String {
-    let mut parts = vec![];
-    if ortho {
-        parts.push("orthographic".to_owned());
+/// What the bottom lines say: every setting that isn't at its start and
+/// that nothing else in the window names.
+#[derive(Default)]
+pub(crate) struct Status<'a> {
+    pub(crate) ortho: bool,
+    /// degrees
+    pub(crate) fov: f32,
+    /// an orbit around a double-clicked point
+    pub(crate) orbit_point: bool,
+    /// the grid's step, while it's shown
+    pub(crate) grid: Option<f32>,
+    /// all files' point size
+    pub(crate) size_step: i32,
+    /// all files' color mode and how many files are off: None and 0 while
+    /// the legend is there to say them
+    pub(crate) color: Option<&'a ColorMode>,
+    pub(crate) files_off: usize,
+    /// W S B N: the ones on for all files
+    pub(crate) switches: Vec<Switch>,
+}
+
+impl Status<'_> {
+    /// How the files are drawn, then the view, each joined by " · " and
+    /// left out when it's all at the start.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        [self.drawing(), self.view()].into_iter().filter(|l| !l.is_empty()).collect()
     }
-    // as shown: a field of view a touchpad left at 45.2° is the start's
-    let degrees = format!("{fov:.0}");
-    if degrees != format!("{FOV:.0}") {
-        parts.push(format!("fov {degrees}°"));
+
+    fn drawing(&self) -> String {
+        let mut parts = vec![];
+        if self.size_step != 0 {
+            parts.push(points_text(point_size(self.size_step)));
+        }
+        if let Some(m) = self.color.filter(|m| **m != ColorMode::Auto) {
+            parts.push(format!("color {}", mode_label(m)));
+        }
+        parts.extend(self.switches.iter().map(|&s| switch_label(s, true).to_owned()));
+        match self.files_off {
+            0 => {}
+            1 => parts.push("1 file off".to_owned()),
+            n => parts.push(format!("{n} files off")),
+        }
+        parts.join(" · ")
     }
-    if size_step != 0 {
-        parts.push(points_text(point_size(size_step)));
+
+    fn view(&self) -> String {
+        let mut parts = vec![];
+        if self.ortho {
+            parts.push("orthographic".to_owned());
+        }
+        // as shown: a field of view a touchpad left at 45.2° is the start's
+        let degrees = format!("{:.0}", self.fov);
+        if degrees != format!("{FOV:.0}") {
+            parts.push(format!("fov {degrees}°"));
+        }
+        if self.orbit_point {
+            parts.push("orbit around a point".to_owned());
+        }
+        if let Some(step) = self.grid {
+            parts.push(format!("grid {}", compact(step)));
+        }
+        parts.join(" · ")
     }
-    if orbit_point {
-        parts.push("orbit around a point".to_owned());
-    }
-    if let Some(step) = grid {
-        parts.push(format!("grid {}", compact(step)));
-    }
-    parts.join(" · ")
 }
 
 /// A number in six significant digits at most, as C's `%g`: no trailing
@@ -181,27 +228,57 @@ mod tests {
         assert_eq!(help_split(&["A", "a  1"]), 0, "one group: all in the right column");
     }
 
+    const START: Status = Status {
+        ortho: false,
+        fov: FOV,
+        orbit_point: false,
+        grid: None,
+        size_step: 0,
+        color: None,
+        files_off: 0,
+        switches: vec![],
+    };
+
+    /// Every part on, each at its longest.
+    fn full() -> Status<'static> {
+        Status {
+            ortho: true,
+            fov: 60.0,
+            orbit_point: true,
+            grid: Some(20.0),
+            size_step: STEP_MAX,
+            color: Some(&ColorMode::Normals),
+            files_off: 12,
+            switches: Switch::ALL.into(),
+        }
+    }
+
     #[test]
-    fn status_line_says_only_what_changed() {
-        assert_eq!(status_line(false, FOV, 0, false, None), "", "the start: no line");
-        assert_eq!(status_line(true, FOV, 0, false, None), "orthographic");
-        assert_eq!(status_line(false, 30.0, 0, false, None), "fov 30°");
-        assert_eq!(status_line(false, 45.2, 0, false, None), "", "45.2° shows as the start's");
-        assert_eq!(status_line(false, FOV, 1, false, None), "points 2.5 px");
-        assert_eq!(status_line(false, FOV, -1, false, None), "points 1.6 px");
-        assert_eq!(status_line(false, FOV, 0, true, None), "orbit around a point");
-        assert_eq!(status_line(false, FOV, 0, false, Some(0.5)), "grid 0.5");
+    fn status_says_only_what_changed() {
+        let none: [&str; 0] = [];
+        assert_eq!(START.lines(), none, "the start: no line");
+        assert_eq!(Status { ortho: true, ..START }.lines(), ["orthographic"]);
+        assert_eq!(Status { fov: 30.0, ..START }.lines(), ["fov 30°"]);
+        assert_eq!(Status { fov: 45.2, ..START }.lines(), none, "45.2° shows as the start's");
+        assert_eq!(Status { size_step: 1, ..START }.lines(), ["points 2.5 px"]);
+        assert_eq!(Status { size_step: -1, ..START }.lines(), ["points 1.6 px"]);
+        let auto = Some(&ColorMode::Auto);
+        assert_eq!(Status { color: auto, ..START }.lines(), none);
+        assert_eq!(Status { files_off: 1, ..START }.lines(), ["1 file off"]);
         assert_eq!(
-            status_line(true, 50.0, 2, true, Some(20.0)),
-            "orthographic · fov 50° · points 3.1 px · orbit around a point · grid 20"
+            full().lines(),
+            [
+                "points 18.6 px · color normals · wireframe · shading flipped · back faces hidden · normal lines · 12 files off",
+                "orthographic · fov 60° · orbit around a point · grid 20"
+            ]
         );
     }
 
-    // all five parts, on an 800 px window: one row with the hint, never wrapped
+    // every part, on an 800 px window: two rows with the hint, never wrapped
     #[test]
-    fn status_line_is_one_row_with_the_hint() {
+    fn status_is_two_rows_with_the_hint() {
         let ctx = egui::Context::default();
-        let status = status_line(true, 60.0, STEP_MAX, true, Some(20.0));
+        let status = full().lines();
         let mut row = 0.0;
         for _ in 0..3 {
             let input = egui::RawInput {
@@ -216,7 +293,7 @@ mod tests {
             }));
         }
         let r = ctx.memory(|m| m.area_rect(egui::Id::new("hint"))).unwrap();
-        assert!(r.height() < 1.5 * row, "wrapped: {} px high, a row is {row}", r.height());
+        assert!(r.height() < 2.8 * row, "wrapped: {} px high, a row is {row}", r.height());
         assert!(r.width() > 400.0 && r.max.x <= 800.0, "{r:?}");
     }
 

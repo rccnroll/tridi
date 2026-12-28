@@ -8,7 +8,7 @@ use super::{OFF_ALPHA, Places, panel};
 use crate::{
     color::ColorMode,
     count,
-    display::styles::Look,
+    display::{Switch, styles::Look},
     document::{Entry, State},
     file_id::FileId,
 };
@@ -25,8 +25,8 @@ const SWATCH_SLACK: f32 = 2.0;
 // =========================================== Legend ========================================== {{{
 
 /// The legend, top left: each file with its tint, its size, and from `looks`
-/// (one per file) its points' size in px if not the others' and its color
-/// mode if not auto; the ones turned off, still loading or failed dimmed, the
+/// (one per file) its points' size in px if not the others', its color mode
+/// if not auto and its own switches (W S B N) if not the others'; the ones turned off, still loading or failed dimmed, the
 /// one under the cursor (`hover`) in bold. Returns the rows and their file,
 /// and the swatches of the files shown and their file.
 pub(super) fn legend(ui: &egui::Ui, files: &[Entry], looks: &[Option<Look>], hover: Option<FileId>) -> (Places<FileId>, Places<FileId>) {
@@ -52,10 +52,14 @@ pub(super) fn legend(ui: &egui::Ui, files: &[Entry], looks: &[Option<Look>], hov
                         let colors = look
                             .and_then(|l| l.mode.as_ref())
                             .map_or_else(String::new, |m| format!(", {}", mode_label(m)));
+                        let own: Vec<&str> = (look.iter().flat_map(|l| &l.switches))
+                            .flat_map(|&(s, on)| [", ", switch_label(s, on)])
+                            .collect();
+                        let own = own.concat();
                         (
                             f.visible,
                             look.and_then(|l| l.swatch),
-                            format!("{}{size}{colors}{more}", f.counted(*count, caps.unit(), count::short)),
+                            format!("{}{size}{colors}{own}{more}", f.counted(*count, caps.unit(), count::short)),
                         )
                     }
                     State::Loading => (false, None, "loading…".to_owned()),
@@ -91,8 +95,23 @@ pub(super) fn legend(ui: &egui::Ui, files: &[Entry], looks: &[Option<Look>], hov
     (rows, swatches)
 }
 
-/// A color mode as the legend names it.
-fn mode_label(m: &ColorMode) -> &str {
+/// A switch (W S B N) turned on or off, as the legend and the status line say it.
+pub(super) fn switch_label(s: Switch, on: bool) -> &'static str {
+    match (s, on) {
+        (Switch::Wire, true) => "wireframe",
+        (Switch::Wire, false) => "no wireframe",
+        (Switch::Shading, true) => "shading flipped",
+        (Switch::Shading, false) => "shading as read",
+        (Switch::Cull, true) => "back faces hidden",
+        (Switch::Cull, false) => "back faces shown",
+        // "normals" alone is the color mode
+        (Switch::Normals, true) => "normal lines",
+        (Switch::Normals, false) => "no normal lines",
+    }
+}
+
+/// A color mode as the legend and the status line name it.
+pub(super) fn mode_label(m: &ColorMode) -> &str {
     match m {
         ColorMode::Auto => "auto",
         ColorMode::Rgb => "RGB",

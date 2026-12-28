@@ -17,6 +17,12 @@ changed is in [CHANGELOG.md](../CHANGELOG.md); what's still open in
   Turned down: rendering as a module until wgpu (the compiler wouldn't
   hold the boundary meanwhile), and generating the help text from the key
   table (`KEYS` stays written by hand, a test checks it).
+- **Every setting off its start is written somewhere.** The bottom lines
+  say all files' (W S B N too), a legend row what its file does unlike the
+  others; with the legend closed, as with one file, they also say the color
+  mode and how many files are off. A switch that changes no open file (W on
+  a cloud) isn't said. Turned down: a note at each press, gone when you
+  look back.
 
 ## 3.3.0
 

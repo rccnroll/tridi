@@ -5,7 +5,7 @@
 use crate::{
     color::{ColorMode, next},
     display::{Display, STEP_MAX, STEP_MIN, modes, settings, union_modes},
-    document::{Document, Entry, Overrides},
+    document::{Caps, Document, Entry, Overrides},
     file_id::FileId,
 };
 
@@ -21,6 +21,40 @@ pub(crate) enum Switch {
     Shading,
     Cull,
     Normals,
+}
+
+impl Switch {
+    /// In the order the window names them, their keys'.
+    pub(crate) const ALL: [Self; 4] = [Self::Wire, Self::Shading, Self::Cull, Self::Normals];
+
+    /// Whether it changes how a file with these caps is drawn.
+    fn applies(self, c: &Caps) -> bool {
+        match self {
+            Self::Wire | Self::Shading | Self::Cull => c.mesh,
+            Self::Normals => c.mesh || c.normals,
+        }
+    }
+
+    /// All files' value, and the one file's if it has its own.
+    fn values(self, all: &Display, own: &Overrides) -> (bool, Option<bool>) {
+        match self {
+            Self::Wire => (all.wire, own.wire),
+            Self::Shading => (all.other_shading, own.other_shading),
+            Self::Cull => (all.cull, own.cull),
+            Self::Normals => (all.normals, own.normals),
+        }
+    }
+
+    /// Whether it's on for all files and changes at least one of them.
+    pub(crate) fn is_on(self, all: &Display, doc: &Document) -> bool {
+        self.values(all, &Overrides::default()).0 && doc.entries().iter().filter_map(Entry::caps).any(|c| self.applies(c))
+    }
+
+    /// A file's own value, when it isn't all files' and it changes the file.
+    pub(crate) fn differs(self, all: &Display, own: &Overrides, c: &Caps) -> Option<bool> {
+        let (all, own) = self.values(all, own);
+        own.filter(|&v| v != all && self.applies(c))
+    }
 }
 
 /// One thing a user can do to how the files are drawn. A file's action

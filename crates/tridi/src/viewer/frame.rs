@@ -12,13 +12,16 @@ use super::{
     action::{Model, aim, pickables},
     input::Input,
     normals::{self, DepthBuffer, FileNormals, Line, NormalLines, Sight},
-    ui::{self, UiFrame, help::status_line, row},
+    ui::{self, UiFrame, help::Status, row},
     window::{scale, viewport},
 };
 use crate::{
     Theme,
     camera::{Framing, Guides, View, WindowMetrics, project::unproject},
-    display::styles::{file_tint, looks, normals_on, styles},
+    display::{
+        Switch,
+        styles::{file_tint, looks, normals_on, styles},
+    },
     document::{Entry, Geometry},
     file_id::FileId,
     math::{SquareMatrix, Vec3},
@@ -150,13 +153,22 @@ pub(crate) fn redraw(
     let normal_lines = normal_lines(lines, &files, &m.view, &visible, &frame);
     let mut again = !files.is_empty() && !lines.complete();
     let view = &m.view;
-    let status = status_line(
-        view.ortho(),
-        view.fov(),
-        m.display.size_step,
-        view.framing() == Framing::OrbitPoint,
-        grid_size,
-    );
+    let legend = m.panels.legend;
+    let status = Status {
+        ortho: view.ortho(),
+        fov: view.fov(),
+        orbit_point: view.framing() == Framing::OrbitPoint,
+        grid: grid_size,
+        size_step: m.display.size_step,
+        color: (!legend).then_some(&m.display.color),
+        files_off: if legend {
+            0
+        } else {
+            m.doc.entries().iter().filter(|f| !f.visible).count()
+        },
+        switches: Switch::ALL.into_iter().filter(|s| s.is_on(&m.display, &m.doc)).collect(),
+    }
+    .lines();
     let hits = &mut input.hits;
     let events = mem::take(&mut m.picker.events);
     let panels = UiFrame {
