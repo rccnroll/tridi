@@ -7,6 +7,9 @@ updates:
     groups:
       cargo:
         patterns: ['*']
+    ignore:
+      # it has to be the version three-d uses: its types cross between the two
+      - dependency-name: egui
   - package-ecosystem: github-actions
     directory: /
     schedule:
