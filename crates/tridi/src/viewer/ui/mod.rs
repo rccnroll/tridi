@@ -116,8 +116,8 @@ pub(crate) struct UiFrame<'a> {
     /// the pick whose panel row is under the cursor
     pub(crate) over: Option<usize>,
     pub(crate) panels: &'a Panels,
-    /// the status line, empty for none
-    pub(crate) status: &'a str,
+    /// the bottom lines, top to bottom: `Status::lines`
+    pub(crate) status: &'a [String],
     /// the file whose color picker is open
     pub(crate) picker: Option<FileId>,
     /// the picks panel's rows, none while it's closed

@@ -8,7 +8,7 @@ use tridi_render::{LayerId, Style};
 use crate::{
     Theme,
     color::ColorMode,
-    display::{Display, Settings, point_size, settings, shade},
+    display::{Display, Settings, Switch, point_size, settings, shade},
     document::{Document, Entry, Overrides},
     file_id::FileId,
 };
@@ -106,17 +106,23 @@ pub(crate) struct Look {
     pub(crate) size: Option<f32>,
     /// its color mode, when it isn't auto; auto, when it keeps that against all files' mode
     pub(crate) mode: Option<ColorMode>,
+    /// W S B N: its own values that aren't all files'
+    pub(crate) switches: Vec<(Switch, bool)>,
 }
 
 /// What each file's legend row says of how it's drawn.
 pub(crate) fn looks(all: &Display, doc: &Document, theme: &Theme) -> Vec<Option<Look>> {
     (doc.entries().iter())
         .map(|f| {
-            let s = settings(all, &f.overrides, f.caps()?, f.base_tint(theme), doc.several());
+            let c = f.caps()?;
+            let s = settings(all, &f.overrides, c, f.base_tint(theme), doc.several());
             Some(Look {
                 swatch: (s.color == ColorMode::Tint).then_some(s.tint),
                 size: legend_size(all, &s),
                 mode: legend_mode(all, &f.overrides, &s.color),
+                switches: (Switch::ALL.into_iter())
+                    .filter_map(|w| Some((w, w.differs(all, &f.overrides, c)?)))
+                    .collect(),
             })
         })
         .collect()
@@ -149,7 +155,7 @@ mod tests {
     use super::*;
     use crate::{
         DARK, LIGHT,
-        document::{State, flip_all},
+        document::{Caps, State, flip_all},
         math::{AxisAlignedBoundingBox, vec3},
         test_support::{shown, tinted},
     };
@@ -188,6 +194,44 @@ mod tests {
         assert_eq!(legend_mode(&all, &Overrides::default(), &ColorMode::Tint), None);
         // all files on auto too: the file's auto is no news
         assert_eq!(legend_mode(&Display::default(), &own, &ColorMode::Tint), None);
+    }
+
+    // W S B N on one row: it says what the file does unlike the others, on
+    // or off, and nothing of a switch that changes nothing on it
+    #[test]
+    fn a_row_says_its_own_switches() {
+        let mesh = Caps { mesh: true, ..tinted(&[]) };
+        let (mut doc, ids) = shown(vec![mesh, tinted(&[])]);
+        let all = Display {
+            cull: true,
+            ..Display::default()
+        };
+        for &id in &ids {
+            let o = &mut doc.get_mut(id).unwrap().overrides;
+            (o.wire, o.cull, o.other_shading) = (Some(true), Some(false), Some(false));
+        }
+        let looks = looks(&all, &doc, &DARK);
+        let own: Vec<_> = looks.iter().map(|l| l.as_ref().unwrap().switches.clone()).collect();
+        assert_eq!(own, [vec![(Switch::Wire, true), (Switch::Cull, false)], vec![]]);
+    }
+
+    // on for all files: said only while some file shows it
+    #[test]
+    fn a_switch_is_on_if_a_file_shows_it() {
+        let all = Display {
+            wire: true,
+            normals: true,
+            ..Display::default()
+        };
+        let on = |caps| {
+            let (doc, _) = shown(caps);
+            Switch::ALL.into_iter().filter(|w| w.is_on(&all, &doc)).collect::<Vec<_>>()
+        };
+        let (cloud, mut mesh, mut normals) = (tinted(&[]), tinted(&[]), tinted(&[]));
+        (mesh.mesh, normals.normals) = (true, true);
+        assert_eq!(on(vec![cloud]), []);
+        assert_eq!(on(vec![normals]), [Switch::Normals]);
+        assert_eq!(on(vec![mesh]), [Switch::Wire, Switch::Normals]);
     }
 
     // a layer whose file failed after some solids: still a style, the all-files one

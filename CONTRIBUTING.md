@@ -183,6 +183,9 @@ math and asset types from three-d-asset, which draws nothing.
   `NAMED`; a new action is a variant of its concept's action enum and an
   arm of its `act`. `keymap.rs`'s tests catch a key bound twice, a key
   tridi doesn't read and a help label `KEYS` lacks.
+- A new setting a key turns on: said while it's on, for all files in
+  `Status` (`viewer/ui/help.rs`), for one file in its legend row (`Look`,
+  `display/styles.rs`).
 - A new mouse gesture: what makes it in `viewer/gestures.rs`, the `Action`
   it gives in `viewer/input.rs`, its line in `KEYS` and in the README.
 - A new thing to do with picked points: a `PickAction` and its arm in
