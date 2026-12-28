@@ -3,15 +3,18 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::egui::{
+use egui::{
     self,
     color_picker::{Alpha, color_picker_color32},
 };
 
 use super::{KEYS, document::Entry, load::State, normals::Line};
 use crate::{
-    FOV, FileId, count,
+    camera::views::FOV,
+    count,
     display::{ColorMode, point_size},
+    file_id::FileId,
+    pick::list::PanelView,
 };
 
 // }}}
@@ -329,16 +332,6 @@ pub(crate) fn click(rows: &[(egui::Rect, FileId)], swatches: &[(egui::Rect, File
     row(swatches, cursor)
         .map(Click::Swatch)
         .or_else(|| row(rows, cursor).map(Click::Row))
-}
-
-/// What the picks panel shows: its rows in view (place in the picks, the
-/// row's cells, the file's name if several, whether its file is shown) and
-/// how many picks are out of view above and below.
-#[derive(Default)]
-pub(crate) struct PanelView {
-    pub(crate) rows: Vec<(usize, [String; 6], Option<String>, bool)>,
-    pub(crate) above: usize,
-    pub(crate) below: usize,
 }
 
 /// The picks panel, bottom right, while there are picks and it's open

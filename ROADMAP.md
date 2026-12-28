@@ -24,9 +24,10 @@ in [docs/history.md](docs/history.md), under the release that shipped it.
   in at most 150 ms, the discrete GPU never woken on a hybrid laptop
   (`VK_LOADER_DRIVERS_DISABLE=nvidia*`, or wgpu's GL backend for the
   thumbnails, which also runs on llvmpipe in Nautilus's sandbox), 10 M
-  points at 60 fps or more on the integrated GPU. If it passes, `render/`
-  is rewritten behind the same scene API; `RenderError` and `Theme` change
-  with it, so that release is 4.0. It opens the way to macOS (7 below).
+  points at 60 fps or more on the integrated GPU. If it passes,
+  `tridi-render` is rewritten behind the same scene API; `RenderError` and
+  `Theme` change with it, so that release is 4.0. It opens the way to macOS
+  (7 below).
 
 ## To discuss
 

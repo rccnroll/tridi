@@ -2,73 +2,110 @@
 
 // ========================================== Imports ========================================== {{{
 
-use three_d::{ClearState, Context, DepthTexture2D, Interpolation, RenderTarget, Texture2D, Viewport, Wrapping};
+use three_d::{ClearState, Context, DepthTexture2D, Interpolation, RenderTarget, Texture2D, Wrapping};
+use three_d_asset::{Camera, Vec3, Viewport};
 
-use crate::{
-    FileId,
-    render::{Scene, Style, framing::iso, px_f32},
+use super::{
+    Input, LayerId, RenderResult, Scene, Style,
+    headless::{KeepAlive, headless},
+    px_f32,
 };
 
 // }}}
 
 // ========================================= Offscreen ========================================= {{{
 
-/// Renders `scene` to a size×size RGBA image, top row first, the layer of
-/// `FileId(i)` with `styles[i]` but for the point size, which is the thumbnail's. On `bg`,
-/// opaque; without one, alpha 0 where nothing is drawn, straight alpha as
-/// PNG wants. Drawn at twice the size and averaged down 2×2: anti-aliasing
-/// for points too, which MSAA doesn't smooth.
-pub fn offscreen(ctx: &Context, scene: &Scene, size: u32, bg: Option<[f32; 3]>, styles: &[Style]) -> Vec<u8> {
-    let big = size.saturating_mul(2);
-    let color = Texture2D::new_empty::<[u8; 4]>(
-        ctx,
-        big,
-        big,
-        Interpolation::Nearest,
-        Interpolation::Nearest,
-        None,
-        Wrapping::ClampToEdge,
-        Wrapping::ClampToEdge,
-    );
-    let depth = DepthTexture2D::new::<f32>(ctx, big, big, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
-    let cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(big, big));
-    let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
-    let [r, g, b, a] = bg.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
-    target.clear(ClearState::color_and_depth(r, g, b, a, 1.0));
-    // points 2 px wide in the final image: at 1 px sparse scans show the gaps
-    // between points, and eye-dome lighting outlines each one
-    let psize = (px_f32(big) / 128.0).max(2.0);
-    let solid = bg.is_none();
-    let styles: Vec<(FileId, Style)> = (0..)
-        .map(FileId)
-        .zip(styles)
-        .map(|(id, s)| (id, Style { size: psize, solid, ..*s }))
-        .collect();
-    scene.render(&target, &cam, &styles);
-    // three-d's read_color already returns the top row first: no flip
-    let mut pixels = target.read_color::<[u8; 4]>();
-    let row = usize::try_from(big).unwrap_or(usize::MAX);
-    if solid {
-        // opaque wherever something was drawn, a see-through part too: its
-        // depth is there, its alpha may not be. read_depth is bottom row first
-        let depth = target.read_depth();
-        for (px, d) in pixels.chunks_exact_mut(row).zip(depth.chunks_exact(row).rev()) {
-            for (p, &d) in px.iter_mut().zip(d) {
-                if d < 1.0 {
-                    p[3] = u8::MAX;
+/// GL with no window and no display, to draw a thumbnail with. One per
+/// thread: its context is the thread's current one, and another takes its
+/// place. Its scenes must be dropped before it.
+pub struct Offscreen {
+    pub(super) ctx: Context,
+    /// after `ctx`: fields drop in order, and GL's handles go before its context
+    _keep: KeepAlive,
+}
+
+impl Offscreen {
+    /// GL on the right GPU: the EGL device numbered `TRIDI_EGL_DEVICE` in the
+    /// environment, if set, else one that isn't NVIDIA's, else llvmpipe.
+    ///
+    /// While EGL starts, the process's stderr (fd 2) is pointed at /dev/null,
+    /// to silence what Mesa prints: what another thread writes there then is
+    /// lost. `TRIDI_DEBUG` in the environment, to any value, leaves it alone.
+    pub fn new() -> RenderResult<Self> {
+        let (ctx, keep) = headless()?;
+        Ok(Self { ctx, _keep: keep })
+    }
+
+    /// A scene of `inputs`, the i-th as the layer `LayerId(i)`, on their box;
+    /// with `axes`, the triad at its min corner. `up` is its up axis, `ramp`
+    /// and `scale` its colors.
+    pub fn scene(&self, inputs: Vec<Input<'_>>, axes: bool, up: Vec3, ramp: [[f32; 3]; 2], scale: [[f32; 3]; 5]) -> RenderResult<Scene> {
+        Scene::new(&self.ctx, inputs, axes, up, ramp, scale)
+    }
+
+    /// Renders `scene`, one of its own, to a size×size RGBA image, top row
+    /// first, the layer `LayerId(i)` with `styles[i]` but for the point size,
+    /// which is the thumbnail's. On `bg`, opaque; without one, alpha 0 where
+    /// nothing is drawn, straight alpha as PNG wants. Drawn at twice the size
+    /// and averaged down 2×2: anti-aliasing for points too, which MSAA doesn't
+    /// smooth. `frame` gives the camera, for the viewport of that twice-size
+    /// image.
+    pub fn draw(&self, scene: &Scene, size: u32, bg: Option<[f32; 3]>, styles: &[Style], frame: &dyn Fn(Viewport) -> Camera) -> Vec<u8> {
+        let big = size.saturating_mul(2);
+        let color = Texture2D::new_empty::<[u8; 4]>(
+            &self.ctx,
+            big,
+            big,
+            Interpolation::Nearest,
+            Interpolation::Nearest,
+            None,
+            Wrapping::ClampToEdge,
+            Wrapping::ClampToEdge,
+        );
+        let depth = DepthTexture2D::new::<f32>(&self.ctx, big, big, Wrapping::ClampToEdge, Wrapping::ClampToEdge);
+        let cam = frame(Viewport::new_at_origo(big, big));
+        let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
+        let [r, g, b, a] = bg.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
+        target.clear(ClearState::color_and_depth(r, g, b, a, 1.0));
+        // points 2 px wide in the final image: at 1 px sparse scans show the gaps
+        // between points, and eye-dome lighting outlines each one
+        let psize = (px_f32(big) / 128.0).max(2.0);
+        let solid = bg.is_none();
+        let styles: Vec<(LayerId, Style)> = (0..)
+            .map(LayerId)
+            .zip(styles)
+            .map(|(id, s)| (id, Style { size: psize, solid, ..*s }))
+            .collect();
+        scene.render(&target, &cam, &styles);
+        // three-d's read_color already returns the top row first: no flip
+        let mut pixels = target.read_color::<[u8; 4]>();
+        let row = usize::try_from(big).unwrap_or(usize::MAX);
+        if solid {
+            // opaque wherever something was drawn, a see-through part too: its
+            // depth is there, its alpha may not be. read_depth is bottom row first
+            let depth = target.read_depth();
+            for (px, d) in pixels.chunks_exact_mut(row).zip(depth.chunks_exact(row).rev()) {
+                for (p, &d) in px.iter_mut().zip(d) {
+                    if d < 1.0 {
+                        p[3] = u8::MAX;
+                    }
                 }
             }
         }
-    }
-    let mut out = Vec::with_capacity(pixels.len());
-    for rows in pixels.chunks_exact(row.saturating_mul(2)) {
-        let (top, bottom) = rows.split_at(row);
-        for (&[p0, p1], &[p2, p3]) in top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0) {
-            out.extend(mean_2x2([p0, p1, p2, p3]));
+        let mut out = Vec::with_capacity(pixels.len());
+        for rows in pixels.chunks_exact(row.saturating_mul(2)) {
+            let (top, bottom) = rows.split_at(row);
+            for (&[p0, p1], &[p2, p3]) in top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0) {
+                out.extend(mean_2x2([p0, p1, p2, p3]));
+            }
         }
+        out
     }
-    out
 }
+
+// }}}
+
+// ========================================== Helpers ========================================== {{{
 
 /// The mean of four RGBA pixels, each color weighted by its alpha: a pixel
 /// half covered keeps the object's color at half alpha, not a color mixed
@@ -98,13 +135,12 @@ fn mean_2x2(quad: [[u8; 4]; 4]) -> [u8; 4] {
 mod tests {
     use super::*;
     use crate::{
-        render::{Input, PointsIn, Shade, Style, headless},
-        test_support::llvmpipe,
+        PointsIn, Shade,
+        fixtures::{FOV, framed, iso, on_llvmpipe},
     };
-    use three_d::Vec3;
 
     /// A red disc of points facing up, as the scene's camera frames it.
-    fn red_disc(ctx: &Context) -> (Scene, Style) {
+    fn red_disc(gl: &Offscreen) -> (Scene, Style) {
         let points: Vec<[f32; 3]> = (0..200_u16)
             .flat_map(|row| (0..200_u16).map(move |col| [f32::from(col) / 200.0 - 0.5, f32::from(row) / 200.0 - 0.5, 0.0]))
             .filter(|[x, y, _]| x * x + y * y < 0.25)
@@ -115,7 +151,7 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = Scene::new(ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let scene = gl.scene(vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
         let style = Style {
             shade: Shade::Tint,
             tint: [1.0, 0.0, 0.0],
@@ -127,10 +163,9 @@ mod tests {
     // no background: alpha 0 where nothing is drawn, the object opaque
     #[test]
     fn transparent_background() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
-        let (scene, style) = red_disc(&ctx);
-        let img = offscreen(&ctx, &scene, 64, None, &[style]);
+        let gl = on_llvmpipe();
+        let (scene, style) = red_disc(&gl);
+        let img = gl.draw(&scene, 64, None, &[style], &framed(&scene));
         let (px, _) = img.as_chunks::<4>();
         for (col, row) in [(0, 0), (63, 0), (0, 63), (63, 63)] {
             assert_eq!(px[row * 64 + col][3], 0, "corner ({col}, {row}): {:?}", px[row * 64 + col]);
@@ -143,10 +178,9 @@ mod tests {
     // color: no black halo from the transparent clear
     #[test]
     fn no_fringe_at_edges() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
-        let (scene, style) = red_disc(&ctx);
-        let img = offscreen(&ctx, &scene, 64, None, &[style]);
+        let gl = on_llvmpipe();
+        let (scene, style) = red_disc(&gl);
+        let img = gl.draw(&scene, 64, None, &[style], &framed(&scene));
         let (px, _) = img.as_chunks::<4>();
         let at = |col: usize, row: usize| px[row * 64 + col];
         let mut edges = 0;
@@ -180,8 +214,7 @@ mod tests {
     fn translucent_mesh_shows() {
         use three_d::{CpuMaterial, CpuModel, Srgba};
         use three_d_asset::{Geometry, Positions, Primitive, TriMesh};
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
+        let gl = on_llvmpipe();
         let mut quad = TriMesh {
             positions: Positions::F32(vec![
                 Vec3::new(-0.5, -0.5, 0.0),
@@ -207,8 +240,10 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let scene = Scene::new(&ctx, vec![Input::Mesh(model)], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
-        let img = offscreen(&ctx, &scene, 64, None, &[Style::default()]);
+        let scene = gl
+            .scene(vec![Input::Mesh(model)], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5])
+            .unwrap();
+        let img = gl.draw(&scene, 64, None, &[Style::default()], &framed(&scene));
         let center = img.as_chunks::<4>().0[32 * 64 + 32];
         assert!(center[3] > 200 && center[0] > 100 && center[1] < 60, "center: {center:?}");
     }
@@ -216,10 +251,9 @@ mod tests {
     // with a background, opaque everywhere, as before
     #[test]
     fn opaque_background_unchanged() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
-        let (scene, style) = red_disc(&ctx);
-        let img = offscreen(&ctx, &scene, 64, Some(crate::LIGHT.bg), &[style]);
+        let gl = on_llvmpipe();
+        let (scene, style) = red_disc(&gl);
+        let img = gl.draw(&scene, 64, Some([0.925, 0.937, 0.957]), &[style], &framed(&scene));
         assert!(img.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "a see-through pixel");
     }
 
@@ -227,8 +261,7 @@ mod tests {
     // background, and not upside down (a heavy blob at the top, Z up)
     #[test]
     fn thumbnail_llvmpipe() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
+        let gl = on_llvmpipe();
         let mut pts: Vec<[f32; 3]> = (0..50_u16)
             .flat_map(|row| (0..40_u16).map(move |col| [f32::from(col) / 40.0 - 0.5, f32::from(row) / 50.0 - 0.5, 1.0]))
             .collect();
@@ -240,8 +273,8 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
-        let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[Style::default()]);
+        let scene = gl.scene(vec![input], false, Vec3::unit_z(), [[0.0; 3]; 2], [[0.0; 3]; 5]).unwrap();
+        let img = gl.draw(&scene, 64, Some([1.0, 1.0, 1.0]), &[Style::default()], &framed(&scene));
         assert_eq!(img.len(), 64 * 64 * 4);
         let dark = |rows: &[u8]| rows.chunks(4).filter(|p| p[0] < 128).count();
         let (top, bottom) = img.split_at(64 * 32 * 4);
@@ -253,8 +286,7 @@ mod tests {
     // square of points on z = 0, normals up, a field 0..1 along x
     #[test]
     fn shades_on_llvmpipe() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
+        let gl = on_llvmpipe();
         let points: Vec<[f32; 3]> = (0..200_u16)
             .flat_map(|row| (0..200_u16).map(move |col| [f32::from(col) / 200.0 - 0.5, f32::from(row) / 200.0 - 0.5, 0.0]))
             .collect();
@@ -268,14 +300,16 @@ mod tests {
         });
         // the scale red, yellow, green, cyan, blue: not the ramp's red to blue
         let scale = [[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]];
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], scale).unwrap();
+        let scene = gl
+            .scene(vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], scale)
+            .unwrap();
         let center = |shade, tint| {
             let style = Style {
                 shade,
                 tint,
                 ..Style::default()
             };
-            let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style]);
+            let img = gl.draw(&scene, 64, Some([1.0, 1.0, 1.0]), &[style], &framed(&scene));
             let i = (32 * 64 + 32) * 4;
             [img[i], img[i + 1], img[i + 2]].map(i32::from)
         };
@@ -297,7 +331,7 @@ mod tests {
     }
 
     /// `scene` through `cam` at `size` px, background `bg`, RGBA top row first.
-    fn draw(ctx: &Context, scene: &Scene, cam: &three_d::Camera, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
+    fn draw(ctx: &Context, scene: &Scene, cam: &Camera, size: u32, bg: [f32; 3], styles: &[Style]) -> Vec<u8> {
         let color = Texture2D::new_empty::<[u8; 4]>(
             ctx,
             size,
@@ -312,7 +346,7 @@ mod tests {
         let target = RenderTarget::new(color.as_color_target(None), depth.as_depth_target());
         let [r, g, b] = bg;
         target.clear(ClearState::color_and_depth(r, g, b, 1.0, 1.0));
-        let styles: Vec<(crate::FileId, Style)> = (0..).map(crate::FileId).zip(styles.iter().copied()).collect();
+        let styles: Vec<(LayerId, Style)> = (0..).map(LayerId).zip(styles.iter().copied()).collect();
         scene.render(&target, cam, &styles);
         target.read_color::<[u8; 4]>().into_iter().flatten().collect()
     }
@@ -321,8 +355,7 @@ mod tests {
     // keeps at least half its color; no black specks
     #[test]
     fn edl_darkens_by_half_at_most() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
+        let gl = on_llvmpipe();
         // points spread over a sphere on a golden-angle spiral
         let n = 1500_u16;
         let points: Vec<[f32; 3]> = (0..n)
@@ -338,7 +371,7 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let scene = gl.scene(vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
         let style = Style {
             shade: Shade::Tint,
             tint: [1.0, 0.0, 0.0],
@@ -346,7 +379,7 @@ mod tests {
             ..Style::default()
         };
         // on blue: a pixel with no blue left is all points
-        let img = offscreen(&ctx, &scene, 128, Some([0.0, 0.0, 1.0]), &[style]);
+        let img = gl.draw(&scene, 128, Some([0.0, 0.0, 1.0]), &[style], &framed(&scene));
         let (pixels, _) = img.as_chunks::<4>();
         let covered: Vec<u8> = pixels.iter().filter(|p| p[2] < 10).map(|p| p[0]).collect();
         assert!(covered.len() > 200, "{} covered pixels", covered.len());
@@ -358,8 +391,7 @@ mod tests {
     // a sparse grid of white points on blue, each point darkened at its edges
     #[test]
     fn edl_in_ortho() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
+        let gl = on_llvmpipe();
         let points: Vec<[f32; 3]> = (0..40_u16)
             .flat_map(|row| (0..40_u16).map(move |col| [f32::from(col) / 40.0 - 0.5, f32::from(row) / 40.0 - 0.5, 0.0]))
             .collect();
@@ -369,7 +401,7 @@ mod tests {
             normals: None,
             fields: vec![],
         });
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+        let scene = gl.scene(vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
         let style = Style {
             shade: Shade::Tint,
             tint: [1.0; 3],
@@ -382,10 +414,10 @@ mod tests {
             px.iter().filter(|p| p[2] < 200 || p[0] > 60).map(|p| u64::from(255 - p[0])).sum()
         };
         let mut cam = iso(&scene.bounds(), scene.up(), Viewport::new_at_origo(256, 256));
-        let persp = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
+        let persp = darkness(&draw(&gl.ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
         let (near, far) = (cam.z_near(), cam.z_far());
-        cam.set_orthographic_projection(2.0 * (crate::FOV.to_radians() / 2.0).tan(), near, far);
-        let ortho = darkness(&draw(&ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
+        cam.set_orthographic_projection(2.0 * (FOV.to_radians() / 2.0).tan(), near, far);
+        let ortho = darkness(&draw(&gl.ctx, &scene, &cam, 256, [0.0, 0.0, 1.0], &[style]));
         assert!(persp > 1000, "perspective outlines nothing: {persp}");
         assert!(ortho * 2 > persp, "ortho outlines {ortho}, perspective {persp}");
     }
@@ -394,8 +426,7 @@ mod tests {
     // whatever the shader makes of clamp(NaN)
     #[test]
     fn non_finite_field_is_the_ramp_start() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
+        let gl = on_llvmpipe();
         let points: Vec<[f32; 3]> = (0..100_u16)
             .flat_map(|row| (0..100_u16).map(move |col| [f32::from(col) / 100.0 - 0.5, f32::from(row) / 100.0 - 0.5, 0.0]))
             .collect();
@@ -410,12 +441,14 @@ mod tests {
             fields: vec![field],
         });
         let scale = [[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]];
-        let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], scale).unwrap();
+        let scene = gl
+            .scene(vec![input], false, Vec3::unit_z(), [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], scale)
+            .unwrap();
         let style = Style {
             shade: Shade::Field(0),
             ..Style::default()
         };
-        let img = offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style]);
+        let img = gl.draw(&scene, 64, Some([1.0, 1.0, 1.0]), &[style], &framed(&scene));
         for (col, row) in [(32, 32), (31, 32), (32, 31), (20, 40)] {
             let at = (row * 64 + col) * 4;
             let [red, green, blue] = [img[at], img[at + 1], img[at + 2]].map(i32::from);
@@ -427,8 +460,7 @@ mod tests {
     // as the zero normal, mid-grey, not as whatever the shader makes of NaN
     #[test]
     fn non_finite_normal_is_the_zero_normal() {
-        llvmpipe();
-        let (ctx, _keep) = headless().unwrap();
+        let gl = on_llvmpipe();
         let points: Vec<[f32; 3]> = (0..100_u16)
             .flat_map(|row| (0..100_u16).map(move |col| [f32::from(col) / 100.0 - 0.5, f32::from(row) / 100.0 - 0.5, 0.0]))
             .collect();
@@ -440,12 +472,12 @@ mod tests {
                 normals: Some(normals.into()),
                 fields: vec![],
             });
-            let scene = Scene::new(&ctx, vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
+            let scene = gl.scene(vec![input], false, Vec3::unit_z(), [[1.0; 3]; 2], [[1.0; 3]; 5]).unwrap();
             let style = Style {
                 shade: Shade::Normals,
                 ..Style::default()
             };
-            offscreen(&ctx, &scene, 64, Some([1.0, 1.0, 1.0]), &[style])
+            gl.draw(&scene, 64, Some([1.0, 1.0, 1.0]), &[style], &framed(&scene))
         };
         let odd = draw((0..points.len()).map(|k| [odd[k % 3], 0.0, odd[(k + 1) % 3]]).collect());
         let zero = draw(vec![[0.0; 3]; points.len()]);

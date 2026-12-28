@@ -44,7 +44,7 @@ synthetic files too (`python3 scripts/samples.py`, recorded with
 
 ## Layout
 
-The repository is a Cargo workspace of four crates. Dependencies go one
+The repository is a Cargo workspace of five crates. Dependencies go one
 way, down this list, and nothing depends on `tridi-cli`:
 
 - `crates/tridi-cli/` — the `tridi` command: `main.rs` parses the command
@@ -53,25 +53,39 @@ way, down this list, and nothing depends on `tridi-cli`:
   eyre, tracing-subscriber and image live here only. The `.deb` metadata is
   in its `Cargo.toml`.
 - `crates/tridi/` — the viewer as a library: `show` and `Viewer`. The
-  window in `src/viewer/`: `mod.rs` the API; `document.rs` the files by id,
-  the points picked on them and what a piece read or a file all in does to
-  them; `input.rs` keys and mouse into `Action`s;
-  `action.rs` `apply`, the one place the model changes, and the display
-  rules; `view.rs` the camera and the view's state; `frame.rs` a frame and
-  what it reads back; `services.rs` the clipboard and screenshots; `app.rs`
-  the event loop; `load.rs` the loader threads; `window.rs` the window and
-  its GL; `camera.rs` the camera keys; `navigate.rs` the mouse's orbit, pan
-  and zoom; `overlay.rs` the legend and keys; `normals.rs` the normals
-  lines. What a file is (a cloud or a mesh, which way is up) in `model.rs`,
-  and its id in `file_id.rs` (`crate::FileId`); the coloring rules and the
-  two themes in `color.rs` and `theme.rs`. The scene in `src/render/`, which
-  never imports `viewer/`: `types.rs` what it takes in, `scene.rs` the layers
-  by file id, `points.rs` clouds with eye-dome lighting (`shaders/`),
-  `mesh.rs`, `guides.rs` the triad and grid, `framing.rs` the cameras (pure
-  math). Behind the `thumbnail` feature, for `tridi-cli` only and outside
-  the semver promise: `thumbnail.rs`, with `render/headless.rs`, the
-  headless EGL context on the right GPU, and `render/offscreen.rs`, the
-  offscreen render. The `step` feature (default) brings in `tridi-step`.
+  window in `src/viewer/`: `mod.rs` the API; `document.rs` the files by
+  id and what a piece read or a file all in does to them; `input.rs` keys
+  and mouse into `Action`s; `action.rs` `apply`, the one place the model
+  changes, and the display rules; `frame.rs` a frame and what it reads
+  back; `services.rs` the clipboard and screenshots; `app.rs` the event
+  loop; `load.rs` the loader threads; `window.rs` opens the window;
+  `gestures.rs` the click and double click, which drag pans and the
+  wheel's units; `overlay.rs` the legend and keys; `normals.rs` the
+  normals lines. The view, no GL, in `src/camera/`: `mod.rs` its state
+  and `act`, the one place an action changes it; `views.rs` the views and
+  how a box is framed, the projection and field of view; `navigate.rs`
+  orbit, pan and zoom; `project.rs` points to screen pixels and back;
+  `copied.rs` the view as text. Picking, no GL either, in `src/pick/`,
+  which never imports `viewer/`: `mod.rs` the picks, their panel's state
+  and `act`, the one place an action changes them; `find.rs` the point or
+  the mesh under the cursor; `list.rs` the lines on stdout and the
+  clipboard, the markers and the panel's rows. What a file is (a cloud or
+  a mesh, which way is up) in `model.rs`, and its id in `file_id.rs`; the
+  math and asset types in `math.rs`; the coloring rules and the two
+  themes in `color.rs` and `theme.rs`. Behind the `thumbnail` feature, for
+  `tridi-cli` only and outside the semver promise: `thumbnail.rs`. The
+  `step` feature (default) brings in `tridi-step`.
+- `crates/tridi-render/` — the scene, drawn with OpenGL through three-d.
+  It depends on nothing of tridi's, and no other crate names a type of
+  three-d or glutin (CI checks it): `layer.rs` a layer's id, data and
+  style, `scene.rs` the layers by id, `points.rs` clouds with eye-dome
+  lighting and the color ranges (`shaders/`), `mesh.rs`, `guides.rs` the
+  triad and grid, `bounds.rs` a file's box (pure math), `readback.rs` the
+  depth read back from a drawn frame, `surface.rs` a window, its GL surface
+  and a frame on it, panels included. Behind the `headless` feature, which
+  `tridi`'s `thumbnail` turns on: `headless.rs`, the headless EGL context
+  on the right GPU, and `offscreen.rs`, `Offscreen`, which owns it and
+  draws on it.
 - `crates/tridi-step/` — STEP through OpenCASCADE, in a helper process
   embedded in the crate: `helper/occt.cpp` reads, heals and meshes the
   parts, `helper/main.cpp` writes them to the parent, both built by
@@ -136,9 +150,10 @@ commit.
 1. Set the version in `Cargo.toml`, in `[workspace.package]` and in the
    `version = "..."` of the internal crates in `[workspace.dependencies]`
    (one sed changes both, and `python/pyproject.toml`'s, OLD being the
-   current version), and the PKGBUILD's `pkgver`:
+   current version; it keeps the `=` of `tridi-render`'s), and the
+   PKGBUILD's `pkgver`:
 
-       sed -i 's/version = "OLD"/version = "X.Y.Z"/' Cargo.toml python/pyproject.toml
+       sed -i 's/version = "\(=\{0,1\}\)OLD"/version = "\1X.Y.Z"/' Cargo.toml python/pyproject.toml
 
    then `cargo check` (for `Cargo.lock`), and add
    `<release version="X.Y.Z" date="YYYY-MM-DD"/>` on top of `<releases>` in
@@ -157,12 +172,16 @@ commit.
    and this version's changelog. Edit the notes, publish.
 5. Publishing starts two workflows that wait for an approval (Actions,
    the run, Review deployments): PyPI sends the wheel, crates.io publishes
-   `tridi-formats`, `tridi-step`, `tridi` and `tridi-cli`, dependencies
-   first. Both use trusted publishing, no tokens. A version on crates.io
-   can't be deleted, only yanked. If one fails, run it again by hand:
-   `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`). The Repo
-   workflow, which needs no approval, puts the packages in the APT, pacman
-   and dnf repositories on GitHub Pages.
+   `tridi-formats`, `tridi-render`, `tridi-step`, `tridi` and `tridi-cli`,
+   dependencies first. Both use trusted publishing, no tokens. A version
+   on crates.io can't be deleted, only yanked. If one fails, run it again
+   by hand: `gh workflow run pypi.yml -f tag=vX.Y.Z` (or `crates.yml`). Not
+   `crates.yml` once some crates are out: it publishes all five, and a
+   version there can't be published twice. The missing ones go one by one,
+   in the order above, from the tag's checkout and with a token
+   (`cargo login`): `cargo publish -p CRATE --locked`. The Repo workflow,
+   which needs no approval, puts the packages in the APT, pacman and dnf
+   repositories on GitHub Pages.
 6. The AUR package is the release's `PKGBUILD` and `tridi.install`
    assets, rendered from `packaging/arch/PKGBUILD` by
    `packaging/aur/render.sh` for the tag's tarball. Copy those two files

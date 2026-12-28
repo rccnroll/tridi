@@ -13,17 +13,17 @@ use std::{
     },
     thread,
 };
-use three_d::{AxisAlignedBoundingBox, CpuModel, InnerSpace, Matrix, SquareMatrix, Vec3};
-use three_d_asset::Geometry;
+use tridi_render::mesh_bounds;
 use winit::event_loop::EventLoopProxy;
 
 use super::merge::merged;
 use crate::{
-    Cloud, FileId, Item, LoadResult, Purpose, auto_mode,
+    Cloud,
+    color::{auto_mode, own_colors, split_normals},
     display::{Caps, ColorMode},
-    load, own_colors,
-    render::framing::mesh_bounds,
-    split_normals, triangles,
+    file_id::FileId,
+    math::{AxisAlignedBoundingBox, CpuModel, Geometry, InnerSpace, Matrix, SquareMatrix, Vec3},
+    model::{Item, LoadResult, Purpose, load, triangles},
 };
 
 // }}}
@@ -436,8 +436,7 @@ mod tests {
     // stretched twice along x tilts less
     #[test]
     fn mesh_normals_where_it_is_placed() {
-        use three_d::{Mat4, vec3};
-        use three_d_asset::{Indices, Positions, Primitive, TriMesh};
+        use crate::math::{Indices, Mat4, Positions, Primitive, TriMesh, vec3};
         let n = vec3(-1.0, 0.0, 1.0).normalize();
         let mesh = TriMesh {
             positions: Positions::F32(vec![vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0)]),

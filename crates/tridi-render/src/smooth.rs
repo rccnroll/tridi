@@ -169,14 +169,14 @@ fn at(i: u32) -> usize {
 // =========================================== Tests =========================================== {{{
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::f32::consts::TAU;
     use three_d::vec3;
     use three_d_asset::Indices;
 
     /// `facets` as an STL gives them: a soup, each its face's normal.
-    fn soup(facets: &[[Vec3; 3]]) -> TriMesh {
+    pub(crate) fn soup(facets: &[[Vec3; 3]]) -> TriMesh {
         let mut t = TriMesh {
             positions: Positions::F32(facets.iter().flatten().copied().collect()),
             indices: Indices::None,
@@ -198,7 +198,7 @@ mod tests {
     }
 
     /// A rod: the side of a cylinder of `sides` faces, two facets each.
-    fn rod(sides: u16) -> Vec<[Vec3; 3]> {
+    pub(crate) fn rod(sides: u16) -> Vec<[Vec3; 3]> {
         let at = |k: u16, z: f32| {
             let a = TAU * f32::from(k % sides) / f32::from(sides);
             vec3(a.cos(), a.sin(), z)

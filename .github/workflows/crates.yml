@@ -1,8 +1,8 @@
 name: crates.io
 
-# Publishes tridi-formats, tridi-step, tridi and tridi-cli, dependencies
-# first, through trusted publishing: no token, crates.io trusts this
-# workflow in the crates-io environment. Runs when a release is published
+# Publishes tridi-formats, tridi-render, tridi-step, tridi and tridi-cli,
+# dependencies first, through trusted publishing: no token, crates.io trusts
+# this workflow in the crates-io environment. Runs when a release is published
 # and waits for a reviewer's approval there; by hand again, for a tag that
 # didn't make it:
 #   gh workflow run crates.yml -f tag=vX.Y.Z

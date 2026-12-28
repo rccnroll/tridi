@@ -3,12 +3,10 @@
 // ========================================== Imports ========================================== {{{
 
 use std::{cell::RefCell, convert::Infallible};
-use three_d::{
-    AxisAlignedBoundingBox, Blend, Camera, Context, DepthTest, HasContext, InnerSpace, Mat4, Program, RenderStates, RenderTarget, Vec3,
-    VertexBuffer, WriteMask, context,
-};
+use three_d::{Blend, Context, DepthTest, HasContext, Program, RenderStates, RenderTarget, VertexBuffer, WriteMask, context};
+use three_d_asset::{AxisAlignedBoundingBox, Camera, InnerSpace, Mat4, ProjectionType, Vec3};
 
-use super::{framing::view_height, points};
+use super::points;
 
 // }}}
 
@@ -30,6 +28,21 @@ const GRID_REACH_MAX: i16 = 80;
 // }}}
 
 // =========================================== Steps =========================================== {{{
+
+/// The height `cam` shows at its target, in the scene's units: what the
+/// grid's step follows as the view zooms, what a pixel of drag or a pan
+/// step moves.
+#[must_use]
+pub fn view_height(cam: &Camera) -> f32 {
+    let d = (cam.position() - cam.target()).magnitude();
+    match *cam.projection_type() {
+        // three-d scales an orthographic height by the distance to the target
+        ProjectionType::Orthographic { height } => d * height,
+        ProjectionType::Perspective { field_of_view_y } | ProjectionType::Planar { field_of_view_y } => {
+            2.0 * d * (field_of_view_y.0 / 2.0).tan()
+        }
+    }
+}
 
 /// The grid's lines each way from the target for a view `aspect` (width
 /// over height): enough to the sides of a wide one, never past
@@ -260,6 +273,26 @@ impl Guides {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use three_d_asset::{Viewport, degrees, vec3};
+
+    // the height at the target: 2 d tan(fov / 2) in perspective, d times
+    // three-d's height in orthographic
+    #[test]
+    fn view_height_at_the_target() {
+        let vp = Viewport::new_at_origo(100, 100);
+        let mut cam = Camera::new_perspective(
+            vp,
+            vec3(0.0, 0.0, 10.0),
+            vec3(0.0, 0.0, 0.0),
+            Vec3::unit_y(),
+            degrees(90.0),
+            0.1,
+            100.0,
+        );
+        assert!((view_height(&cam) - 20.0).abs() < 1e-4, "{}", view_height(&cam));
+        cam.set_orthographic_projection(0.5, 0.1, 100.0);
+        assert!((view_height(&cam) - 5.0).abs() < 1e-4, "{}", view_height(&cam));
+    }
 
     // a wide window gets lines out to its sides, within the cap
     #[test]

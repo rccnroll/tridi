@@ -1,17 +1,15 @@
 //! The coloring rules of 1.0, now picked per layer and computed by the
 //! point shader: the file's own colors, else one tint per file when several
-//! are open, else the theme's height ramp. And what the shader needs for
-//! them: a field's range, the normals out of the fields.
+//! are open, else the theme's height ramp. And the normals, which color a
+//! mode of their own, out of the fields.
 
 // ========================================== Imports ========================================== {{{
 
 use std::mem;
 use tridi_formats::{Cloud, ScalarField};
+use tridi_render::Shade;
 
-use crate::{
-    Shade,
-    display::{ColorMode, shade},
-};
+use crate::display::{ColorMode, shade};
 
 // }}}
 
@@ -44,26 +42,6 @@ pub(crate) fn auto_mode(own: bool, several: bool) -> ColorMode {
 #[cfg_attr(not(any(test, feature = "thumbnail")), expect(dead_code, reason = "the thumbnailer's"))]
 pub(crate) fn auto_shade(own: bool, several: bool) -> Shade {
     shade(&auto_mode(own, several), &[])
-}
-
-/// Where a ramp starts and how far it goes: `(lo, span)` over the finite
-/// values, span 1.0 when they're all one value or there are none, so the
-/// shader never divides by zero.
-#[must_use]
-pub(crate) fn field_range(v: &[f32]) -> (f32, f32) {
-    range(v.iter().copied())
-}
-
-/// `field_range` over any values: a cloud's coordinates along one axis too.
-pub(crate) fn range(v: impl Iterator<Item = f32>) -> (f32, f32) {
-    let (lo, hi) = v
-        .filter(|x| x.is_finite())
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
-    match (lo.is_finite(), hi > lo) {
-        (false, _) => (0.0, 1.0),
-        (true, true) => (lo, hi - lo),
-        (true, false) => (lo, 1.0),
-    }
 }
 
 /// The file's normals, taken out of its fields: `normal_x/y/z` (PCL) or
@@ -125,13 +103,6 @@ mod tests {
         assert!(own_colors(&grey, Some(LIGHT.palette[2])).is_none());
         let two = load_cloud(&tmp("two.xyzrgb", b"0 0 0 0.5 0.5 0.5\n0 0 1 0.1 0.5 0.5\n")).unwrap();
         assert_eq!(own_colors(&two, Some(LIGHT.palette[2])).unwrap()[1], [26, 128, 128]);
-    }
-
-    #[test]
-    fn range_of_constant_and_nan_field() {
-        assert_eq!(field_range(&[2.0, 2.0, f32::NAN]), (2.0, 1.0));
-        assert_eq!(field_range(&[]), (0.0, 1.0));
-        assert_eq!(field_range(&[1.0, 3.0]), (1.0, 2.0));
     }
 
     /// The scalar fields of an ascii PCD with one point and these columns.

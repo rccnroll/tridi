@@ -31,14 +31,13 @@ use std::{
     os::unix::fs::FileExt,
     path::Path,
 };
-use three_d::{Mat4, Srgba, Vec3, Vec4};
-use three_d_asset::{Indices, Positions, TriMesh};
 use tridi_formats::{FormatError, Weld, load_obj, open_file};
 use wavefront_obj::mtl;
 
 use crate::{
-    Folder, LoadResult,
-    model::{flat, model},
+    folder::Folder,
+    math::{CpuModel, Indices, Mat4, Positions, Srgba, TriMesh, Vec3, Vec4},
+    model::{LoadResult, flat, model},
 };
 
 // }}}
@@ -62,7 +61,7 @@ pub(crate) const BIN: u32 = 0x004E_4942;
 
 /// The glb, gltf or obj at `path` (`ext`) as one mesh, welded past
 /// `triangles`, drawn flat (`model::flat`): its normals aren't read.
-pub fn load(path: &Path, ext: &str, triangles: usize) -> LoadResult<three_d::CpuModel> {
+pub fn load(path: &Path, ext: &str, triangles: usize) -> LoadResult<CpuModel> {
     let mesh = if ext == "obj" {
         obj(path, triangles)?
     } else {
@@ -665,10 +664,9 @@ fn string(out: &mut Vec<u8>, c: u8) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::Geometry;
     use crate::model::tests_support::{base64, folder, glb, whole};
     use std::{fmt::Write as _, fs};
-    use three_d::CpuModel;
-    use three_d_asset::Geometry;
 
     /// Each triangle of `m` as its three corners, placed, rounded to 1/1000,
     /// sorted: what two reads of one model must agree on.

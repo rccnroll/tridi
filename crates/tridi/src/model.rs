@@ -16,12 +16,15 @@ use std::{
     path::{Path, PathBuf},
     str,
 };
-use three_d::{CpuMaterial, CpuModel, Mat4, Srgba, Vec3};
-use three_d_asset::{Geometry, Indices, Positions, Primitive, TriMesh, io::RawAssets};
+use three_d_asset::io::RawAssets;
 use tridi_formats::{Cloud, FormatError, ReadOptions, ScalarField, load_cloud_with_fields, load_stl, open_file};
 use wavefront_obj::{mtl, obj};
 
-use crate::{Folder, streamed, texture};
+use crate::{
+    folder::Folder,
+    math::{CpuMaterial, CpuModel, Geometry, Indices, Mat4, Positions, Primitive, Srgba, TriMesh, Vec3},
+    streamed, texture,
+};
 
 #[cfg(feature = "step")]
 use tridi_step::{StepError, StepMesh};
@@ -704,7 +707,7 @@ mod tests {
         tests_support::{base64, folder, glb},
         *,
     };
-    use crate::{test_support::tmp, theme::LIGHT};
+    use crate::{math, test_support::tmp, theme::LIGHT};
     use std::{
         env,
         ffi::{CString, OsStr},
@@ -810,7 +813,16 @@ mod tests {
     fn stl_normals(name: &str, stl: &str) -> (usize, Vec<Vec3>) {
         match load(&tmp(name, stl.as_bytes()), LIGHT.mesh) {
             Ok(Item::Mesh(m)) => match &m.geometries[0].geometry {
-                Geometry::Triangles(t) => (t.vertex_count(), t.normals.clone().unwrap_or_default()),
+                Geometry::Triangles(t) => {
+                    let normals = t.normals.clone().unwrap_or_default();
+                    let facets = normals.as_chunks::<3>().0;
+                    assert!(
+                        matches!(t.indices, Indices::None) && facets.iter().all(|[a, b, c]| a == b && b == c),
+                        "a soup, one normal a facet: {:?} {normals:?}",
+                        t.indices
+                    );
+                    (t.vertex_count(), normals)
+                }
                 Geometry::Points(_) => (0, vec![]),
             },
             _ => (0, vec![]),
@@ -844,7 +856,7 @@ mod tests {
         );
         assert_eq!((vertices, normals.len()), (6, 6));
         assert!(
-            normals.iter().all(|n| three_d::InnerSpace::magnitude2(n - Vec3::unit_z()) < 1e-12),
+            normals.iter().all(|n| math::InnerSpace::magnitude2(n - Vec3::unit_z()) < 1e-12),
             "{normals:?}"
         );
     }

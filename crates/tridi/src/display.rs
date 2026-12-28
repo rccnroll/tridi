@@ -4,7 +4,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use crate::Shade;
+use tridi_render::Shade;
 
 // }}}
 
@@ -220,6 +220,13 @@ mod tests {
             fields: fields.iter().map(|s| (*s).to_owned()).collect(),
             auto: Height,
         }
+    }
+
+    #[test]
+    fn display_starts_as_today() {
+        let all = Display::default();
+        assert_eq!(all.size_step, 0);
+        assert_eq!(all.color, Auto);
     }
 
     #[test]

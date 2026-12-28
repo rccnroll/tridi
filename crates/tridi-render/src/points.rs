@@ -5,13 +5,12 @@
 
 use std::{cell::RefCell, convert::Infallible};
 use three_d::{
-    Camera, ClearState, Context, DepthTest, DepthTexture2D, HasContext, Interpolation, Program, RenderStates, RenderTarget, Texture2D,
-    Vec2, Vec3, VertexBuffer, Viewport, Wrapping, context, vec2,
+    ClearState, Context, DepthTest, DepthTexture2D, HasContext, Interpolation, Program, RenderStates, RenderTarget, Texture2D,
+    VertexBuffer, Wrapping, context,
 };
-use three_d_asset::ProjectionType;
+use three_d_asset::{Camera, ProjectionType, Vec2, Vec3, Viewport, vec2};
 
 use super::{PointsIn, RenderError, RenderResult, Shade, Style, px_f32};
-use crate::color::{field_range, range};
 
 // }}}
 
@@ -161,9 +160,9 @@ impl Edl {
     pub(super) fn new(ctx: &Context) -> RenderResult<Self> {
         Ok(Self {
             ctx: ctx.clone(),
-            program: Program::from_source(ctx, EDL_VS, EDL_FS).map_err(|source| RenderError::Gl {
+            program: Program::from_source(ctx, EDL_VS, EDL_FS).map_err(|e| RenderError::Gl {
                 step: "build the eye-dome shader",
-                source,
+                source: e.into(),
             })?,
             targets: RefCell::default(),
             tri: VertexBuffer::new_with_data(ctx, &[vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(0.0, 2.0)]),
@@ -247,6 +246,26 @@ impl Edl {
 
 // ========================================== Helpers ========================================== {{{
 
+/// Where a ramp starts and how far it goes: `(lo, span)` over the finite
+/// values, span 1.0 when they're all one value or there are none, so the
+/// shader never divides by zero.
+#[must_use]
+fn field_range(v: &[f32]) -> (f32, f32) {
+    range(v.iter().copied())
+}
+
+/// `field_range` over any values: a cloud's coordinates along one axis too.
+fn range(v: impl Iterator<Item = f32>) -> (f32, f32) {
+    let (lo, hi) = v
+        .filter(|x| x.is_finite())
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    match (lo.is_finite(), hi > lo) {
+        (false, _) => (0.0, 1.0),
+        (true, true) => (lo, hi - lo),
+        (true, false) => (lo, 1.0),
+    }
+}
+
 /// `colors` as four bytes each, the fourth 255: a vertex format every GL
 /// driver fetches as it is (three bytes is optional in Vulkan, which zink
 /// runs GL on). The colors' own allocation, grown: no second vector is
@@ -271,7 +290,14 @@ fn rgba(colors: Vec<[u8; 3]>) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::rgba;
+    use super::*;
+
+    #[test]
+    fn range_of_constant_and_nan_field() {
+        assert_eq!(field_range(&[2.0, 2.0, f32::NAN]), (2.0, 1.0));
+        assert_eq!(field_range(&[]), (0.0, 1.0));
+        assert_eq!(field_range(&[1.0, 3.0]), (1.0, 2.0));
+    }
 
     #[test]
     fn colors_go_up_as_four_bytes() {

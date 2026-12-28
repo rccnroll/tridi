@@ -14,16 +14,14 @@ categories = ["graphics", "visualization"]
 
 [dependencies]
 arboard.workspace = true
-glutin.workspace = true
-glutin-winit.workspace = true
 zbus.workspace = true
 futures-lite.workspace = true
 image.workspace = true
 png.workspace = true
 jpeg-decoder.workspace = true
 libc.workspace = true
-three-d.workspace = true
 three-d-asset.workspace = true
+egui.workspace = true
 gltf.workspace = true
 data-url.workspace = true
 wavefront_obj.workspace = true
@@ -31,13 +29,14 @@ winit.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tridi-formats.workspace = true
+tridi-render.workspace = true
 tridi-step = { workspace = true, optional = true }
 
 [features]
 default = ["step"]
 step = ["dep:tridi-step"]
 # for tridi-cli's thumbnailer; not part of the semver promise
-thumbnail = []
+thumbnail = ["tridi-render/headless"]
 
 [lints]
 workspace = true

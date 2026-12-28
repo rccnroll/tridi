@@ -3,7 +3,7 @@
 
 // ========================================== Imports ========================================== {{{
 
-use glutin_winit::GlWindow;
+use egui::Modifiers;
 use std::{
     error::Error,
     fmt,
@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use three_d::{Modifiers, PhysicalPoint};
+use tridi_render::{Input, Surface};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, StartCause, WindowEvent},
@@ -26,20 +26,22 @@ use winit::{
 use super::{
     Shown, ViewError, ViewResult, Viewer,
     action::{Action, Effects, Model, Panels, apply},
-    camera::parse_view,
     document::{Document, Finished},
     frame::{self, Mirror, Reads, fit_window},
     input::{self, mouse_button, wheel, wheel_either},
     load::{Generation, Ready, Source, Upload, UserEvent, load_all},
     normals::NormalLines,
     services::Services,
-    view::ViewState,
-    window::{Gl, scale, with_event_loop},
+    window::{self, scale, with_event_loop},
 };
 use crate::{
-    FileId, Input, LoadError, LoadResult, Theme, is_gltf,
+    LoadError, Theme,
+    camera::{View, ViewAction, copied::parse_view},
+    display::Display,
+    file_id::FileId,
+    model::{LoadResult, is_gltf, up_for},
+    pick::{PickAction, Picks},
     scheme::{PORTAL_TIMEOUT, read, theme_of, watch},
-    up_for,
 };
 
 // }}}
@@ -85,7 +87,9 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
                 ..Panels::default()
             },
             doc,
-            view: ViewState::new(up),
+            picks: Picks::default(),
+            view: View::new(up),
+            display: Display::default(),
             theme,
         },
         input: input::Input::default(),
@@ -95,7 +99,7 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
         follow: forced.is_none(),
         app_id,
         out,
-        gl: None,
+        surface: None,
         err: None,
         failed: vec![],
         services: Services::default(),
@@ -123,15 +127,12 @@ pub(crate) fn run(v: Viewer) -> ViewResult<Shown> {
     app.err.map_or(Ok(Shown { failed: app.failed }), Err)
 }
 
-/// Our own window (winit 0.30 + glutin) instead of three-d's, which pins
-/// winit 0.28: on GNOME, where winit draws the title bar itself, at scale 2
-/// that one sends a 45 px high buffer and the compositor kills the window.
-/// three-d only gets the GL context.
+/// A `show()` while it runs: what winit's event loop calls.
 struct App {
     /// the `show()` this window is: a loader event of another is dropped
     generation: Generation,
-    /// the files and their picks, the view, the panels and the theme:
-    /// what an action changes
+    /// the files and their picks, the view, the display settings, the
+    /// panels and the theme: what an action changes
     model: Model,
     /// the keyboard's and the mouse's state, and what the last frame drew
     /// that a click can land on
@@ -150,7 +151,7 @@ struct App {
     app_id: String,
     /// stdout: the files turned off and on, the points picked and removed
     out: Box<dyn Write>,
-    gl: Option<Gl>,
+    surface: Option<Surface>,
     /// what closed the window, if not the user
     err: Option<ViewError>,
     /// the files that failed, and why
@@ -180,7 +181,7 @@ impl App {
             }
             None => {}
         }
-        if self.model.doc.all_in() && self.gl.is_none() {
+        if self.model.doc.all_in() && self.surface.is_none() {
             self.err = Some(ViewError::NothingOpened {
                 failed: mem::take(&mut self.failed),
             });
@@ -195,15 +196,15 @@ impl App {
     /// view follow the document's, the piece's already in. A cloud goes up
     /// from the points the document keeps.
     fn show(&mut self, event_loop: &ActiveEventLoop, id: FileId, upload: Upload) -> ViewResult<()> {
-        if self.gl.is_none() {
+        if self.surface.is_none() {
             let names: Vec<&str> = self.model.doc.entries().iter().map(|f| f.name.as_str()).collect();
-            let gl = Gl::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up)?;
-            fit_window(&mut self.model.view, &gl.window);
+            let surface = window::open(event_loop, &names, &self.app_id, self.model.theme, self.model.view.up())?;
+            fit_window(&mut self.model.view, surface.window());
             self.mirror = Mirror::opened(self.model.theme);
-            self.gl = Some(gl);
+            self.surface = Some(surface);
         }
         let bounds = self.model.doc.bounds();
-        if let Some(gl) = self.gl.as_mut() {
+        if let Some(surface) = self.surface.as_mut() {
             let input = match upload {
                 Upload::Mesh(m) => Some(Input::Mesh(m)),
                 Upload::Cloud { colors, fields } => {
@@ -212,13 +213,11 @@ impl App {
                 }
             };
             if let Some(input) = input {
-                gl.scene.add(id, input)?;
+                surface.scene_mut().add(id.layer(), input)?;
             }
-            gl.scene.set_bounds(bounds);
+            surface.scene_mut().set_bounds(bounds);
         }
-        if !self.model.view.moved {
-            self.model.view.frame(&bounds);
-        }
+        self.model.view.scene_grew(&bounds);
         Ok(())
     }
 
@@ -248,8 +247,8 @@ impl App {
         if paste {
             self.paste(event_loop);
         }
-        if let Some(gl) = self.gl.as_ref().filter(|_| fullscreen) {
-            toggle_fullscreen(&gl.window);
+        if let Some(surface) = self.surface.as_ref().filter(|_| fullscreen) {
+            toggle_fullscreen(surface.window());
         }
         if quit {
             event_loop.exit();
@@ -261,11 +260,11 @@ impl App {
     /// else leaves the view as it is and the note says so.
     fn paste(&mut self, event_loop: &ActiveEventLoop) {
         let Some(text) = self.services.paste() else { return };
-        if self.gl.is_none() {
+        if self.surface.is_none() {
             return;
         }
         match parse_view(&text) {
-            Some(v) => self.act(event_loop, Action::SetCamera(v)),
+            Some(v) => self.act(event_loop, Action::View(ViewAction::SetCamera(v))),
             None => self.services.note("not a view".to_owned()),
         }
     }
@@ -274,22 +273,22 @@ impl App {
     /// a hand on a legend or pick row.
     fn set_icon(&self, was: CursorIcon) {
         let now = self.input.icon();
-        if let Some(gl) = self.gl.as_ref().filter(|_| now != was) {
-            gl.window.set_cursor(now);
+        if let Some(surface) = self.surface.as_ref().filter(|_| now != was) {
+            surface.window().set_cursor(now);
         }
     }
 
     fn request_redraw(&self) {
-        if let Some(gl) = &self.gl {
-            gl.window.request_redraw();
+        if let Some(surface) = &self.surface {
+            surface.window().request_redraw();
         }
     }
 
     /// Draws the frame, then does what it read back: the picker's color,
     /// a surface pick, F12's file, a double click's orbit.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(gl) = self.gl.as_mut() else { return };
-        self.mirror.mirror(gl, &self.model);
+        let Some(surface) = self.surface.as_mut() else { return };
+        self.mirror.mirror(surface, &self.model);
         // the note stays a while, then a timer redraws without it
         let note = self.services.current();
         if let Some((until, _)) = note {
@@ -297,7 +296,7 @@ impl App {
         }
         let reads = mem::take(&mut self.reads);
         let note = note.map(|(_, s)| s);
-        let drawn = match frame::redraw(gl, &mut self.model, &mut self.input, &mut self.normal_lines, note, reads) {
+        let drawn = match frame::redraw(surface, &mut self.model, &mut self.input, &mut self.normal_lines, note, reads) {
             Ok(d) => d,
             Err(e) => {
                 self.err = Some(e);
@@ -310,8 +309,8 @@ impl App {
         if let Some((id, c)) = drawn.color {
             self.act(event_loop, Action::PickColor(id, c));
         }
-        if let Some(p) = drawn.surface {
-            self.act(event_loop, Action::PickSurface(p));
+        if let Some(p) = drawn.picked {
+            self.act(event_loop, Action::Pick(PickAction::Surface(p)));
         }
         if let Some((pixels, width, height)) = drawn.shot {
             if let Some(path) = self.services.save_shot(&pixels, width, height) {
@@ -320,7 +319,7 @@ impl App {
             self.request_redraw();
         }
         if let Some(at) = drawn.orbit {
-            self.act(event_loop, Action::OrbitAround(at));
+            self.act(event_loop, Action::View(ViewAction::OrbitAround(at)));
         }
     }
 }
@@ -353,16 +352,15 @@ impl ApplicationHandler<UserEvent> for App {
 
     // run_app_on_demand returns with the loop alive: the window must go now
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.gl = None;
+        self.surface = None;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
-        let Some(gl) = self.gl.as_ref() else { return };
-        let dpr = scale(&gl.window);
-        let height = gl.window.inner_size().cast::<f32>().height;
+        let Some(surface) = self.surface.as_mut() else { return };
+        let dpr = scale(surface.window());
         let icon = self.input.icon();
         // the picker open: the mouse is egui's
-        if let Some(a) = self.input.picker_event(&event, &self.model.panels, dpr, height) {
+        if let Some(a) = self.input.picker_event(&event, &self.model.panels, dpr) {
             // the pointer kept right for when the picker closes
             self.set_icon(icon);
             return match a {
@@ -374,13 +372,13 @@ impl ApplicationHandler<UserEvent> for App {
         let a = match event {
             WindowEvent::CloseRequested => Some(Action::Quit),
             WindowEvent::Resized(_) => {
-                gl.window.resize_surface(&gl.surface, &gl.ctx);
-                fit_window(&mut self.model.view, &gl.window);
+                surface.resize();
+                fit_window(&mut self.model.view, surface.window());
                 None
             }
             // the logical size and the scale follow it, before any click reads them
             WindowEvent::ScaleFactorChanged { .. } => {
-                return fit_window(&mut self.model.view, &gl.window);
+                return fit_window(&mut self.model.view, surface.window());
             }
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
@@ -389,14 +387,14 @@ impl ApplicationHandler<UserEvent> for App {
                     ctrl: m.control_key(),
                     shift: m.shift_key(),
                     command: m.control_key(),
+                    ..Modifiers::default()
                 };
                 None
             }
             WindowEvent::MouseInput { state, button, .. } => self.input.button(mouse_button(button), state == ElementState::Pressed, dpr),
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(f64::from(dpr));
-                let at = position.cast::<f32>();
-                let a = self.input.cursor((p.x, p.y), PhysicalPoint { x: at.x, y: at.y });
+                let a = self.input.cursor((p.x, p.y));
                 // the row under the cursor is highlighted: the one the wheel and clicks act on
                 self.set_icon(icon);
                 a

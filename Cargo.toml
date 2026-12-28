@@ -25,6 +25,8 @@ jpeg-decoder = { version = "0.3", default-features = false }
 libc = "0.2"
 # no "window": it pins winit 0.28, whose title bar GNOME at scale 2 rejects
 three-d = { version = "0.19", default-features = false, features = ["egui-gui"] }
+# three-d's own version of it, named directly by the panels and the legend
+egui = { version = "0.34", default-features = false }
 three-d-asset = { version = "0.10", features = ["gltf", "obj", "data-url", "png", "jpeg"] }
 # no "stl": tridi-formats reads STL itself, flat and as a stream
 # three-d-asset's own: the files a model names, which tridi's model.rs reads itself
@@ -50,6 +52,8 @@ futures-lite = { version = "2", default-features = false, features = ["std"] }
 cc = "1.2"
 # OpenCASCADE's source, for a STEP helper built without the system's (its version is OpenCASCADE's)
 occt-sys = "=7.8.1"
+# exact: its API changes with tridi's in minor releases, and a published manifest can't be edited
+tridi-render = { path = "crates/tridi-render", version = "=3.3.0" }
 tridi-formats = { path = "crates/tridi-formats", version = "3.3.0" }
 tridi-step = { path = "crates/tridi-step", version = "3.3.0" }
 # each member names the features it wants

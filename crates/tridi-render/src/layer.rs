@@ -1,17 +1,18 @@
-//! What the scene takes in and how it's drawn: a file's data, and a layer's
-//! style.
+//! A layer of the scene: its id, the data it takes in, and the style it's
+//! drawn with.
 
 // ========================================== Imports ========================================== {{{
 
 use std::borrow::Cow;
-use three_d::CpuModel;
+use three_d_asset::Model;
 
 // }}}
 
-// ========================================= Constants ========================================= {{{
+// ============================================ Id ============================================= {{{
 
-/// vertical field of view, degrees
-pub const FOV: f32 = 45.0;
+/// A layer's id: the caller's to choose, one for each opened file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LayerId(pub u32);
 
 // }}}
 
@@ -20,7 +21,7 @@ pub const FOV: f32 = 45.0;
 /// One opened file, ready for the GPU: a cloud or a mesh.
 pub enum Input<'a> {
     Points(PointsIn<'a>),
-    Mesh(CpuModel),
+    Mesh(Model),
 }
 
 /// A cloud as the scene takes it: what each color mode needs, uploaded once.

@@ -6,24 +6,21 @@
 
 mod action;
 mod app;
-mod camera;
 mod document;
 mod frame;
+mod gestures;
 mod input;
 mod load;
 mod merge;
-mod navigate;
 mod normals;
 mod overlay;
 mod services;
-mod view;
 mod window;
 
 // }}}
 
 // ========================================== Imports ========================================== {{{
 
-use glutin::error;
 use std::{
     io::{self, Write},
     path::Path,
@@ -97,14 +94,7 @@ pub enum ViewError {
     /// process: winit allows one event loop per process, and counts this try.
     #[error("no display")]
     NoDisplay(#[source] EventLoopError),
-    #[error("cannot open the window: {message}")]
-    Window { message: String },
-    #[error("GL: cannot {step}")]
-    Gl {
-        step: &'static str,
-        #[source]
-        source: error::Error,
-    },
+    /// The window, its GL or the drawing on it failed.
     #[error(transparent)]
     Render(#[from] RenderError),
     /// winit allows one event loop per process: show windows from the
@@ -295,7 +285,56 @@ pub fn show<I: IntoIterator<Item = P>, P: AsRef<Path>>(paths: I) -> ViewResult<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, thread};
+    use std::{env, error::Error, iter, thread};
+
+    // the binary prints the whole chain, "a: b: c"
+    #[test]
+    fn messages_and_their_causes() {
+        let cases = [
+            (ViewError::Empty, "no file to show"),
+            (
+                ViewError::NoDisplay(EventLoopError::RecreationAttempt),
+                "no display: EventLoop can't be recreated",
+            ),
+            (
+                ViewError::Render(RenderError::Window {
+                    message: "no window was made".to_owned(),
+                }),
+                "cannot open the window: no window was made",
+            ),
+            (
+                ViewError::Render(RenderError::Gl {
+                    step: "show the frame",
+                    source: "context loss".into(),
+                }),
+                "GL: cannot show the frame: context loss",
+            ),
+            (ViewError::Render(RenderError::NoDevice), "no usable EGL device"),
+            (
+                ViewError::OtherThread,
+                "windows can only be shown from the thread that showed the first one",
+            ),
+            (
+                ViewError::EventLoop(EventLoopError::RecreationAttempt),
+                "the window's event loop failed: EventLoop can't be recreated",
+            ),
+            (ViewError::EmptyCloud { name: "a.pcd".to_owned() }, "a.pcd: no points"),
+            (
+                ViewError::ColorCount {
+                    name: "a".to_owned(),
+                    points: 12_000,
+                    colors: 3,
+                },
+                "a: 3 colors for 12,000 points",
+            ),
+            (ViewError::NothingOpened { failed: vec![] }, "no file could be opened"),
+        ];
+        for (e, want) in cases {
+            let first: &dyn Error = &e;
+            let chain: Vec<String> = iter::successors(Some(first), |&e| e.source()).map(ToString::to_string).collect();
+            assert_eq!(chain.join(": "), want);
+        }
+    }
 
     #[test]
     fn color_count_must_match() {
